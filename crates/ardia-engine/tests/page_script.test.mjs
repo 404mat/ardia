@@ -28,7 +28,8 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   let pageMedia = [];
   let pageHosts = [];
 
-  const targetOf = (receiver) => (receiver && typeof receiver === "object" ? receiver : sandbox);
+  let contextGlobal = null;
+  const targetOf = (receiver) => (receiver && typeof receiver === "object" && receiver !== contextGlobal ? receiver : sandbox);
   const bucketFor = (receiver) => {
     const key = targetOf(receiver);
     let list = listeners.get(key);
@@ -494,6 +495,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   sandbox.self = sandbox;
 
   const context = vm.createContext(sandbox);
+  contextGlobal = vm.runInContext("globalThis", context);
   const installer = vm.runInContext(source, context);
   const receive = installer((kind, json) => {
     messages.push({ kind, data: JSON.parse(json) });
@@ -1209,4 +1211,89 @@ test("switching scroll direction off and on starts from where the page is", () =
   page.gesture(10, 40);
   page.settle(400);
   assert.deepEqual(page.scrollStates(), ["down", "down"]);
+});
+
+const peekedLinkClick = (env, link, init = {}) => {
+  const click = new env.sandbox.MouseEvent("click", { timeStamp: 210, path: [link, env.document, env.sandbox], target: link, ...init });
+  env.sandbox.dispatchEvent(click);
+  return click;
+};
+
+test("a scripted click fired before the peeked link's own click leaves the peek in charge of that click", () => {
+  const env = loadPageScript();
+  env.receive("peekConfig", JSON.stringify({ modifier: "alt" }));
+  const link = env.createHtmlLink({ href: "/peeked" });
+  env.peekElement(link);
+  assert.deepEqual(
+    env.messages.filter((m) => m.kind === "peek").map((m) => m.data.url),
+    ["https://site.example/peeked"],
+  );
+  const scripted = peekedLinkClick(env, link, { isTrusted: false, timeStamp: 211 });
+  assert.equal(scripted.defaultPrevented, false);
+  const native = peekedLinkClick(env, link);
+  assert.equal(native.defaultPrevented, true, "the link's own click doesn't also navigate the page");
+  assert.equal(peekedLinkClick(env, link).defaultPrevented, false, "the peek only swallows its own click");
+});
+
+test("a page replacing addEventListener and removeEventListener can't break a peek", () => {
+  const env = loadPageScript();
+  env.receive("peekConfig", JSON.stringify({ modifier: "alt" }));
+  vm.runInContext("addEventListener = function () {}; removeEventListener = function () {};", env.context);
+  const link = env.createHtmlLink({ href: "/guarded" });
+  env.peekElement(link);
+  assert.deepEqual(
+    env.messages.filter((m) => m.kind === "peek").map((m) => m.data.url),
+    ["https://site.example/guarded"],
+  );
+  assert.equal(peekedLinkClick(env, link).defaultPrevented, true);
+});
+
+test("a focused text field that turns into a password field still gets the reveal eye once typed into", () => {
+  const env = loadPageScript();
+  const shown = vm.runInContext(
+    `
+      class HTMLInputElement extends HTMLElement {
+        constructor() {
+          super({ localName: "input" });
+          this.type = "text";
+          this.value = "";
+        }
+        getBoundingClientRect() {
+          return { width: 240, height: 32, left: 0, right: 240, top: 0, bottom: 32 };
+        }
+      }
+      globalThis.HTMLInputElement = HTMLInputElement;
+      const shown = { host: null };
+      document.documentElement.appendChild = () => {};
+      document.createElement = (tag) => {
+        const button = { style: {}, innerHTML: "", addEventListener() {} };
+        const host = { localName: tag, style: {}, isConnected: true, contains: () => false, attachShadow: () => ({ innerHTML: "", querySelector: () => button }) };
+        shown.host = host;
+        return host;
+      };
+      shown;
+    `,
+    env.context,
+  );
+  const input = vm.runInContext("new HTMLInputElement()", env.context);
+  env.document.activeElement = input;
+  env.document.dispatchEvent(new env.sandbox.Event("focusin", { target: input }));
+  input.type = "password";
+  input.value = "hunter2";
+  env.document.dispatchEvent(new env.sandbox.Event("input", { target: input }));
+  assert.ok(shown.host, "the eye was created");
+  assert.equal(shown.host.style.display, "block");
+});
+
+test("a link clicked through a borrowed HTMLElement.prototype.click still reports the tab it opens", () => {
+  const env = loadPageScript();
+  env.setUserActive(true);
+  const link = env.createHtmlLink({ href: "/borrowed" });
+  link._nsAttrs.set("null\0target", "_blank");
+  env.sandbox.borrowedLink = link;
+  vm.runInContext("HTMLElement.prototype.click.call(borrowedLink)", env.context);
+  assert.deepEqual(
+    env.messages.filter((m) => m.kind === "newTabLink").map((m) => m.data.url),
+    ["https://site.example/borrowed"],
+  );
 });

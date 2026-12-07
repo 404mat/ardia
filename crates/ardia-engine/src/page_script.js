@@ -1234,6 +1234,7 @@
   const onEyeInput = guard((e) => {
     const el = e.target;
     if (!(el instanceof HTMLInputElement) || !isPassword(el)) return;
+    setEyeListeners(true);
     if (!el.value) typedByUser.delete(el);
     else if (e.isTrusted) typedByUser.add(el);
     updateEye();
@@ -1261,7 +1262,6 @@
     if (on === eyeListening) return;
     eyeListening = on;
     const method = on ? "addEventListener" : "removeEventListener";
-    document[method]("input", onEyeInput, true);
     document[method]("focusout", onEyeFocusOut, true);
     document[method]("submit", conceal, true);
     document[method]("keydown", onEyeKeyDown, true);
@@ -1270,6 +1270,7 @@
     window[method]("resize", onEyeResize);
     window[method]("pagehide", conceal);
   };
+  document.addEventListener("input", onEyeInput, true);
   document.addEventListener(
     "focusin",
     guard((e) => {
@@ -1693,24 +1694,28 @@
     };
     let peekMouseUpListening = false;
     let peekClickListening = false;
+    const stopPeekClick = () => {
+      if (!peekClickListening) return;
+      peekClickListening = false;
+      apply(unlisten, window, ["click", onPeekClick, true]);
+    };
+    const stopPeekMouseUp = () => {
+      if (!peekMouseUpListening) return;
+      peekMouseUpListening = false;
+      apply(unlisten, window, ["mouseup", onPeekMouseUp, true]);
+    };
     const onPeekClick = guard((e) => {
       const shown = peeked;
-      peeked = null;
-      if (peekClickListening) {
-        peekClickListening = false;
-        removeEventListener("click", onPeekClick, true);
-      }
       if (!shown || !e.isTrusted || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return;
+      peeked = null;
+      stopPeekClick();
       apply(preventDefault, e, []);
       apply(stopImmediatePropagation, e, []);
     });
     const onPeekMouseUp = guard((e) => {
       const pressed = press;
       press = null;
-      if (peekMouseUpListening) {
-        peekMouseUpListening = false;
-        removeEventListener("mouseup", onPeekMouseUp, true);
-      }
+      stopPeekMouseUp();
       if (!pressed || !anyKey() || !e.isTrusted || button(e) !== 0) return;
       const key = chosen(e) || siteKey(e);
       if (!key) return trace("other keys", { url: pressed.url, ...keys(e) });
@@ -1727,7 +1732,7 @@
       peeked = { link: hit.link, stamp: timeStamp(e) };
       if (!peekClickListening) {
         peekClickListening = true;
-        addEventListener("click", onPeekClick, true);
+        apply(listen, window, ["click", onPeekClick, true]);
       }
       sent = { url: hit.url, at: now(), link: hit.link };
       const scale = ratio(window);
@@ -1739,20 +1744,14 @@
         press = null;
         peeked = null;
         siteClick = null;
-        if (peekMouseUpListening) {
-          peekMouseUpListening = false;
-          removeEventListener("mouseup", onPeekMouseUp, true);
-        }
-        if (peekClickListening) {
-          peekClickListening = false;
-          removeEventListener("click", onPeekClick, true);
-        }
+        stopPeekMouseUp();
+        stopPeekClick();
         if (!e.isTrusted || button(e) !== 0) return;
         const hit = linkAt(e);
         if (!peekable(hit)) return;
         press = { link: hit.link, url: hit.url, x: clientX(e), y: clientY(e) };
         peekMouseUpListening = true;
-        addEventListener("mouseup", onPeekMouseUp, true);
+        apply(listen, window, ["mouseup", onPeekMouseUp, true]);
         if (!anyKey()) trace("no key chosen yet", { url: hit.url, ...keys(e) });
       }),
       true,
@@ -1881,8 +1880,7 @@
           if (settle) settle();
         }
       });
-      for (const proto of [HTMLAnchorElement.prototype, HTMLAreaElement.prototype])
-        Object.defineProperty(proto, "click", { ...clickDescriptor, value: click });
+      Object.defineProperty(HTMLElement.prototype, "click", { ...clickDescriptor, value: click });
     }
     const openDescriptor = Object.getOwnPropertyDescriptor(window, "open");
     if (tracksActivation && openDescriptor && typeof openDescriptor.value === "function") {
