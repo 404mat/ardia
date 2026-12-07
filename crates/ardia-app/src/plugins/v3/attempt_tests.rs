@@ -8,9 +8,9 @@ use serde_json::Value;
 use super::cleanup_tests::owned;
 use super::crx;
 use super::extensions::{self, ExtensionHost, Wanted};
-use super::extensions_round::path_text;
+use super::extensions_round::{now_ms, path_text};
 use super::pillars_tests::{FakeEngine, fake_id};
-use super::staging::{self, Journal, Owned};
+use super::staging::{self, Journal, Owned, Pending};
 
 fn write(path: &Path, bytes: &[u8]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -438,4 +438,56 @@ fn user_unpacked_copy_replacing_recorded_crx_is_never_uninstalled() {
             "user copy must never be uninstalled ({location:?}, {path:?})"
         );
     }
+}
+
+#[test]
+fn late_first_install_survives_when_replacement_staging_fails() {
+    let data = tempfile::tempdir().unwrap();
+    let crx_slot = path_text(
+        &staging::staged_dir(data.path(), "p", "companion")
+            .unwrap()
+            .with_extension("crx"),
+    );
+    let crx_id = fake_id("late crx");
+    let engine = FakeEngine::with_profiles(&["A"]);
+    let journal = Mutex::new(Journal::in_memory());
+    journal
+        .lock()
+        .begin(Pending {
+            plugin: "p".into(),
+            name: "companion".into(),
+            profile: "A".into(),
+            expected_id: Some(crx_id.clone()),
+            path: crx_slot.clone(),
+            crx: true,
+            discard: false,
+            since_ms: now_ms(),
+            digest: "crx-v1".into(),
+            landed: false,
+        })
+        .unwrap();
+    journal.lock().fly("A", &crx_slot);
+    engine.installed.lock().insert(
+        "A".into(),
+        vec![(
+            crx_id.clone(),
+            format!("/profiles/A/Extensions/{crx_id}/1.0"),
+        )],
+    );
+    extensions::settle_late(&journal, "A", &crx_slot, Some(&crx_id)).unwrap();
+
+    let keep = BTreeSet::from(["companion".to_owned()]);
+    let synced = extensions::sync(engine.as_ref(), &journal, data.path(), "p", &[], &keep);
+    assert!(synced.problems.is_empty(), "{synced:?}");
+    assert!(
+        !engine
+            .calls
+            .lock()
+            .iter()
+            .any(|(_, svc)| svc == extensions::UNINSTALL)
+    );
+    assert_eq!(engine.ids("A"), vec![crx_id.clone()]);
+    let owned_now = journal.lock().of("p");
+    assert!(owned_now.len() == 1 && owned_now[0].crx && owned_now[0].id == crx_id);
+    assert!(journal.lock().pending_of("p").is_empty());
 }

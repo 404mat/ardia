@@ -243,7 +243,7 @@ pub fn worker_inside(path: &str) -> Result<String, String> {
         .strip_prefix("./")
         .or_else(|| path.strip_prefix('/'))
         .unwrap_or(path);
-    if super::contributions::valid_relative(inner) {
+    if !inner.contains(['?', '#']) && super::contributions::valid_relative(inner) {
         Ok(inner.to_owned())
     } else {
         Err(format!(

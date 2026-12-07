@@ -432,7 +432,13 @@ impl<'a> Round<'a> {
         });
     }
 
-    pub fn reconcile_pending(&mut self, profile: &str, wanted: &[Wanted], list: &[Listed]) -> bool {
+    pub fn reconcile_pending(
+        &mut self,
+        profile: &str,
+        wanted: &[Wanted],
+        keep: &BTreeSet<String>,
+        list: &[Listed],
+    ) -> bool {
         let mut changed = false;
         let entries: Vec<Pending> = self
             .journal
@@ -442,9 +448,11 @@ impl<'a> Round<'a> {
             .filter(|entry| entry.profile == profile)
             .collect();
         for entry in entries {
+            let declared =
+                wanted.iter().any(|known| known.name == entry.name) || keep.contains(&entry.name);
             if !entry.discard && self.journal.lock().flying(profile, &entry.path) {
                 self.held.insert((profile.to_owned(), entry.name.clone()));
-                if wanted.iter().any(|known| known.name == entry.name) {
+                if declared {
                     self.unsettled(profile, &entry.name, STILL_INSTALLING);
                 }
                 self.out.waiting.insert(entry.path.clone());
@@ -452,7 +460,7 @@ impl<'a> Round<'a> {
             }
             if !entry.discard && self.journal.lock().flying_anywhere(&entry.path) {
                 self.held.insert((profile.to_owned(), entry.name.clone()));
-                if wanted.iter().any(|known| known.name == entry.name) {
+                if declared {
                     self.wait_for(profile, &entry.name, entry.path.clone());
                 } else {
                     self.out.waiting.insert(entry.path.clone());
@@ -488,7 +496,7 @@ impl<'a> Round<'a> {
                 continue;
             }
             let wants = !entry.discard
-                && wanted.iter().any(|known| known.name == entry.name)
+                && declared
                 && self
                     .journal
                     .lock()
@@ -546,7 +554,7 @@ impl<'a> Round<'a> {
                 return;
             }
         };
-        let list = if self.reconcile_pending(profile, wanted, &list) {
+        let list = if self.reconcile_pending(profile, wanted, keep, &list) {
             listed(self.host, profile).unwrap_or(list)
         } else {
             list

@@ -321,7 +321,7 @@ pub fn remove_all(
     for profile in waiting.iter().filter(|profile| profiles.contains(*profile)) {
         match list_of(profile) {
             Ok(list) => {
-                round.reconcile_pending(profile, &[], &list);
+                round.reconcile_pending(profile, &[], &BTreeSet::new(), &list);
             }
             Err(problem) => round
                 .out

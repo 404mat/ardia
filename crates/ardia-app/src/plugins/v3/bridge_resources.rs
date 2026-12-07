@@ -109,7 +109,8 @@ fn reaches_shim(raw: &str) -> bool {
 }
 
 fn in_shim_dir(raw: &str) -> bool {
-    let path = normalize_resource(raw);
+    let decoded = normalize_resource(raw);
+    let path = decoded.split(['?', '#']).next().unwrap_or("");
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -255,8 +256,12 @@ mod tests {
                 "/__ARDIA/background.js",
                 "%5f%5fardia/background.js",
                 "foo/../__ardia/background.js",
+                "__ardia/background.js#v1",
                 "__ardia/content.js",
                 "bg/__ardia_worker.js",
+                "__ardia_worker.js#v1",
+                "bg/__ardia_worker.js?q=1",
+                "__ardia_worker.js%23x",
             ] {
                 let mut entry = json!({ "matches": ["<all_urls>"], "js": [script] });
                 if let Some(world) = world {
@@ -276,11 +281,35 @@ mod tests {
                 );
             }
         }
-        let worker_ref = json!({
+        for worker in [
+            "__ardia/background.js",
+            "__ardia_worker.js#v1",
+            "bg/__ardia_worker.js?q=1",
+        ] {
+            let mut worker_ref = json!({
+                "manifest_version": 3,
+                "background": { "service_worker": worker },
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            assert!(exposes_shim(&worker_ref), "{worker}");
+            assert!(
+                super::super::bridge_shim::patch_manifest(&mut worker_ref, "p", "companion")
+                    .is_err(),
+                "{worker}"
+            );
+        }
+        let mut query_worker = json!({
             "manifest_version": 3,
-            "background": { "service_worker": "__ardia/background.js" },
-        });
-        assert!(exposes_shim(worker_ref.as_object().unwrap()));
+            "background": { "service_worker": "bg/worker.js#v1" },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(
+            super::super::bridge_shim::patch_manifest(&mut query_worker, "p", "companion").is_err()
+        );
         let benign = json!({
             "manifest_version": 3,
             "background": { "service_worker": "scripts/__ardia_helpers.js" },
