@@ -813,7 +813,7 @@ pub const ROWS: &[Row] = &[
     row("profiles.suggestWhileTyping", Profiles, "Search", "Suggest while typing", Checklist(SUGGEST))
         .explains("Searches and pages from your history.")
         .keys("autocomplete show search suggestions history visited pages browsing history command bar omnibox search suggestions history suggestions"),
-    row("profiles.bangs", Profiles, "Search", "Bangs", Toggle("bangs"))
+    row("profiles.bangs", Profiles, "Search", "Use bangs as search shortcuts", Toggle("bangs"))
         .says("Typing !w or !yt searches that site. Turn off to send them to your search engine.")
         .keys("bang !bang duckduckgo bangs kagi bangs shortcuts exclamation mark let the search engine handle bangs"),
     row("profiles.showSelectionSearch", Profiles, "Search", "Search button on selected text", Toggle("showSelectionSearch"))
