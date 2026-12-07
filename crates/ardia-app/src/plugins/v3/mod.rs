@@ -55,19 +55,79 @@ mod rollback_tests;
 mod settle_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod theme_bell_tests;
 
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::task::Poll;
+
+use futures::task::AtomicWaker;
 
 pub use manager::{Manager, ManagerConfig};
 
 use crate::coordinator::AppCoordinator;
 
-pub const THEME_CHECK: Duration = Duration::from_millis(250);
+pub struct ThemeBell {
+    rung: AtomicBool,
+    waker: AtomicWaker,
+}
 
-static THEME_STALE: AtomicBool = AtomicBool::new(true);
+impl ThemeBell {
+    pub const fn new() -> Self {
+        Self {
+            rung: AtomicBool::new(true),
+            waker: AtomicWaker::new(),
+        }
+    }
+
+    pub fn ring(&self) {
+        self.rung.store(true, Ordering::Release);
+        self.waker.wake();
+    }
+
+    pub async fn rung(&self) {
+        std::future::poll_fn(|task| {
+            self.waker.register(task.waker());
+            if self.rung.swap(false, Ordering::AcqRel) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
+impl Default for ThemeBell {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+static THEME_BELL: ThemeBell = ThemeBell::new();
+
+pub fn theme_stale() {
+    THEME_BELL.ring();
+}
+
+pub fn watch_theme(
+    cx: &mut gpui::App,
+    bell: &'static ThemeBell,
+    mut push: impl FnMut(&mut gpui::AsyncApp) -> ControlFlow<()> + 'static,
+) {
+    cx.spawn(async move |cx| {
+        loop {
+            bell.rung().await;
+            if push(cx).is_break() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
 
 pub fn create(coordinator: &Arc<AppCoordinator>, data_dir: &Path, scratch: bool) -> Arc<Manager> {
     let home = super::folders::home_dir();
@@ -97,7 +157,7 @@ pub fn start_in_background(manager: &Arc<Manager>) {
 }
 
 pub fn window_opened() {
-    THEME_STALE.store(true, Ordering::Release);
+    theme_stale();
 }
 
 fn focused_palette(
@@ -130,34 +190,25 @@ pub fn install_ui(cx: &mut gpui::App, coordinator: &Arc<AppCoordinator>) {
                 | ardia_state::Topics::PROFILES
                 | ardia_state::Topics::FOCUS,
         ),
-        |_| THEME_STALE.store(true, Ordering::Release),
+        |_| theme_stale(),
     );
-    cx.spawn(async move |cx| {
-        let _watch = watch;
-        let mut appearance = None;
-        loop {
-            cx.background_executor().timer(THEME_CHECK).await;
-            let Some(coordinator) = watched.upgrade() else {
-                break;
-            };
-            if coordinator.is_shutting_down() {
-                break;
-            }
-            let Some(manager) = coordinator.plugins_v3() else {
-                continue;
-            };
-            if !manager.has_running() {
-                continue;
-            }
-            let now = cx.update(|cx| cx.window_appearance());
-            let changed = appearance.replace(now) != Some(now);
-            if !(changed || THEME_STALE.swap(false, Ordering::AcqRel)) {
-                continue;
-            }
-            if let Some((palette, dark)) = cx.update(|cx| focused_palette(&coordinator, cx)) {
-                manager.set_theme(palette, dark);
-            }
+    watch_theme(cx, &THEME_BELL, move |cx| {
+        let _watch = &watch;
+        let Some(coordinator) = watched.upgrade() else {
+            return ControlFlow::Break(());
+        };
+        if coordinator.is_shutting_down() {
+            return ControlFlow::Break(());
         }
-    })
-    .detach();
+        let Some(manager) = coordinator.plugins_v3() else {
+            return ControlFlow::Continue(());
+        };
+        if !manager.has_running() {
+            return ControlFlow::Continue(());
+        }
+        if let Some((palette, dark)) = cx.update(|cx| focused_palette(&coordinator, cx)) {
+            manager.set_theme(palette, dark);
+        }
+        ControlFlow::Continue(())
+    });
 }

@@ -5654,6 +5654,7 @@ impl UiHost for AppCoordinator {
 
     fn note_system_dark(&self, dark: bool) {
         self.note_reader_system_dark(dark);
+        crate::plugins::v3::theme_stale();
     }
 
     fn onboarding_record(&self) -> Option<ardia_ui::OnboardingRecord> {

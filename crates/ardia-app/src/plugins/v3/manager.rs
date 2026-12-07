@@ -413,6 +413,7 @@ impl Manager {
             });
         }
         drop(plugins);
+        super::theme_stale();
         if let Some(pillars) = &pillars {
             pillars.start();
         }
