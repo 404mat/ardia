@@ -15,12 +15,11 @@ use crate::live::plugins::{PluginFetch, PluginProvider};
 pub const MODULE: &str = "ardia/live-folders";
 const MAX_RESULT_BYTES: usize = 1024 * 1024;
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
-type Reply = mpsc::Sender<Result<Value, String>>;
 
 #[derive(Default)]
 pub struct Requests {
     next: AtomicU64,
-    pending: Mutex<HashMap<String, Reply>>,
+    pending: Mutex<HashMap<String, crate::counted::Counted<mpsc::Sender<Result<Value, String>>>>>,
 }
 
 #[derive(Deserialize)]
@@ -136,7 +135,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             let id = text_arg(&args, 0, "requestId")?;
             let result = args.get(1).cloned().ok_or("result is required")?;
             let sender = respond.live_folders.pending.lock().remove(&id);
-            Ok(json!(sender.is_some_and(|sender| sender.send(Ok(result)).is_ok())))
+            Ok(json!(sender.is_some_and(|sender| sender.run(|sender| sender.send(Ok(result)).is_ok()))))
         })
 }
 
@@ -186,7 +185,7 @@ pub fn activate(ctx: &Arc<PluginCtx>) -> Result<(), String> {
             let ctx = weak.upgrade().filter(|c| c.alive()).ok_or(STOPPED)?;
             let id = ctx.live_folders.next.fetch_add(1, Ordering::Relaxed).to_string();
             let (sender, receiver) = mpsc::channel();
-            ctx.live_folders.pending.lock().insert(id.clone(), sender);
+            ctx.live_folders.pending.lock().insert(id.clone(), crate::counted::Counted::new(sender));
             let options = folder.plugin.as_ref().map(|p| &p.options);
             let sent = ctx.emit(MODULE, "refresh", &json!({ "requestId": id, "type": type_id, "folder": folder.id, "options": options }));
             let result = if sent {
@@ -206,7 +205,9 @@ pub fn activate(ctx: &Arc<PluginCtx>) -> Result<(), String> {
     let requests = Arc::clone(&ctx.live_folders);
     ctx.teardown.on_close(Box::new(move || {
         for (_, sender) in requests.pending.lock().drain() {
-            let _ = sender.send(Err(STOPPED.into()));
+            sender.run(|sender| {
+                let _ = sender.send(Err(STOPPED.into()));
+            });
         }
     }));
     Ok(())
