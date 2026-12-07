@@ -54,6 +54,12 @@ STEADY_PATCH = '''--- a/steady.cc
 '''
 
 
+def clean_git_env(**extra):
+    env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+    env.update(extra)
+    return env
+
+
 class WarmTreeMovesToANewSeries(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -102,8 +108,8 @@ class WarmTreeMovesToANewSeries(unittest.TestCase):
         return base
 
     def env(self, platform, cpu, tree, base):
-        return dict(os.environ, CHROMIUM_SRC=str(tree), AC_SERIES_BASE=str(base), AC_TARGET_OS=platform,
-                    AC_TARGET_CPU=cpu, AC_CHROMIUM_BUILD=str(self.root / 'build'))
+        return clean_git_env(CHROMIUM_SRC=str(tree), AC_SERIES_BASE=str(base), AC_TARGET_OS=platform,
+                             AC_TARGET_CPU=cpu, AC_CHROMIUM_BUILD=str(self.root / 'build'))
 
     def series(self, repo, env, *args):
         return subprocess.run([sys.executable, str(repo / 'engine/patches/series.py'), *args], env=env,
@@ -215,8 +221,8 @@ class RealTreeFromBeforeTheSharedHooks(unittest.TestCase):
             tree = scratch / 'tree'
             (scratch / 'no-tree').mkdir()
             last = 'engine/ardiacore' if platform == 'mac' else 'engine/ardiacore-linux'
-            env = dict(os.environ, CHROMIUM_SRC=str(scratch / 'no-tree'), AC_SERIES_BASE=str(base),
-                       AC_CHROMIUM_BUILD=str(scratch / 'build'), GIT_CEILING_DIRECTORIES=str(scratch))
+            env = clean_git_env(CHROMIUM_SRC=str(scratch / 'no-tree'), AC_SERIES_BASE=str(base),
+                                AC_CHROMIUM_BUILD=str(scratch / 'build'), GIT_CEILING_DIRECTORIES=str(scratch))
             warm = subprocess.run([sys.executable, str(old / 'engine/patches/series.py'), 'materialize', '--until', last,
                                    str(tree), '--platform', platform, '--cpu', cpu], env=env, capture_output=True,
                                   text=True)
@@ -290,8 +296,9 @@ class StepFourOnAWarmTree(unittest.TestCase):
         (self.tree / 'steady.cc').write_text('steady\n')
         (self.tree / 'chrome/browser').mkdir(parents=True)
         (self.tree / 'chrome/browser/BUILD.gn').write_text('chromium\n')
-        git = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
-                   GIT_AUTHOR_EMAIL='t@e', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@e')
+        git = clean_git_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
+                            GIT_AUTHOR_EMAIL='t@e', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@e',
+                            GIT_CEILING_DIRECTORIES=str(self.root))
         for args in (('init', '-q'), ('add', '-A'), ('commit', '-q', '-m', 'chromium')):
             subprocess.run(['git', '-C', str(self.tree), *args], env=git, check=True, capture_output=True)
         (self.root / 'locks').mkdir()
@@ -426,7 +433,8 @@ class StepFourOnAWarmTree(unittest.TestCase):
             stale.parent.mkdir(parents=True)
             stale.write_text('generated ardia/core/page_script.js\n')
             self.generated([])
-            env = {name: value for name, value in os.environ.items() if not name.startswith(('AC_', 'CHROMIUM_SRC'))}
+            env = {name: value for name, value in os.environ.items()
+                   if not name.startswith(('AC_', 'CHROMIUM_SRC', 'GIT_'))}
             env.update(GIT_CEILING_DIRECTORIES=str(self.root))
             synced = subprocess.run([sys.executable, '-I', str(self.repo / 'scripts/engine/ci/sync_tree.py'), '--src',
                                      str(self.tree), '--base', str(self.base()), '--platform', self.platform,
@@ -436,7 +444,8 @@ class StepFourOnAWarmTree(unittest.TestCase):
         self.each_platform(body)
 
     def sync_alone(self):
-        env = {name: value for name, value in os.environ.items() if not name.startswith(('AC_', 'CHROMIUM_SRC'))}
+        env = {name: value for name, value in os.environ.items()
+               if not name.startswith(('AC_', 'CHROMIUM_SRC', 'GIT_'))}
         env.update(GIT_CEILING_DIRECTORIES=str(self.root))
         return subprocess.run([sys.executable, '-I', str(self.repo / 'scripts/engine/ci/sync_tree.py'), '--src',
                                str(self.tree), '--base', str(self.base()), '--platform', self.platform,
@@ -513,6 +522,216 @@ class StepFourOnAWarmTree(unittest.TestCase):
             self.assertEqual((self.tree / 'ardia/linux/stub.h').read_text(), 'stub\n')
         self.each_platform(body)
 
+    def replace_stale_base_directory_with_generated_file(self, run):
+        self.own({'kept.cc': 'kept\n'})
+        self.generated(['ardia/core/old/page_script.js'])
+        self.check(self.step_four())
+        stale = self.base() / 'ardia/core/old/page_script.js'
+        stale.parent.mkdir(parents=True)
+        stale.write_text('generated ardia/core/old/page_script.js\n')
+        self.generated(['ardia/core/old'])
+        self.check(run())
+        self.assertEqual((self.tree / 'ardia/core/old').read_text(), 'generated ardia/core/old\n')
+        self.assertFalse((self.base() / 'ardia/core/old').exists())
+        self.check(run())
+
+    def test_step_four_replaces_a_stale_base_directory_with_a_generated_file(self):
+        self.each_platform(lambda: self.replace_stale_base_directory_with_generated_file(self.step_four))
+
+    def test_sync_alone_replaces_a_stale_base_directory_with_a_generated_file(self):
+        self.each_platform(lambda: self.replace_stale_base_directory_with_generated_file(self.sync_alone))
+
+    def test_ledger_rejects_invalid_roots_without_touching_base(self):
+        def body():
+            self.own({'kept.cc': 'kept\n'})
+            self.check(self.step_four())
+            ledger = self.tree.parent / '.ardia-ci-touched.json'
+            original = json.loads(ledger.read_text())
+            for bad in ('.', '..', '/tmp/ardia-bad', 'a/../b', 'a/', 'a//b', ''):
+                ledger.write_text(json.dumps({**original, 'roots': [bad]}) + '\n')
+                for run in (self.sync_alone, self.step_four):
+                    result = run()
+                    self.assertNotEqual(result.returncode, 0, bad)
+                    self.assertEqual((self.base() / 'steady.cc').read_text(), 'steady\n', bad)
+        self.each_platform(body)
+
+    def test_ledger_rejects_symlinked_roots_in_base_and_tree(self):
+        def body():
+            self.own({'kept.cc': 'kept\n'})
+            self.check(self.step_four())
+            ledger = self.tree.parent / '.ardia-ci-touched.json'
+            original = json.loads(ledger.read_text())
+            elsewhere = self.root / 'elsewhere'
+            elsewhere.mkdir()
+            (elsewhere / 'keep.txt').write_text('keep\n')
+            cases = (
+                ('base-outside', self.base() / 'escaped', elsewhere, 'escaped'),
+                ('base-inside', self.base() / 'alias', self.base() / 'steady.cc', 'alias'),
+                ('base-parent', self.base() / 'link', elsewhere, 'link/sub'),
+                ('tree-outside', self.tree / 'escaped', elsewhere, 'escaped'),
+                ('tree-inside', self.tree / 'alias', self.tree / 'chrome', 'alias'),
+                ('tree-parent', self.tree / 'link', elsewhere, 'link/sub'),
+            )
+            for name, link_path, target, root_entry in cases:
+                link_path.symlink_to(target)
+                try:
+                    ledger.write_text(json.dumps({**original, 'roots': sorted(set(original['roots']) | {root_entry})}) + '\n')
+                    result = self.sync_alone()
+                    self.assertNotEqual(result.returncode, 0, name)
+                    self.assertEqual((elsewhere / 'keep.txt').read_text(), 'keep\n', name)
+                    self.assertEqual((self.base() / 'steady.cc').read_text(), 'steady\n', name)
+                    self.assertEqual((self.tree / 'chrome/browser/BUILD.gn').read_text(), 'chromium\n', name)
+                finally:
+                    link_path.unlink(missing_ok=True)
+        self.each_platform(body)
+
+    def test_a_nested_layer_root_under_a_patch_touched_directory_is_cleaned_up_when_retired(self):
+        helium_patch = (
+            '--- a/helium_services/schema.cc\n'
+            '+++ b/helium_services/schema.cc\n'
+            '@@ -1 +1 @@\n'
+            '-helium\n'
+            '+helium, patched\n'
+        )
+
+        def body():
+            (self.tree / 'helium_services').mkdir()
+            (self.tree / 'helium_services/schema.cc').write_text('helium\n')
+            (self.repo / 'engine/patches/helium.patch').write_text(helium_patch)
+            (self.repo / 'engine/patches/series').write_text(
+                f'chromium steady.patch {self.platform}\n'
+                f'chromium helium.patch {self.platform}\n'
+                f'layer engine/core {self.platform}\n'
+            )
+            self.own({'kept.cc': 'kept\n'})
+            self.generated(['helium_services/ardia/asset.txt'])
+            self.check(self.step_four())
+            self.assertEqual((self.tree / 'helium_services/schema.cc').read_text(), 'helium, patched\n')
+            self.assertEqual((self.base() / 'helium_services/schema.cc').read_text(), 'helium\n')
+            self.assertFalse((self.base() / 'helium_services/ardia/asset.txt').exists())
+            stale = self.base() / 'helium_services/ardia/asset.txt'
+            stale.parent.mkdir(parents=True)
+            stale.write_text('generated helium_services/ardia/asset.txt\n')
+            self.generated([])
+            self.check(self.sync_alone())
+            self.assertFalse((self.tree / 'helium_services/ardia/asset.txt').exists())
+            self.assertFalse((self.tree / 'helium_services/ardia').exists())
+            self.assertFalse(stale.exists())
+            self.assertEqual((self.tree / 'helium_services/schema.cc').read_text(), 'helium, patched\n')
+            self.assertEqual((self.base() / 'helium_services/schema.cc').read_text(), 'helium\n')
+            self.check(self.step_four())
+        self.each_platform(body)
+
+    def test_a_legacy_ledger_without_roots_drops_a_retired_generated_file_on_the_first_upgraded_run(self):
+        helium_patch = (
+            '--- a/helium_services/schema.cc\n'
+            '+++ b/helium_services/schema.cc\n'
+            '@@ -1 +1 @@\n'
+            '-helium\n'
+            '+helium, patched\n'
+        )
+
+        def body():
+            (self.tree / 'helium_services').mkdir()
+            (self.tree / 'helium_services/schema.cc').write_text('helium\n')
+            (self.repo / 'engine/patches/helium.patch').write_text(helium_patch)
+            (self.repo / 'engine/patches/series').write_text(
+                f'chromium steady.patch {self.platform}\n'
+                f'chromium helium.patch {self.platform}\n'
+                f'layer engine/core {self.platform}\n'
+            )
+            self.own({'kept.cc': 'kept\n'})
+            self.generated(['retired-layer/asset.txt'])
+            self.check(self.step_four())
+            stale = self.base() / 'retired-layer/asset.txt'
+            stale.parent.mkdir(parents=True)
+            stale.write_text('generated retired-layer/asset.txt\n')
+            ledger = self.tree.parent / '.ardia-ci-touched.json'
+            record = json.loads(ledger.read_text())
+            ledger.write_text(json.dumps({'paths': record['paths']}) + '\n')
+            self.generated([])
+            self.check(self.sync_alone())
+            self.assertFalse((self.tree / 'retired-layer/asset.txt').exists())
+            self.assertFalse((self.tree / 'retired-layer').exists())
+            self.assertFalse(stale.exists())
+            self.assertEqual((self.tree / 'helium_services/schema.cc').read_text(), 'helium, patched\n')
+            self.assertEqual((self.base() / 'helium_services/schema.cc').read_text(), 'helium\n')
+            upgraded = json.loads(ledger.read_text())
+            self.assertIn('retired-layer', upgraded['roots'])
+            self.assertNotIn('helium_services', upgraded['roots'])
+        self.each_platform(body)
+
+    def test_dropping_a_helium_patch_while_a_layer_writes_a_sibling_keeps_and_restores_the_cached_original(self):
+        helium_patch = (
+            '--- a/helium_services/schema.cc\n'
+            '+++ b/helium_services/schema.cc\n'
+            '@@ -1 +1 @@\n'
+            '-helium\n'
+            '+helium, patched\n'
+        )
+
+        def body():
+            (self.tree / 'helium_services').mkdir()
+            (self.tree / 'helium_services/schema.cc').write_text('helium\n')
+            (self.repo / 'engine/patches/helium.patch').write_text(helium_patch)
+            (self.repo / 'engine/patches/series').write_text(
+                f'chromium steady.patch {self.platform}\n'
+                f'chromium helium.patch {self.platform}\n'
+                f'layer engine/core {self.platform}\n'
+            )
+            self.own({'kept.cc': 'kept\n'})
+            self.check(self.step_four())
+            self.assertEqual((self.base() / 'helium_services/schema.cc').read_text(), 'helium\n')
+            self.assertEqual((self.tree / 'helium_services/schema.cc').read_text(), 'helium, patched\n')
+            (self.repo / 'engine/patches/helium.patch').unlink()
+            (self.repo / 'engine/patches/series').write_text(
+                f'chromium steady.patch {self.platform}\n'
+                f'layer engine/core {self.platform}\n'
+            )
+            self.generated(['helium_services/generated/asset.txt'])
+            self.check(self.sync_alone())
+            self.assertEqual((self.base() / 'helium_services/schema.cc').read_text(), 'helium\n')
+            self.assertEqual((self.tree / 'helium_services/schema.cc').read_text(), 'helium\n')
+            self.assertEqual((self.tree / 'helium_services/generated/asset.txt').read_text(),
+                             'generated helium_services/generated/asset.txt\n')
+            ledger = json.loads((self.tree.parent / '.ardia-ci-touched.json').read_text())
+            self.assertIn('helium_services/generated', ledger['roots'])
+            self.assertNotIn('helium_services', ledger['roots'])
+            self.generated([])
+            self.check(self.sync_alone())
+            self.assertFalse((self.tree / 'helium_services/generated').exists())
+            self.assertEqual((self.tree / 'helium_services/schema.cc').read_text(), 'helium\n')
+            self.assertEqual((self.base() / 'helium_services/schema.cc').read_text(), 'helium\n')
+        self.each_platform(body)
+
+    def test_capture_base_and_sync_refuse_overlapping_src_and_base(self):
+        def body():
+            self.own({'kept.cc': 'kept\n'})
+            self.check(self.step_four())
+            env = {name: value for name, value in os.environ.items()
+                   if not name.startswith(('AC_', 'CHROMIUM_SRC', 'GIT_'))}
+            env.update(CHROMIUM_SRC=str(self.tree), AC_CHROMIUM_BUILD=str(self.cb),
+                       AC_TARGET_OS=self.platform, AC_TARGET_CPU=self.cpu,
+                       GIT_CEILING_DIRECTORIES=str(self.root))
+            overlapping = (self.tree, self.tree / 'nested-base', self.tree.parent)
+            for bad_base in overlapping:
+                for extra in (['--preflight'], []):
+                    synced = subprocess.run(
+                        [sys.executable, '-I', str(self.repo / 'scripts/engine/ci/sync_tree.py'),
+                         '--src', str(self.tree), '--base', str(bad_base),
+                         '--platform', self.platform, '--cpu', self.cpu, *extra],
+                        env=env, capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(synced.returncode, 0, (bad_base, extra))
+                captured = subprocess.run(
+                    [sys.executable, str(self.repo / 'engine/patches/series.py'), 'capture-base',
+                     '--platform', self.platform, '--cpu', self.cpu],
+                    env=dict(env, AC_SERIES_BASE=str(bad_base)), capture_output=True, text=True,
+                )
+                self.assertNotEqual(captured.returncode, 0, bad_base)
+                self.assertEqual((self.tree / 'chrome/browser/ardia/kept.cc').read_text(), 'kept\n', bad_base)
+        self.each_platform(body)
+
     def test_a_layer_subdirectory_becomes_a_file_and_a_file_becomes_a_subdirectory(self):
         def body():
             self.own({'kept.cc': 'kept\n', 'fixtures/old/one.json': '1\n'})
@@ -537,7 +756,8 @@ class StepFourOnAWarmTree(unittest.TestCase):
         base = self.root / 'build/series-base'
         base.mkdir()
         (self.root / 'locks').mkdir()
-        env = {name: value for name, value in os.environ.items() if not name.startswith(('AC_', 'CHROMIUM_SRC'))}
+        env = {name: value for name, value in os.environ.items()
+               if not name.startswith(('AC_', 'CHROMIUM_SRC', 'GIT_'))}
         env.update(CHROMIUM_SRC=str(src), AC_SERIES_BASE=str(base), AC_LOCK_ROOT=str(self.root / 'locks'))
         result = subprocess.run([str(REPO / 'scripts/agent/engine-build'), '--wait', '60'], env=env,
                                 capture_output=True, text=True, timeout=300)
@@ -550,26 +770,73 @@ class StepFourOnAWarmTree(unittest.TestCase):
 
 
 class ArdiaRoots(unittest.TestCase):
-    def test_a_directory_a_patch_touches_is_never_an_ardia_only_root(self):
+    def load_series(self):
         sys.path.insert(0, str(REPO / 'engine/patches/build'))
         spec = importlib.util.spec_from_file_location('series_under_test', REPO / 'engine/patches/series.py')
         series = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(series)
+        return series
+
+    def make_repo(self, scratch):
+        from unittest.mock import patch
+        src = pathlib.Path(os.path.realpath(scratch))
+        (src / 'chrome').mkdir(parents=True)
+        (src / 'chrome/BUILD.gn').write_text('chromium\n')
+        env = clean_git_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
+                            GIT_AUTHOR_EMAIL='t@e', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@e',
+                            GIT_CEILING_DIRECTORIES=str(src.parent))
+        for args in (('init', '-q'), ('add', '-A'), ('commit', '-q', '-m', 'chromium')):
+            subprocess.run(['git', '-C', str(src), *args], env=env, check=True, capture_output=True)
+        patcher = patch.dict(os.environ, clean_git_env(GIT_CEILING_DIRECTORIES=str(src.parent)), clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return src
+
+    def test_a_directory_a_patch_touches_is_never_an_ardia_only_root(self):
+        series = self.load_series()
         with tempfile.TemporaryDirectory() as scratch:
-            src = pathlib.Path(os.path.realpath(scratch))
-            (src / 'chrome').mkdir()
-            (src / 'chrome/BUILD.gn').write_text('chromium\n')
-            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
-                       GIT_AUTHOR_EMAIL='t@e', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@e',
-                       GIT_CEILING_DIRECTORIES=str(src.parent))
-            for args in (('init', '-q'), ('add', '-A'), ('commit', '-q', '-m', 'chromium')):
-                subprocess.run(['git', '-C', str(src), *args], env=env, check=True, capture_output=True)
+            src = self.make_repo(scratch)
             (src / 'helium_services').mkdir()
             (src / 'helium_services/schema.cc').write_text('helium\n')
             roots = series.ardia_roots(str(src), [('ardia/linux', True), ('chrome/ardia', True)],
                                        known=['helium_services', 'retired-layer', 'chrome'],
                                        patched={'helium_services/schema.cc'})
             self.assertEqual(roots, {'ardia', 'chrome/ardia', 'retired-layer'})
+
+    def test_patch_exclusion_descends_to_eligible_nested_ardia_root(self):
+        series = self.load_series()
+        with tempfile.TemporaryDirectory() as scratch:
+            src = self.make_repo(scratch)
+            (src / 'helium_services/ardia').mkdir(parents=True)
+            (src / 'helium_services/schema.cc').write_text('helium\n')
+            (src / 'helium_services/ardia/asset.txt').write_text('asset\n')
+            roots = series.ardia_roots(str(src), [('helium_services/ardia/asset.txt', False)],
+                                       patched={'helium_services/schema.cc'})
+            self.assertEqual(roots, {'helium_services/ardia'})
+
+    def test_invalid_root_paths_are_rejected(self):
+        series = self.load_series()
+        with tempfile.TemporaryDirectory() as scratch:
+            src = self.make_repo(scratch)
+            for bad in ('.', '..', '/tmp', 'a/../b', 'a/', 'a//b', '', 'a\\b'):
+                with self.assertRaises(ValueError, msg=bad):
+                    series.ardia_only(str(src), [bad])
+                with self.assertRaises(ValueError, msg=bad):
+                    series.ardia_roots(str(src), [], known=[bad])
+
+    def test_a_cached_original_in_base_prevents_its_directory_from_becoming_an_ardia_only_root(self):
+        series = self.load_series()
+        with tempfile.TemporaryDirectory() as scratch:
+            src = self.make_repo(pathlib.Path(scratch) / 'src')
+            base = pathlib.Path(os.path.realpath(scratch)) / 'base'
+            (base / 'components/helium_services').mkdir(parents=True)
+            (base / 'components/helium_services/schema.cc').write_text('helium\n')
+            (src / 'components/helium_services/generated').mkdir(parents=True)
+            (src / 'components/helium_services/schema.cc').write_text('helium\n')
+            (src / 'components/helium_services/generated/asset.txt').write_text('asset\n')
+            roots = series.ardia_roots(str(src), [('components/helium_services/generated/asset.txt', False)],
+                                       base=str(base))
+            self.assertEqual(roots, {'components/helium_services/generated'})
 
 if __name__ == '__main__':
     unittest.main()

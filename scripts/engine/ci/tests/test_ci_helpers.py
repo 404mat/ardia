@@ -663,6 +663,40 @@ class SyncReconcileTest(Scratch):
         self.assertEqual(result["changed"], ["chrome/l"])
         self.assertEqual(os.readlink(self.tree / "chrome/l"), "b")
 
+    def test_drop_from_base_rejects_invalid_and_symlinked_roots(self):
+        write(self.base / "steady.cc", "steady")
+        elsewhere = self.tmp / "elsewhere"
+        write(elsewhere / "keep.txt", "keep")
+        for bad in (".", "..", "/tmp/bad", "a/../b", "a/", "a//b", ""):
+            with self.assertRaises(SystemExit, msg=bad):
+                sync_tree.drop_from_base(self.base, [bad])
+            self.assertEqual((self.base / "steady.cc").read_text(), "steady", bad)
+        (self.base / "out_link").symlink_to(elsewhere)
+        (self.base / "in_link").symlink_to(self.base / "steady.cc")
+        for root in ("out_link", "out_link/sub", "in_link"):
+            with self.assertRaises(SystemExit, msg=root):
+                sync_tree.drop_from_base(self.base, [root])
+            self.assertEqual((elsewhere / "keep.txt").read_text(), "keep", root)
+            self.assertEqual((self.base / "steady.cc").read_text(), "steady", root)
+
+    def test_drop_from_base_prunes_empty_directories_under_roots(self):
+        write(self.base / "ardia/core/old/page_script.js", "old")
+        write(self.base / "steady.cc", "steady")
+        dropped = sync_tree.drop_from_base(self.base, ["ardia"])
+        self.assertEqual(dropped, ["ardia/core/old/page_script.js"])
+        self.assertFalse((self.base / "ardia").exists())
+        self.assertEqual((self.base / "steady.cc").read_text(), "steady")
+
+    def test_guard_writes_refuses_overlapping_tree_and_base(self):
+        write(self.tree / "ardia/kept.cc", "kept")
+        alias = self.tmp / "tree-alias"
+        alias.symlink_to(self.tree)
+        inventory = {"files": [], "dirs": ["ardia"], "roots": ["ardia"]}
+        for bad_base in (self.tree, self.tree / "nested", self.tree.parent, alias):
+            with self.assertRaises(SystemExit, msg=bad_base):
+                sync_tree.guard_writes(self.tree, bad_base, inventory, None)
+        self.assertEqual((self.tree / "ardia/kept.cc").read_text(), "kept")
+
 
 class SyncHydrateBaseTest(Scratch):
     def setUp(self):

@@ -107,22 +107,92 @@ def written_dirs(inventory, previous):
     return sorted(dirs)
 
 
-def guard_writes(tree, base, inventory, previous):
-    pathguard.require_tree_writable(str(tree), written_dirs(inventory, previous), "sync_tree.py")
+def is_canonical_rel_path(path):
+    if not isinstance(path, str) or not path or "\0" in path or "\\" in path:
+        return False
+    return all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+def validate_rel_paths(paths, label):
+    if not isinstance(paths, (list, tuple, set)):
+        sys.exit(f"sync: {label} must be a list of relative paths")
+    validated = []
+    for path in paths:
+        if not is_canonical_rel_path(path):
+            sys.exit(f"sync: invalid path in {label}: {path!r}")
+        validated.append(path)
+    return validated
+
+
+def symlink_component(root, rel):
+    current = os.path.realpath(root)
+    for part in rel.split("/"):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            return current
+        if not os.path.lexists(current):
+            return None
+    return None
+
+
+def require_safe_roots(root, roots, label="roots"):
+    validated = validate_rel_paths(list(roots), label)
+    if not validated:
+        return []
+    pathguard.require_tree_writable(str(root), validated, "sync_tree.py")
+    for rel in validated:
+        link = symlink_component(root, rel)
+        if link is not None:
+            sys.exit(f"sync: {root} root {rel!r} has symlink component {link}")
+    return validated
+
+
+def load_ledger(ledger):
+    if not ledger.exists():
+        return None, [], []
+    try:
+        previous = json.loads(ledger.read_text())
+    except (ValueError, OSError) as error:
+        sys.exit(f"sync: {ledger}: invalid ledger: {error}")
+    if not isinstance(previous, dict) or "paths" not in previous:
+        sys.exit(f"sync: {ledger}: ledger must be a JSON object with paths")
+    paths = validate_rel_paths(previous["paths"], f"{ledger} paths")
+    if "roots" in previous:
+        roots = validate_rel_paths(previous["roots"], f"{ledger} roots")
+        return previous, roots, []
+    return previous, [], paths
+
+
+def roots_overlap(a, b):
+    a_real, b_real = os.path.realpath(a), os.path.realpath(b)
+    if a_real == b_real or a_real.startswith(b_real + os.sep) or b_real.startswith(a_real + os.sep):
+        return True
+    return pathguard.overlaps(str(a), str(b)) or pathguard.overlaps(str(b), str(a))
+
+
+def guard_writes(tree, base, inventory, previous, extra_roots=()):
+    if roots_overlap(tree, base):
+        sys.exit(f"sync: {base} overlaps {tree}: use a separate base directory")
+    all_roots = sorted(set(inventory.get("roots", [])) | set(extra_roots))
+    tree_roots = sorted(set(inventory["dirs"]) | set(all_roots))
+    pathguard.require_tree_writable(str(tree), written_dirs(inventory, previous) + tree_roots, "sync_tree.py")
     pathguard.require_tree_writable(str(base), written_dirs({"files": inventory["files"],
-                                                             "dirs": inventory.get("roots", [])}, None),
+                                                             "dirs": all_roots}, None),
                                     "sync_tree.py")
+    require_safe_roots(tree, tree_roots, "roots")
+    require_safe_roots(base, all_roots, "roots")
 
 
 def prune_empty_dirs(tree, want, owned):
+    validated = require_safe_roots(tree, owned, "owned dirs")
     pruned = []
-    for rel_root in owned:
+    for rel_root in validated:
         top = pathlib.Path(tree, rel_root)
-        if not top.is_dir() or top.is_symlink():
+        if not real_dir(top):
             continue
         for dirpath, _, _ in sorted(os.walk(top), key=lambda entry: entry[0].count(os.sep), reverse=True):
             rel = str(pathlib.Path(dirpath).relative_to(tree))
-            if os.listdir(dirpath) or pathlib.Path(want, rel).is_dir():
+            if os.listdir(dirpath) or real_dir(pathlib.Path(want, rel)):
                 continue
             os.rmdir(dirpath)
             pruned.append(rel + "/")
@@ -134,11 +204,12 @@ def real_dir(path):
 
 
 def drop_from_base(base, roots):
+    validated = require_safe_roots(base, roots, "roots")
     dropped = []
-    for root in roots:
+    for root in validated:
         top = pathlib.Path(base, root)
-        if top.is_symlink() or not top.is_dir():
-            if os.path.lexists(top) and not top.is_dir():
+        if not real_dir(top):
+            if os.path.lexists(top):
                 os.unlink(top)
                 dropped.append(root)
             continue
@@ -146,6 +217,9 @@ def drop_from_base(base, roots):
             for name in names + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
                 os.unlink(os.path.join(dirpath, name))
                 dropped.append(str(pathlib.Path(dirpath, name).relative_to(base)))
+        for dirpath, _, _ in os.walk(top, topdown=False):
+            if not os.listdir(dirpath):
+                os.rmdir(dirpath)
     return dropped
 
 
@@ -265,19 +339,25 @@ def main():
         sys.exit(f"sync: {error}")
     target_os, target_cpu = target["AC_TARGET_OS"], target["AC_TARGET_CPU"]
     src, base = pathlib.Path(a.src).resolve(), pathlib.Path(a.base).resolve()
+    if roots_overlap(src, base):
+        sys.exit(f"sync: {base} overlaps {src}: use a separate base directory")
     ledger = src.parent / ".ardia-ci-touched.json"
     env = dict(os.environ, CHROMIUM_SRC=str(src), AC_SERIES_BASE=str(base), AC_TARGET_OS=target_os,
                AC_TARGET_CPU=target_cpu, AC_CHROMIUM_BUILD=str(src.parents[2]))
     platform_args = ["--platform", target_os, "--cpu", target_cpu]
-    previous = json.loads(ledger.read_text()) if ledger.exists() else None
-    inventory = series_inventory.inventory(target_os, target_cpu, src=str(src),
-                                           known_roots=previous.get("roots", []) if previous else [])
+    previous, known_roots, legacy_paths = load_ledger(ledger)
+    try:
+        inventory = series_inventory.inventory(target_os, target_cpu, src=str(src),
+                                               known_roots=known_roots, legacy_paths=legacy_paths,
+                                               base=str(base))
+    except ValueError as error:
+        sys.exit(f"sync: {error}")
     for patch in inventory["patches"]:
         text = (REPO / "engine" / "patches" / patch).read_text(encoding="utf-8", errors="surrogateescape")
         if UNSUPPORTED.search(text):
             sys.exit(f"sync: {patch} deletes, renames, copies or changes a mode, which series.py can't inventory")
     check_base_target(base, target_os, target_cpu)
-    guard_writes(src, base, inventory, previous)
+    guard_writes(src, base, inventory, previous, known_roots)
     pathguard.require_tree_writable(str(src.parent), [ledger.name], "sync_tree.py")
     if a.preflight:
         print(f"sync: {src} and {base} are safe to write")
