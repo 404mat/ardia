@@ -439,8 +439,8 @@ class RunnerTest(unittest.TestCase):
 
     def test_a_libtest_chunk_must_report_every_name_it_was_given(self):
         job = gpui.LibtestJob("ardia-ui", "ardia_ui", Path("u.exe"), self.scratch, ["a::one", "a::two"])
-        both = "running 2 tests\ntest a::one ... ok\ntest a::two ... ok\n\ntest result: ok. 2 passed\n"
-        one = "running 1 test\ntest a::one ... ok\n\ntest result: ok. 1 passed\n"
+        both = "running 2 tests\ntest a::one ... ok\ntest a::two ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n"
+        one = "running 1 test\ntest a::one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.01s\n"
 
         def finished(stdout, code=0):
             return code, stdout
@@ -461,16 +461,58 @@ class RunnerTest(unittest.TestCase):
             "running 2 tests\n"
             "test calls::refused - should panic ... ok\n"
             "test calls::plain ... ok\n\n"
-            "test result: ok. 2 passed\n"
+            "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n"
         )
         with patch.object(gpui, "run_logged", return_value=(0, stdout)):
             self.assertEqual(
                 gpui.run_libtest_job(job),
                 {"ardia-app/ardia_app/calls::refused", "ardia-app/ardia_app/calls::plain"},
             )
-        failed = "test calls::refused - should panic ... FAILED\ntest calls::plain ... ok\n"
+        failed = (
+            "test calls::refused - should panic ... FAILED\ntest calls::plain ... ok\n\n"
+            "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n"
+        )
         with patch.object(gpui, "run_logged", return_value=(101, failed)):
             with self.assertRaisesRegex(ValueError, "calls::refused"):
+                gpui.run_libtest_job(job)
+
+    def test_a_passing_chunk_counts_even_when_a_child_process_writes_into_its_result_line(self):
+        job = gpui.LibtestJob(
+            "ardia-app", "ardia_app", Path("a.exe"), self.scratch,
+            ["sync_engine::tests::windows_sync_turn_on_refused", "tab_lifecycle::tests::switches_count"],
+        )
+        interleaved = (
+            "running 2 tests\n"
+            "test sync_engine::tests::windows_sync_turn_on_refused ... processed file: C:\\Temp\\.tmp\\Locked\n"
+            "\nSuccessfully processed 1 files; Failed processing 0 files\n\n"
+            "ok\n"
+            "test tab_lifecycle::tests::switches_count ... ok\n\n"
+            "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7086 filtered out; finished in 0.01s\n"
+        )
+        with patch.object(gpui, "run_logged", return_value=(0, interleaved)):
+            self.assertEqual(len(gpui.run_libtest_job(job)), 2)
+        short = interleaved.replace("2 passed", "1 passed")
+        with patch.object(gpui, "run_logged", return_value=(0, short)):
+            with self.assertRaisesRegex(ValueError, "1 of 2 passed"):
+                gpui.run_libtest_job(job)
+        with patch.object(gpui, "run_logged", return_value=(0, "running 2 tests\n")):
+            with self.assertRaisesRegex(ValueError, "no single libtest summary"):
+                gpui.run_libtest_job(job)
+        ignored = interleaved.replace(
+            "test tab_lifecycle::tests::switches_count ... ok", "test tab_lifecycle::tests::switches_count ... ignored",
+        ).replace("2 passed; 0 failed; 0 ignored", "1 passed; 0 failed; 1 ignored")
+        with patch.object(gpui, "run_logged", return_value=(0, ignored)):
+            with self.assertRaisesRegex(ValueError, "switches_count"):
+                gpui.run_libtest_job(job)
+        failed = interleaved.replace("\nok\n", "\nFAILED\n").replace(
+            "test result: ok. 2 passed; 0 failed", "test result: FAILED. 1 passed; 1 failed",
+        )
+        with patch.object(gpui, "run_logged", return_value=(101, failed)):
+            with self.assertRaisesRegex(ValueError, "exit 101.*windows_sync_turn_on_refused"):
+                gpui.run_libtest_job(job)
+        unstarted = interleaved.replace("test tab_lifecycle::tests::switches_count ... ok\n", "")
+        with patch.object(gpui, "run_logged", return_value=(0, unstarted)):
+            with self.assertRaisesRegex(ValueError, "switches_count"):
                 gpui.run_libtest_job(job)
 
     def utf8_program(self, name, body, code=0):
@@ -511,7 +553,9 @@ class RunnerTest(unittest.TestCase):
         if gpui.os.name == "nt":
             self.skipTest("needs a POSIX shell")
         program = self.scratch / "leaves_a_child"
-        program.write_text("#!/bin/sh\nsleep 30 &\nprintf 'test a::one ... ok\\n'\nexit 0\n")
+        program.write_text(
+            "#!/bin/sh\nsleep 30 &\nprintf 'test a::one ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\\n'\nexit 0\n"
+        )
         program.chmod(0o755)
         job = gpui.LibtestJob("ardia-app", "ardia_app", program, self.scratch, ["a::one"])
         started = gpui.time.monotonic()

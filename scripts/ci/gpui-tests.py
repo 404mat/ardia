@@ -75,6 +75,7 @@ WINDOWS_RACE_LAB_THREADS = 2
 LIBTEST_CHUNK_TESTS = 24
 LIBTEST_RACE_CHUNK_TESTS = 4
 LIBTEST_CHUNK_CHARS = 12000
+LIBTEST_STARTED = re.compile(r"^test (\S+)(?: - [a-z ]+)? \.\.\. ", re.MULTILINE)
 LIBTEST_OUTCOME = re.compile(r"^test (\S+)(?: - [a-z ]+)? \.\.\. (ok|FAILED|ignored)\b", re.MULTILINE)
 UTF8_OUTPUT = {"encoding": "utf-8", "errors": "replace"}
 LIBTEST_LIST_SUMMARY = re.compile(r"^(\d+) tests?, \d+ benchmarks?$", re.MULTILINE)
@@ -712,14 +713,22 @@ def windows_libtest_jobs(standard, packages):
 def run_libtest_job(job):
     command = [str(job.exe), "--exact", "--test-threads=1", *job.names]
     returncode, output = run_logged(command, cwd=job.manifest_dir, env=libtest_env(job.manifest_dir))
-    outcomes = dict(LIBTEST_OUTCOME.findall(output))
-    passed = {name for name, outcome in outcomes.items() if outcome == "ok"}
-    if returncode != 0 or passed != set(job.names):
-        missing = sorted(set(job.names) - passed)
-        raise ValueError(
-            f"{job.package}/{job.target}: exit {returncode}, did not pass {missing}:\n{output}"
-        )
-    return {job.identity(name) for name in passed}
+    names = set(job.names)
+    summaries = [tuple(map(int, row)) for row in SUMMARY.findall(output)]
+    started = set(LIBTEST_STARTED.findall(output))
+    if (
+        returncode == 0
+        and len(summaries) == 1
+        and summaries[0][:3] == (len(names), 0, 0)
+        and started == names
+    ):
+        return {job.identity(name) for name in names}
+    reported = {name for name, outcome in LIBTEST_OUTCOME.findall(output) if outcome == "ok"}
+    missing = sorted(names - reported)
+    summary = f"{summaries[0][0]} of {len(names)} passed" if len(summaries) == 1 else "no single libtest summary"
+    raise ValueError(
+        f"{job.package}/{job.target}: exit {returncode}, {summary}, not seen passing {missing}:\n{output}"
+    )
 
 
 def run_libtest_jobs(jobs, *, workers, race_limit, run_job=None):
