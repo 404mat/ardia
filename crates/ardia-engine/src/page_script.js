@@ -316,7 +316,9 @@
   let blockAutoplay = false;
   let usedHere = false;
   const noteUse = (e) => {
-    if (e.isTrusted && !(e.type === "keydown" && (e.key === "Escape" || e.metaKey))) usedHere = true;
+    if (!e.isTrusted || (e.type === "keydown" && (e.key === "Escape" || e.metaKey))) return;
+    usedHere = true;
+    for (const type of ["pointerdown", "keydown"]) window.removeEventListener(type, noteUse, true);
   };
   for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, noteUse, true);
   const INHERITED_ACTIVATION_WINDOW_MS = 1000;
@@ -641,14 +643,17 @@
     };
     const loginFieldKind = (el, shown) => {
       if (!el || el.localName !== "input" || el.disabled || el.readOnly || el.hidden || el.type === "hidden") return null;
-      if (el.getBoundingClientRect().width < 80) return null;
       const auto = el.getAttribute("autocomplete") || "";
-      if (el.type === "password" || el === shown) return "password";
-      if (ONE_TIME_CODE.test(auto)) return "code";
-      if (el.type === "email" || USERNAME_TOKEN.test(auto)) return "username";
-      if (el.type !== "text" && el.type !== "tel") return null;
-      const hints = [el.name, el.id, auto, el.getAttribute("placeholder") || ""].join(" ");
-      return USERNAME_HINT.test(hints) && nearPassword(el, shown) ? "username" : null;
+      let kind = null;
+      if (el.type === "password" || el === shown) kind = "password";
+      else if (ONE_TIME_CODE.test(auto)) kind = "code";
+      else if (el.type === "email" || USERNAME_TOKEN.test(auto)) kind = "username";
+      else if (el.type === "text" || el.type === "tel") {
+        const hints = [el.name, el.id, auto, el.getAttribute("placeholder") || ""].join(" ");
+        if (USERNAME_HINT.test(hints) && nearPassword(el, shown)) kind = "username";
+      }
+      if (!kind || el.getBoundingClientRect().width < 80) return null;
+      return kind;
     };
     const startsWithFolded = (text, prefix) => {
       if (text.length < prefix.length) return false;
@@ -1143,6 +1148,7 @@
   handlers.fieldProvider = fieldProviders.configure;
   handlers.fieldFocusQuery = (message) => fieldProviders.focusQuery(message && message.query);
   handlers.fieldProviderHint = fieldProviders.hint;
+  const { addEventListener: listen, removeEventListener: unlisten } = EventTarget.prototype;
   const typedByUser = new WeakSet();
   let revealedField = null;
   let eyeField = null;
@@ -1214,49 +1220,72 @@
   const updateEye = guard(() => {
     const el = document.activeElement;
     const show = el instanceof HTMLInputElement && isPassword(el) && el.value && typedByUser.has(el) && el.getBoundingClientRect().width >= 80;
-    if (!show) return hideEye();
+    if (!show) {
+      hideEye();
+      if (!(el instanceof HTMLInputElement && isPassword(el)) && !revealedField) setEyeListeners(false);
+      return;
+    }
     if (eyeField !== el && hasOwnToggle(el)) return hideEye();
+    setEyeListeners(true);
     ensureEye();
     eyeField = el;
     eyeHost.style.display = "block";
     placeEye();
   });
-  document.addEventListener(
-    "input",
-    guard((e) => {
-      const el = e.target;
-      if (!(el instanceof HTMLInputElement) || !isPassword(el)) return;
-      if (!el.value) typedByUser.delete(el);
-      else if (e.isTrusted) typedByUser.add(el);
+  let eyeListening = false;
+  const onEyeInput = guard((e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLInputElement) || !isPassword(el)) return;
+    setEyeListeners(true);
+    if (!el.value) typedByUser.delete(el);
+    else if (e.isTrusted) typedByUser.add(el);
+    updateEye();
+  });
+  const onEyeFocusOut = guard((e) => {
+    if (!eyeField && !revealedField && !(e.target instanceof HTMLInputElement && isPassword(e.target))) {
+      setEyeListeners(false);
+      return;
+    }
+    setTimeout(() => {
+      if (document.activeElement === e.target) return;
+      if (revealedField === e.target) conceal();
       updateEye();
-    }),
-    true,
-  );
-  document.addEventListener("focusin", updateEye, true);
+    }, 0);
+  });
+  const onEyeKeyDown = (e) => revealedField && e.key === "Enter" && conceal();
+  const onEyeClick = (e) => {
+    if (!revealedField || !eyeHost) return;
+    const b = e.target.closest && e.target.closest('button, input[type="submit"], [role="button"]');
+    if (b && !eyeHost.contains(b)) conceal();
+  };
+  const onEyeScroll = () => eyeField && requestAnimationFrame(placeEye);
+  const onEyeResize = () => eyeField && requestAnimationFrame(placeEye);
+  const setEyeListeners = (on) => {
+    if (on === eyeListening) return;
+    eyeListening = on;
+    const method = on ? listen : unlisten;
+    apply(method, document, ["focusout", onEyeFocusOut, true]);
+    apply(method, document, ["keydown", onEyeKeyDown, true]);
+    apply(method, document, ["click", onEyeClick, true]);
+    apply(method, window, ["scroll", onEyeScroll, { passive: true, capture: true }]);
+    apply(method, window, ["resize", onEyeResize]);
+  };
+  document.addEventListener("input", onEyeInput, true);
+  addEventListener("submit", conceal, true);
+  addEventListener("pagehide", conceal, true);
   document.addEventListener(
-    "focusout",
+    "focusin",
     guard((e) => {
-      setTimeout(() => {
-        if (document.activeElement === e.target) return;
-        if (revealedField === e.target) conceal();
+      const el = e.target instanceof HTMLInputElement ? e.target : document.activeElement;
+      if (el instanceof HTMLInputElement && isPassword(el)) {
+        setEyeListeners(true);
         updateEye();
-      }, 0);
+      } else if (eyeListening) {
+        updateEye();
+      }
     }),
     true,
   );
-  document.addEventListener("submit", conceal, true);
-  document.addEventListener("keydown", (e) => e.key === "Enter" && conceal(), true);
-  document.addEventListener(
-    "click",
-    (e) => {
-      const b = e.target.closest && e.target.closest('button, input[type="submit"], [role="button"]');
-      if (b && eyeHost && !eyeHost.contains(b)) conceal();
-    },
-    true,
-  );
-  addEventListener("scroll", () => eyeField && requestAnimationFrame(placeEye), { passive: true, capture: true });
-  addEventListener("resize", () => eyeField && requestAnimationFrame(placeEye));
-  addEventListener("pagehide", conceal);
 
   let pageNotification = null;
   const installNotifications = () => {
@@ -1441,7 +1470,6 @@
   }
   const PO = window.PerformanceObserver;
   const disconnect = PO && PO.prototype.disconnect;
-  const { addEventListener: listen, removeEventListener: unlisten } = EventTarget.prototype;
   const raf = window.requestAnimationFrame;
   const dateNow = Date.now;
   const timeOrigin = performance.timeOrigin;
@@ -2658,6 +2686,7 @@
     direction.undirected();
     noteInput();
   };
+  const noteTrustedUndirectedInput = (e) => e.isTrusted && noteUndirectedInput();
   const measureScroll = guard(() => {
     const target = scrollTarget;
     scrollTarget = null;
@@ -2673,10 +2702,10 @@
   const quiet = { passive: true, capture: true };
   const directionListeners = [
     ["wheel", (e) => (direction.wheeled(e.deltaX, e.deltaY, e.ctrlKey), noteInput()), quiet],
-    ["keydown", noteUndirectedInput, quiet],
-    ["mousedown", noteUndirectedInput, quiet],
-    ["touchstart", noteUndirectedInput, quiet],
-    ["mousemove", (e) => e.buttons && noteUndirectedInput(), quiet],
+    ["keydown", noteTrustedUndirectedInput, quiet],
+    ["mousedown", noteTrustedUndirectedInput, quiet],
+    ["touchstart", noteTrustedUndirectedInput, quiet],
+    ["mousemove", (e) => e.isTrusted && e.buttons && noteUndirectedInput(), quiet],
     [
       "scroll",
       (e) => {
