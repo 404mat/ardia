@@ -61,6 +61,7 @@ pub struct Wanted {
 pub struct Listed {
     pub id: String,
     pub path: String,
+    pub location: String,
     pub name: String,
     pub enabled: bool,
 }
@@ -95,6 +96,7 @@ pub fn listed(host: &dyn ExtensionHost, profile: &str) -> Result<Vec<Listed>, St
                     valid_extension_id(&id).then(|| Listed {
                         id,
                         path: text("path"),
+                        location: text("location"),
                         name: text("name"),
                         enabled: item.get("enabled").and_then(Value::as_bool) == Some(true),
                     })

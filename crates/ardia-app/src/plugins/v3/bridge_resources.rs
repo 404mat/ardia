@@ -102,9 +102,14 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
     pattern[p..].iter().all(|c| *c == '*')
 }
 
-pub fn exposes_shim(manifest: &Map<String, Value>) -> bool {
+fn reaches_shim(raw: &str) -> bool {
     let probes = [BACKGROUND_FILE, WORKER_FILE, CONTENT_FILE];
-    manifest
+    let resource = normalize_resource(raw);
+    resource.contains(SHIM_DIR) || probes.iter().any(|probe| glob_matches(&resource, probe))
+}
+
+pub fn exposes_shim(manifest: &Map<String, Value>) -> bool {
+    let exposed_war = manifest
         .get("web_accessible_resources")
         .and_then(Value::as_array)
         .into_iter()
@@ -116,10 +121,29 @@ pub fn exposes_shim(manifest: &Map<String, Value>) -> bool {
                 .cloned()
                 .unwrap_or_default()
         })
-        .filter_map(|resource| resource.as_str().map(normalize_resource))
-        .any(|resource| {
-            resource.contains(SHIM_DIR) || probes.iter().any(|probe| glob_matches(&resource, probe))
+        .filter_map(|resource| resource.as_str().map(str::to_owned))
+        .any(|resource| reaches_shim(&resource));
+    let exposed_scripts = manifest
+        .get("content_scripts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| {
+            ["js", "css"]
+                .into_iter()
+                .filter_map(move |key| entry.get(key))
         })
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(reaches_shim);
+    let exposed_worker = manifest
+        .get("background")
+        .and_then(Value::as_object)
+        .and_then(|bg| bg.get("service_worker"))
+        .and_then(Value::as_str)
+        .is_some_and(reaches_shim);
+    exposed_war || exposed_scripts || exposed_worker
 }
 
 #[cfg(test)]
@@ -205,5 +229,45 @@ mod tests {
             super::super::bridge_shim::patch_manifest(&mut module, "p", "companion").unwrap();
         assert_eq!(module["background"]["service_worker"], "__ardia_worker.js");
         assert!(files[0].1.contains("import \"/sw.js\";"));
+    }
+
+    #[test]
+    fn content_scripts_and_service_worker_cannot_reference_the_shim_folder() {
+        for world in [None, Some("MAIN")] {
+            for script in [
+                "__ardia/background.js",
+                "./__ardia/background.js",
+                "/__ARDIA/background.js",
+                "%5f%5fardia/background.js",
+                "__ardia/content.js",
+            ] {
+                let mut entry = json!({ "matches": ["<all_urls>"], "js": [script] });
+                if let Some(world) = world {
+                    entry["world"] = json!(world);
+                }
+                let mut manifest = json!({
+                    "manifest_version": 3,
+                    "content_scripts": [entry],
+                })
+                .as_object()
+                .unwrap()
+                .clone();
+                assert!(exposes_shim(&manifest), "{script} ({world:?})");
+                assert!(
+                    super::super::bridge_shim::patch_manifest(&mut manifest, "p", "companion")
+                        .is_err()
+                );
+            }
+        }
+        let worker_ref = json!({
+            "manifest_version": 3,
+            "background": { "service_worker": "__ardia/background.js" },
+        });
+        assert!(exposes_shim(worker_ref.as_object().unwrap()));
+        let benign = json!({
+            "manifest_version": 3,
+            "content_scripts": [{ "matches": ["<all_urls>"], "js": ["content.js"], "world": "MAIN" }],
+        });
+        assert!(!exposes_shim(benign.as_object().unwrap()));
     }
 }

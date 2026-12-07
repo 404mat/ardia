@@ -446,7 +446,7 @@ fn a_rollback_near_the_journal_cap_still_leaves_a_cleanup_record() {
 }
 
 #[test]
-fn late_same_id_crx_refresh_switches_cleanly_to_unpacked() {
+fn late_same_id_crx_refresh_rejects_format_switch_without_uninstalling() {
     let plugin = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     write(
@@ -462,7 +462,7 @@ fn late_same_id_crx_refresh_switches_cleanly_to_unpacked() {
     engine
         .installed
         .lock()
-        .insert("A".into(), vec![(same_id.clone(), crx_store)]);
+        .insert("A".into(), vec![(same_id.clone(), crx_store.clone())]);
     let journal = Mutex::new(Journal::load(data.path()));
     let mut prior = owned("p", "companion", "A", &same_id);
     prior.digest = "crx-v1".into();
@@ -517,15 +517,29 @@ fn late_same_id_crx_refresh_switches_cleanly_to_unpacked() {
         &wanted,
         &BTreeSet::new(),
     );
-    assert!(after.problems.is_empty(), "{after:?}");
+    assert!(
+        after
+            .problems
+            .iter()
+            .any(|problem| problem.contains(super::extensions_round::FORMAT_CHANGED)),
+        "{after:?}"
+    );
+    assert_eq!(after.failed, vec!["companion".to_owned()]);
+    assert!(
+        !engine
+            .calls
+            .lock()
+            .iter()
+            .any(|(_, svc)| svc == extensions::UNINSTALL || svc == extensions::INSTALL)
+    );
     assert_eq!(
         engine.installed.lock().get("A"),
-        Some(&vec![(same_id.clone(), path_text(&target))])
+        Some(&vec![(same_id.clone(), crx_store)])
     );
     let owned_now = journal.lock().of("p");
     assert_eq!(owned_now.len(), 1);
     assert_eq!(owned_now[0].id, same_id);
-    assert!(!owned_now[0].crx);
+    assert!(owned_now[0].crx);
     assert!(journal.lock().pending_of("p").is_empty());
 }
 

@@ -345,3 +345,97 @@ fn digests_stay_put_when_the_last_copy_cannot_be_cleared() {
     let prev = target.with_file_name(format!("companion{}", staging::PREV_SUFFIX));
     assert_eq!(std::fs::read_to_string(prev.join("c.js")).unwrap(), "last");
 }
+
+struct LocatedHost {
+    engine: Arc<FakeEngine>,
+    location: &'static str,
+}
+
+impl ExtensionHost for LocatedHost {
+    fn profiles(&self) -> Vec<String> {
+        self.engine.profiles()
+    }
+
+    fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
+        let mut reply = self.engine.call(profile, service, args)?;
+        if service == extensions::LIST
+            && let Some(items) = reply.get_mut("extensions").and_then(Value::as_array_mut)
+        {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                item.insert("location".into(), Value::String(self.location.into()));
+            }
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+fn user_unpacked_copy_replacing_recorded_crx_is_never_uninstalled() {
+    for (location, path) in [
+        ("", "/Users/alice/my-unpacked-ext"),
+        ("UNPACKED", ""),
+        ("UNPACKED", "/Users/alice/my-unpacked-ext"),
+    ] {
+        let plugin = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        write(
+            &plugin.path().join("ext/manifest.json"),
+            br#"{"manifest_version":3,"name":"E","version":"2"}"#,
+        );
+        let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
+        staging::stage_prepared(plugin.path(), "ext", &target, ok).unwrap();
+        let id = crx::unpacked_id(&target, &target).unwrap();
+        let engine = FakeEngine::with_profiles(&["A"]);
+        engine
+            .installed
+            .lock()
+            .insert("A".into(), vec![(id.clone(), path.into())]);
+        let host = LocatedHost {
+            engine: Arc::clone(&engine),
+            location,
+        };
+        let journal = Mutex::new(Journal::in_memory());
+        let record_crx = || {
+            journal
+                .lock()
+                .record(Owned {
+                    crx: true,
+                    ..owned("p", "companion", "A", &id)
+                })
+                .unwrap();
+        };
+
+        record_crx();
+        let synced = extensions::sync(
+            &host,
+            &journal,
+            data.path(),
+            "p",
+            &wanted("companion", &target, false),
+            &BTreeSet::new(),
+        );
+        assert!(
+            synced
+                .problems
+                .iter()
+                .any(|problem| problem.contains(extensions::ALREADY_HAD)),
+            "{synced:?}"
+        );
+        assert!(journal.lock().of("p").is_empty());
+        assert_eq!(engine.ids("A"), vec![id.clone()]);
+
+        record_crx();
+        let removed = extensions::remove_all(&host, &journal, data.path(), "p");
+        assert!(removed.problems.is_empty(), "{removed:?}");
+        assert!(journal.lock().of("p").is_empty());
+        assert_eq!(engine.ids("A"), vec![id.clone()]);
+        assert!(
+            !engine
+                .calls
+                .lock()
+                .iter()
+                .any(|(_, svc)| svc == extensions::UNINSTALL),
+            "user copy must never be uninstalled ({location:?}, {path:?})"
+        );
+    }
+}

@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
+use serde_json::json;
 
 use super::extensions::{
-    ExtensionHost, Listed, ROLLBACK_SKIPPED, ROLLED_BACK, STILL_RELOADING, Wanted, listed,
-    timed_out,
+    ExtensionHost, Listed, NOT_INSTALLED, ROLLBACK_SKIPPED, ROLLED_BACK, STILL_RELOADING,
+    UNINSTALL, Wanted, listed, timed_out,
 };
 use super::extensions_round::{Round, path_text, same_path};
 use super::staging::{self, Journal, Owned};
@@ -94,6 +95,29 @@ fn roll_back(
 }
 
 impl Round<'_> {
+    pub fn remove(&mut self, owned: &Owned, list: &[Listed]) {
+        let item = list.iter().find(|item| item.id == owned.id);
+        if item.is_some_and(|item| self.taken_over(owned.crx, &owned.name, item)) {
+            if let Err(problem) = self.journal.lock().forget(|known| known != owned) {
+                self.out.problems.push(problem);
+            }
+            return;
+        }
+        if item.is_some()
+            && let Err(problem) =
+                self.host
+                    .call(&owned.profile, UNINSTALL, json!({ "id": owned.id }))
+            && !problem.contains(NOT_INSTALLED)
+        {
+            return self.problem(&owned.profile, &owned.name, &problem);
+        }
+        let gone = self.journal.lock().forget(|known| known != owned);
+        match gone {
+            Ok(_) => self.out.removed.push(owned.clone()),
+            Err(problem) => self.out.problems.push(problem),
+        }
+    }
+
     pub fn wait_for(&mut self, profile: &str, name: &str, path: String) {
         self.problem(profile, name, STILL_RELOADING);
         self.out.waiting.insert(path);
@@ -110,32 +134,6 @@ impl Round<'_> {
             self.out.waiting.insert(path);
         }
         true
-    }
-
-    pub fn replace(&mut self, profile: &str, item: &Wanted, owned: &Owned, list: &mut Vec<Listed>) {
-        if self.hold_busy(owned, true) {
-            self.out.unsettled.insert(item.name.clone());
-            return;
-        }
-        self.remove(owned, list);
-        if self
-            .journal
-            .lock()
-            .find(self.plugin, &item.name, profile)
-            .is_some()
-        {
-            self.out.failed.push(item.name.clone());
-            return;
-        }
-        match listed(self.host, profile) {
-            Ok(fresh) => *list = fresh,
-            Err(problem) => {
-                self.out.unsettled.insert(item.name.clone());
-                self.problem(profile, &item.name, &problem);
-                return;
-            }
-        }
-        self.install(profile, item, list);
     }
 
     pub fn owe_rollback(&mut self, path: &str, loaded: &[Owned], why: &str) {

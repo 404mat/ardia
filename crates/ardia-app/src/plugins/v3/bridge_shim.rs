@@ -274,7 +274,7 @@ pub fn patch_manifest(
     }
     if exposes_shim(manifest) {
         return Err(format!(
-            "web_accessible_resources must not expose {SHIM_DIR}/, which holds the bridge secret"
+            "manifest must not expose or reference {SHIM_DIR}/, which holds the bridge secret"
         ));
     }
     let background = manifest

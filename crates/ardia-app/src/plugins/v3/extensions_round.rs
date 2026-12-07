@@ -14,6 +14,8 @@ use super::staging::{Journal, Owned, Pending, valid_extension_id};
 pub const MISMATCH: &str = "the engine installed a different extension than the package names";
 pub const STILL_INSTALLING: &str =
     "the engine is still installing it, so Ardia waits for that to finish";
+pub const FORMAT_CHANGED: &str =
+    "changing an installed extension between .crx and unpacked isn't supported; remove it first";
 
 pub fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
@@ -109,8 +111,16 @@ impl<'a> Round<'a> {
         self.problem(profile, name, problem);
     }
 
-    fn taken_over(&self, crx: bool, name: &str, item: &Listed) -> bool {
-        !crx && !same_path(&item.path, &self.owned_root.join(name))
+    pub fn taken_over(&self, crx: bool, name: &str, item: &Listed) -> bool {
+        if crx {
+            let unpacked = item.location.eq_ignore_ascii_case("UNPACKED");
+            let stray_path = !item.path.is_empty()
+                && !in_crx_store(&item.path, &item.id)
+                && !under(self.owned_root, &item.path);
+            unpacked || stray_path
+        } else {
+            !same_path(&item.path, &self.owned_root.join(name))
+        }
     }
 
     fn pending(&self, profile: &str, wanted: &Wanted, expected: Option<String>) -> Pending {
@@ -364,6 +374,10 @@ impl<'a> Round<'a> {
             let _ = self.journal.lock().forget(|known| *known != owned);
             return self.problem(profile, &wanted.name, ALREADY_HAD);
         }
+        if owned.crx != wanted.crx {
+            self.problem(profile, &wanted.name, FORMAT_CHANGED);
+            return self.out.failed.push(wanted.name.clone());
+        }
         let refreshed = if wanted.crx {
             self.refresh_crx(profile, wanted, &owned, list)
         } else {
@@ -380,29 +394,6 @@ impl<'a> Round<'a> {
             },
             refreshed: true,
         });
-    }
-
-    pub fn remove(&mut self, owned: &Owned, list: &[Listed]) {
-        let item = list.iter().find(|item| item.id == owned.id);
-        if item.is_some_and(|item| self.taken_over(owned.crx, &owned.name, item)) {
-            if let Err(problem) = self.journal.lock().forget(|known| known != owned) {
-                self.out.problems.push(problem);
-            }
-            return;
-        }
-        if item.is_some()
-            && let Err(problem) =
-                self.host
-                    .call(&owned.profile, UNINSTALL, json!({ "id": owned.id }))
-            && !problem.contains(NOT_INSTALLED)
-        {
-            return self.problem(&owned.profile, &owned.name, &problem);
-        }
-        let gone = self.journal.lock().forget(|known| known != owned);
-        match gone {
-            Ok(_) => self.out.removed.push(owned.clone()),
-            Err(problem) => self.out.problems.push(problem),
-        }
     }
 
     fn found<'l>(&self, entry: &Pending, list: &'l [Listed]) -> Option<&'l Listed> {
@@ -479,8 +470,8 @@ impl<'a> Round<'a> {
             };
             let id = item.id.clone();
             let owns = self.journal.lock().owns(profile, &id);
-            let foreign_path = if entry.discard {
-                !entry.crx && !same_path(&item.path, Path::new(&entry.path))
+            let foreign_path = if entry.discard && !entry.crx {
+                !same_path(&item.path, Path::new(&entry.path))
             } else {
                 self.taken_over(entry.crx, &entry.name, item)
             };
@@ -557,7 +548,7 @@ impl<'a> Round<'a> {
                 return;
             }
         };
-        let mut list = if self.reconcile_pending(profile, wanted, &list) {
+        let list = if self.reconcile_pending(profile, wanted, &list) {
             listed(self.host, profile).unwrap_or(list)
         } else {
             list
@@ -575,9 +566,7 @@ impl<'a> Round<'a> {
                 .cloned();
             match owned {
                 Some(owned) if list.iter().any(|listed| listed.id == owned.id) => {
-                    if owned.crx != item.crx {
-                        self.replace(profile, item, &owned, &mut list);
-                    } else if owned.digest != item.digest {
+                    if owned.crx != item.crx || owned.digest != item.digest {
                         self.refresh(profile, item, owned, &list);
                     }
                 }
