@@ -257,15 +257,20 @@ jobs:
           fi
           /opt/homebrew/bin/ffmpeg -version >/dev/null
           /opt/homebrew/bin/ffprobe -version >/dev/null
-      - name: Clippy
-        run: scripts/gpui-checks.sh --crates "$GPUI_CRATES" clippy
-      - name: Native tests
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/clippy-target
+          key: ${{ steps.env.outputs.key_prefix }}-clippy-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, steps.env.outputs.lock) || steps.env.outputs.main_scope }}
+          restore-keys: |
+            ${{ steps.env.outputs.key_prefix }}-clippy-main-${{ steps.env.outputs.lock }}-
+            ${{ steps.env.outputs.key_prefix }}-clippy-main-
+      - name: Clippy and native tests
         env:
           ALL_TESTS: ${{ needs.plan.outputs.desktop == 'false' && '--all-tests' || '' }}
           VISUAL: ${{ needs.plan.outputs.macos_visual == 'true' && '--visual' || '' }}
           ATTACHED: ${{ needs.plan.outputs.macos_attached == 'true' && '--attached' || '' }}
         run: |
-          args=(macos "$RUNNER_TEMP/macos.json" --crates "$GPUI_CRATES")
+          args=(macos "$RUNNER_TEMP/macos.json" --crates "$GPUI_CRATES" --clippy-target-dir "$RUNNER_TEMP/clippy-target")
           [ -n "$ALL_TESTS" ] && args+=("$ALL_TESTS")
           [ -n "$VISUAL" ] && args+=("$VISUAL")
           [ -n "$ATTACHED" ] && args+=("$ATTACHED")
@@ -286,6 +291,11 @@ jobs:
           lock: ${{ steps.env.outputs.lock }}
           save: ${{ steps.env.outputs.save }}
           main_scope: ${{ steps.env.outputs.main_scope }}
+      - if: steps.env.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/clippy-target
+          key: ${{ steps.env.outputs.key_prefix }}-clippy-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, steps.env.outputs.lock) || steps.env.outputs.main_scope }}
 
   bundle:
     name: GPUI macOS bundle
