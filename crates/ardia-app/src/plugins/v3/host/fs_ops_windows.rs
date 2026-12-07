@@ -79,16 +79,9 @@ pub fn stat_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<Value,
         return Ok(win_meta_json(&meta));
     }
     let (parent, name) = open_win_parent(&entry, roots)?;
-    match parent.metadata_at(&name) {
+    match parent.symlink_metadata_at(&name) {
         Ok(Some(meta)) => Ok(win_meta_json(&meta)),
         Ok(None) => Err(format!("{}: not found", entry.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(json!({
-            "kind": "symlink",
-            "size": 0,
-            "modified": Value::Null,
-            "created": Value::Null,
-            "readonly": false,
-        })),
         Err(error) => Err(format!("{}: {error}", entry.display())),
     }
 }
@@ -132,10 +125,9 @@ pub fn exists_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<bool
     let Some((parent, name)) = open_win_parent_optional(&entry, roots)? else {
         return Ok(false);
     };
-    match parent.metadata_at(&name) {
+    match parent.symlink_metadata_at(&name) {
         Ok(Some(_)) => Ok(true),
         Ok(None) => Ok(false),
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(true),
         Err(error) => Err(format!("{}: {error}", entry.display())),
     }
 }
@@ -148,10 +140,10 @@ pub fn list_validated(target: &Path, roots: &ProtectedRoots<'_>) -> Result<Value
         .map_err(|error| format!("{}: {error}", target.display()))?;
     let mut out = Vec::with_capacity(names.len());
     for name in names {
-        let kind = match folder.metadata_at(&name) {
+        let kind = match folder.symlink_metadata_at(&name) {
+            Ok(Some(meta)) if meta.is_symlink() => "symlink",
             Ok(Some(meta)) if meta.is_dir() => "directory",
             Ok(Some(meta)) if meta.is_file() => "file",
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => "symlink",
             _ => "other",
         };
         out.push(json!({ "name": name, "kind": kind }));
@@ -237,7 +229,7 @@ pub fn snapshot_handle(handle: &WatchHandle) -> Snapshot {
     let mut seen = Snapshot::new();
     match handle {
         WatchHandle::Entry { parent, name, path } => {
-            if let Ok(Some(meta)) = parent.metadata_at(name) {
+            if let Ok(Some(meta)) = parent.symlink_metadata_at(name) {
                 seen.insert(path.clone(), (meta.len(), meta.modified().ok()));
             }
         }
@@ -249,7 +241,7 @@ pub fn snapshot_handle(handle: &WatchHandle) -> Snapshot {
             }
             if let Ok(names) = folder.limited_names(MAX_WATCHED_ENTRIES) {
                 for name in names {
-                    if let Ok(Some(meta)) = folder.metadata_at(&name) {
+                    if let Ok(Some(meta)) = folder.symlink_metadata_at(&name) {
                         seen.insert(base.join(&name), (meta.len(), meta.modified().ok()));
                     }
                 }

@@ -253,11 +253,11 @@ pub(super) fn open_validated_dir(
 }
 
 #[cfg(unix)]
-pub(super) fn open_validated_parent(
+pub(super) fn open_validated_parent_optional(
     resolved: &Path,
     roots: &ProtectedRoots<'_>,
     for_mutation: bool,
-) -> Result<ValidatedParent, String> {
+) -> Result<Option<ValidatedParent>, String> {
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
     use std::os::unix::ffi::OsStrExt as _;
 
@@ -278,17 +278,32 @@ pub(super) fn open_validated_parent(
         )
     };
     if raw_dir < 0 {
-        return Err(format!(
-            "{}: {}",
-            parent.display(),
-            std::io::Error::last_os_error()
-        ));
+        let err = std::io::Error::last_os_error();
+        if matches!(
+            err.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ) {
+            return Ok(None);
+        }
+        return Err(format!("{}: {err}", parent.display()));
     }
     let dir = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw_dir) });
     let handle_parent = fd_canonical_path(dir.as_raw_fd())?;
     check_resolved(&handle_parent.join(file_name), roots, for_mutation)?;
     check_entry_identity(dir.as_raw_fd(), &name_c, roots, for_mutation)?;
-    Ok(ValidatedParent { dir, name: name_c })
+    Ok(Some(ValidatedParent { dir, name: name_c }))
+}
+
+#[cfg(unix)]
+pub(super) fn open_validated_parent(
+    resolved: &Path,
+    roots: &ProtectedRoots<'_>,
+    for_mutation: bool,
+) -> Result<ValidatedParent, String> {
+    open_validated_parent_optional(resolved, roots, for_mutation)?.ok_or_else(|| {
+        let parent = resolved.parent().unwrap_or(resolved);
+        format!("{}: parent folder not found", parent.display())
+    })
 }
 
 #[cfg(unix)]

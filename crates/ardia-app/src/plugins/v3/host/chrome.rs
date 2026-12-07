@@ -219,5 +219,8 @@ mod tests {
             sanitize_toast("Alert\n\u{202e}spoof", "line1\r\nline2\u{200f}\u{0000}");
         assert_eq!(title, "Alertspoof");
         assert_eq!(body, "line1line2");
+        let (_, long_body) = sanitize_toast("ok", &"a".repeat(5000));
+        assert_eq!(long_body.chars().count(), 1000);
+        assert!(long_body.ends_with('…'));
     }
 }

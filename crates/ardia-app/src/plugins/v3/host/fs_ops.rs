@@ -30,18 +30,25 @@ fn unix_stat_time(secs: i128, nsecs: i128) -> Option<SystemTime> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_created_ms(dir_fd: std::os::fd::RawFd, name: &std::ffi::CStr) -> Value {
-    let mut stx: libc::statx = unsafe { std::mem::zeroed() };
-    let rc = unsafe {
-        libc::statx(
-            dir_fd,
-            name.as_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-            libc::STATX_BTIME,
-            &raw mut stx,
-        )
+fn statx_json(stx: &libc::statx) -> Value {
+    let mode = libc::mode_t::from(stx.stx_mode);
+    let kind = match mode & libc::S_IFMT {
+        libc::S_IFLNK => "symlink",
+        libc::S_IFDIR => "directory",
+        libc::S_IFREG => "file",
+        _ => "other",
     };
-    if rc == 0 && (stx.stx_mask & libc::STATX_BTIME) != 0 {
+    let modified = if (stx.stx_mask & libc::STATX_MTIME) != 0 {
+        unix_stat_time(
+            i128::from(stx.stx_mtime.tv_sec),
+            i128::from(stx.stx_mtime.tv_nsec),
+        )
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(Value::Null, |d| json!(d.as_millis() as u64))
+    } else {
+        Value::Null
+    };
+    let created = if (stx.stx_mask & libc::STATX_BTIME) != 0 {
         unix_stat_time(
             i128::from(stx.stx_btime.tv_sec),
             i128::from(stx.stx_btime.tv_nsec),
@@ -50,11 +57,45 @@ fn linux_created_ms(dir_fd: std::os::fd::RawFd, name: &std::ffi::CStr) -> Value 
         .map_or(Value::Null, |d| json!(d.as_millis() as u64))
     } else {
         Value::Null
+    };
+    let readonly = (stx.stx_mode & 0o222) == 0;
+    json!({
+        "kind": kind,
+        "size": stx.stx_size,
+        "modified": modified,
+        "created": created,
+        "readonly": readonly,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn try_statx(
+    dir_fd: std::os::fd::RawFd,
+    name: &std::ffi::CStr,
+    flags: libc::c_int,
+) -> Result<Option<Value>, std::io::Error> {
+    let mut stx: libc::statx = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::statx(
+            dir_fd,
+            name.as_ptr(),
+            flags,
+            libc::STATX_BASIC_STATS | libc::STATX_BTIME,
+            &raw mut stx,
+        )
+    };
+    if rc == 0 {
+        return Ok(Some(statx_json(&stx)));
     }
+    let err = std::io::Error::last_os_error();
+    if matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) {
+        return Ok(None);
+    }
+    Err(err)
 }
 
 #[cfg(unix)]
-fn stat_json(st: &libc::stat, created: Value) -> Value {
+fn stat_json(st: &libc::stat) -> Value {
     let kind = match st.st_mode & libc::S_IFMT {
         libc::S_IFLNK => "symlink",
         libc::S_IFDIR => "directory",
@@ -65,6 +106,15 @@ fn stat_json(st: &libc::stat, created: Value) -> Value {
     let modified = unix_stat_time(i128::from(st.st_mtime), i128::from(st.st_mtime_nsec))
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(Value::Null, |d| json!(d.as_millis() as u64));
+    #[cfg(target_os = "macos")]
+    let created = unix_stat_time(
+        i128::from(st.st_birthtime),
+        i128::from(st.st_birthtime_nsec),
+    )
+    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+    .map_or(Value::Null, |d| json!(d.as_millis() as u64));
+    #[cfg(not(target_os = "macos"))]
+    let created = Value::Null;
     let readonly = (st.st_mode & 0o222) == 0;
     json!({
         "kind": kind,
@@ -76,38 +126,17 @@ fn stat_json(st: &libc::stat, created: Value) -> Value {
 }
 
 #[cfg(unix)]
-fn created_ms(
-    st: &libc::stat,
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] dir_fd: std::os::fd::RawFd,
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] name: &std::ffi::CStr,
-) -> Value {
-    #[cfg(target_os = "macos")]
-    {
-        unix_stat_time(
-            i128::from(st.st_birthtime),
-            i128::from(st.st_birthtime_nsec),
-        )
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(Value::Null, |d| json!(d.as_millis() as u64))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = st;
-        linux_created_ms(dir_fd, name)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = st;
-        Value::Null
-    }
-}
-
-#[cfg(unix)]
 pub fn stat_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<Value, String> {
     use std::os::fd::AsRawFd as _;
     let entry = fs_guard::entry_refusal(entry, roots, false)?;
     if entry.parent().is_none() {
         let (dir, _) = fs_guard::open_validated_dir(&entry, roots, false)?;
+        #[cfg(target_os = "linux")]
+        if let Some(value) = try_statx(dir.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
+            .map_err(|error| format!("{}: {error}", entry.display()))?
+        {
+            return Ok(value);
+        }
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe { libc::fstat(dir.as_raw_fd(), &raw mut st) } < 0 {
             return Err(format!(
@@ -116,10 +145,19 @@ pub fn stat_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<Value,
                 std::io::Error::last_os_error()
             ));
         }
-        let created = created_ms(&st, dir.as_raw_fd(), c".");
-        return Ok(stat_json(&st, created));
+        return Ok(stat_json(&st));
     }
     let parent = fs_guard::open_validated_parent(&entry, roots, false)?;
+    #[cfg(target_os = "linux")]
+    if let Some(value) = try_statx(
+        parent.dir.as_raw_fd(),
+        &parent.name,
+        libc::AT_SYMLINK_NOFOLLOW,
+    )
+    .map_err(|error| format!("{}: {error}", entry.display()))?
+    {
+        return Ok(value);
+    }
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe {
         libc::fstatat(
@@ -136,8 +174,7 @@ pub fn stat_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<Value,
             std::io::Error::last_os_error()
         ));
     }
-    let created = created_ms(&st, parent.dir.as_raw_fd(), &parent.name);
-    Ok(stat_json(&st, created))
+    Ok(stat_json(&st))
 }
 
 #[cfg(unix)]
@@ -147,10 +184,8 @@ pub fn exists_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<bool
     if entry.parent().is_none() {
         return Ok(fs_guard::open_validated_dir(&entry, roots, false).is_ok());
     }
-    let parent = match fs_guard::open_validated_parent(&entry, roots, false) {
-        Ok(parent) => parent,
-        Err(_) if entry.parent().is_some_and(|p| !p.exists()) => return Ok(false),
-        Err(error) => return Err(error),
+    let Some(parent) = fs_guard::open_validated_parent_optional(&entry, roots, false)? else {
+        return Ok(false);
     };
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe {
@@ -441,6 +476,15 @@ mod tests {
             super::super::fs::changes(&s3, &s4)
                 .iter()
                 .any(|(path, kind)| path.ends_with("b.txt") && *kind == "created")
+        );
+
+        assert_eq!(
+            exists_validated(&watched.join("a.txt").join("child"), &roots),
+            Ok(false)
+        );
+        assert_eq!(
+            exists_validated(&watched.join("missing").join("child"), &roots),
+            Ok(false)
         );
 
         #[cfg(unix)]
