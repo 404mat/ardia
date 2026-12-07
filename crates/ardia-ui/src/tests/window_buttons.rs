@@ -1,9 +1,12 @@
-use ardia_state::Action;
+use ardia_state::downloads::{Download, DownloadState};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::shortcuts::Platform;
+use ardia_state::{Action, DownloadId, ProfilePatch};
+use ardia_theme::ProfileColor;
 use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext};
 
 use super::support::Browser;
+use crate::UiHost;
 use crate::window::caption_buttons::draw_as;
 
 const LIGHT: f32 = 14.0;
@@ -169,15 +172,27 @@ fn linux_sidebar_top_row_follows_each_window_buttons_style(cx: &mut TestAppConte
     set(&browser, cx, "windowButtons", "trafficLights");
     let lights = row("traffic lights");
     lights.absent(cx, &CAPTIONS);
-    lights.left_to_right(
+    let lights_y = lights.left_to_right(
         cx,
         &[
             "traffic-light-close",
             "traffic-light-minimize",
             "traffic-light-zoom",
-            "arc-sidebar-toggle",
             "app-menu",
         ],
+    );
+    let nav_y = lights.left_to_right(
+        cx,
+        &[
+            "arc-sidebar-toggle",
+            "arc-back",
+            "arc-forward",
+            "arc-reload",
+        ],
+    );
+    assert!(
+        lights_y < nav_y,
+        "the lights and menu get their own row above the toggle and nav"
     );
     let menu = lights.at(cx, "app-menu");
     assert!(sidebar_right(&browser, cx) - menu.right() < gpui::px(16.0));
@@ -204,7 +219,7 @@ fn linux_reload_stays_in_the_sidebar_at_its_default_width(cx: &mut TestAppContex
         "sidebarWidth",
         &ardia_theme::layout::DEFAULT_SIDEBAR_WIDTH.to_string(),
     );
-    for style in ["hidden", "native"] {
+    for style in ["hidden", "native", "trafficLights"] {
         set(&browser, cx, "windowButtons", style);
         for selector in NAV {
             assert!(
@@ -349,5 +364,150 @@ fn linux_window_buttons_minimize_maximize_and_close_the_window(cx: &mut TestAppC
             )),
             "{style}: close closes the window: {calls:?}"
         );
+    }
+}
+
+fn add_download(browser: &Browser, cx: &mut TestAppContext) {
+    let download = Box::new(Download {
+        id: DownloadId::new("d-1"),
+        url: "https://example.com/file.zip".into(),
+        filename: "file.zip".into(),
+        path: "/tmp/file.zip".into(),
+        state: DownloadState::Downloading,
+        paused: false,
+        dangerous: None,
+        received: 5e6,
+        total: 1e7,
+        speed: 1e6,
+        mime_type: "application/zip".into(),
+        profile: None,
+        off_the_record: None,
+        staging: None,
+        start_time: None,
+        file: None,
+        extra: Default::default(),
+    });
+    browser.act(cx, Action::UpsertDownload { download });
+}
+
+fn two_profiles(cx: &mut TestAppContext, name: &str) -> Browser {
+    let name = name.to_owned();
+    Browser::open_with(cx, move |host| {
+        host.dispatch(Action::CreateProfile {
+            name: "Markets".into(),
+            color: Some(ProfileColor::Blue),
+            icon: None,
+        });
+        let first = host.store().snapshot().profile_order[0].clone();
+        host.dispatch(Action::UpdateProfile {
+            profile: first,
+            patch: ProfilePatch {
+                name: Some(name),
+                ..Default::default()
+            },
+        });
+    })
+}
+
+fn apart(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    a.right() <= b.left() || b.right() <= a.left()
+}
+
+#[gpui::test]
+fn linux_header_menu_keeps_inside_the_sidebar_beside_profile_and_downloads(
+    cx: &mut TestAppContext,
+) {
+    let _linux = DrawnAsLinux::on();
+    for (width, name, downloads) in [
+        (160.0, "Work", true),
+        (190.0, "A rather long profile name for the header", false),
+    ] {
+        let browser = two_profiles(cx, name);
+        set(&browser, cx, "addressBar", "toolbar");
+        set(&browser, cx, "sidebarWidth", &width.to_string());
+        if downloads {
+            add_download(&browser, cx);
+        }
+        for side in ["left", "right"] {
+            set(&browser, cx, "sidebarSide", side);
+            for style in ["hidden", "trafficLights"] {
+                set(&browser, cx, "windowButtons", style);
+                let case = format!("{width} pt, {side}, {style}, downloads {downloads}");
+                let sidebar = browser.bounds(cx, "sidebar").expect("the sidebar");
+                let menu = browser
+                    .bounds(cx, "app-menu")
+                    .unwrap_or_else(|| panic!("{case}: the menu is drawn"));
+                assert!(
+                    menu.left() >= sidebar.left() && menu.right() <= sidebar.right(),
+                    "{case}: {menu:?} inside {sidebar:?}"
+                );
+                for neighbour in ["profile-indicator", "downloads-button"] {
+                    if let Some(other) = browser.bounds(cx, neighbour) {
+                        assert!(
+                            apart(menu, other),
+                            "{case}: {neighbour} {other:?} clear of {menu:?}"
+                        );
+                    }
+                }
+                if downloads {
+                    assert!(
+                        browser.bounds(cx, "downloads-button").is_some(),
+                        "{case}: downloads still show"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn linux_keyboard_opens_the_header_menu_under_its_button(cx: &mut TestAppContext) {
+    use crate::msg::{MenuTarget, Msg};
+    let _linux = DrawnAsLinux::on();
+    let browser = Browser::open(cx);
+    set(&browser, cx, "addressBar", "toolbar");
+    for side in ["right", "left"] {
+        set(&browser, cx, "sidebarSide", side);
+        for style in ["hidden", "native"] {
+            set(&browser, cx, "windowButtons", style);
+            let button = browser.bounds(cx, "app-menu").expect("the menu button");
+            browser
+                .handle
+                .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+                .expect("the window is open");
+            cx.run_until_parked();
+            let mut anchor = None;
+            for _ in 0..40 {
+                browser.keys(cx, "tab");
+                browser.keys(cx, "enter");
+                let menu = browser.view(cx, |view| view.ui.menu.clone());
+                if let Some((MenuTarget::App, at)) = menu {
+                    anchor = Some(at);
+                    break;
+                }
+                if menu.is_some() {
+                    browser
+                        .handle
+                        .update(cx, |view, window, cx| {
+                            view.handle(Msg::Menu(None), window, cx)
+                        })
+                        .expect("the window is open");
+                    browser.redraw(cx);
+                }
+            }
+            let anchor = anchor.unwrap_or_else(|| panic!("{side} {style}: Tab reaches the menu"));
+            assert!(
+                (anchor.x - button.left()).abs() < gpui::px(1.0)
+                    && (anchor.y - button.bottom()).abs() < gpui::px(1.0),
+                "{side} {style}: the menu hangs from {button:?}, not {anchor:?}"
+            );
+            browser
+                .handle
+                .update(cx, |view, window, cx| {
+                    view.handle(Msg::Menu(None), window, cx)
+                })
+                .expect("the window is open");
+            browser.redraw(cx);
+        }
     }
 }

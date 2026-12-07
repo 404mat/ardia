@@ -1397,7 +1397,7 @@ impl LittleArdiaWindowView {
         .children(crate::window::caption_buttons::caption_buttons(
             ardia_theme::layout::lights::LITTLE_ARDIA_CENTER,
             &p,
-            ardia_state::shortcuts::Platform::current(),
+            crate::window::caption_buttons::platform(),
             window.is_maximized(),
             window.is_fullscreen(),
             {
@@ -1575,10 +1575,15 @@ pub fn fits_below_saved(fitted: [f32; 2], saved: [f64; 2]) -> bool {
 }
 
 pub fn nav_left() -> f32 {
-    ardia_theme::layout::lights::LITTLE_ARDIA_CENTER[0]
+    let after_lights = ardia_theme::layout::lights::LITTLE_ARDIA_CENTER[0]
         + 2.0 * TRAFFIC_LIGHT_PITCH
         + NAV_CENTER_PAST_ZOOM
-        - SMALL_BAR_BUTTON / 2.0
+        - SMALL_BAR_BUTTON / 2.0;
+    let after_buttons = crate::window::caption_buttons::utility_row_right(
+        ardia_theme::layout::lights::LITTLE_ARDIA_CENTER,
+        crate::window::caption_buttons::platform(),
+    ) + SMALL_BAR_GAP * 3.0;
+    after_lights.max(after_buttons)
 }
 
 pub fn nav_pitch() -> f32 {

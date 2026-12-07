@@ -463,8 +463,18 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
     let reachable_spot =
         light_spot.filter(|spot| spot[0] > -lights::REACH && spot[0] < width + lights::REACH);
     let visible_lights = reachable_spot.filter(|_| !input.full_screen);
-    let on_screen_spot = reachable_spot
-        .filter(|spot| crate::window::caption_buttons::controls_on_screen(*spot, width));
+    let on_screen_spot = reachable_spot.filter(|spot| {
+        crate::window::caption_buttons::controls_on_screen(
+            *spot,
+            width,
+            if arc {
+                crate::window::caption_buttons::Spot::ArcSidebar
+            } else {
+                crate::window::caption_buttons::Spot::DiaSidebar
+            },
+            input.full_screen,
+        )
+    });
     ChromeLayout {
         layout: input.layout,
         width,

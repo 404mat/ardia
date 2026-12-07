@@ -111,8 +111,13 @@ fn header_menu(c: &Chrome) -> bool {
     )
 }
 
+fn menu_in_caption_row(c: &Chrome) -> bool {
+    crate::window::layout::caption_row_height(true, c.window.is_full_screen()) > 0.0
+}
+
 fn nav_width(c: &Chrome) -> f32 {
-    c.layout.sidebar_width - if header_menu(c) { TOOLS_PITCH } else { 0.0 }
+    let menu_in_nav = header_menu(c) && !menu_in_caption_row(c);
+    c.layout.sidebar_width - if menu_in_nav { TOOLS_PITCH } else { 0.0 }
 }
 
 fn header_menu_button(c: &Chrome, center: [f32; 2]) -> Option<AnyElement> {
@@ -620,7 +625,12 @@ fn header_tools(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
         radius: TOOLS_RADIUS,
         glyph: TOOLS_GLYPH,
     };
-    let mut out: Vec<AnyElement> = header_menu_button(c, [nav_last_center(width), y])
+    let menu_y = if menu_in_caption_row(c) {
+        lights::ARC_CENTER[1]
+    } else {
+        y
+    };
+    let mut out: Vec<AnyElement> = header_menu_button(c, [nav_last_center(width), menu_y])
         .into_iter()
         .collect();
     if toggle {
@@ -763,11 +773,16 @@ pub fn header(c: &Chrome) -> AnyElement {
     let profile_shown = !ardia_theme::theme_look::hides("profile");
     let centred = c.window.is_full_screen();
     let sides = if centred { 2.0 } else { 1.0 };
+    let menu_room = if header_menu(c) {
+        TOOLS_PLATE + DOWNLOADS_GAP
+    } else {
+        0.0
+    };
     let buttons_room = if centred {
         centred_indicator_room(c.layout.sidebar_width, downloads_here)
     } else {
         indicator_room(c.layout.sidebar_width, downloads_here)
-    };
+    } - menu_room;
     let fit = crate::sidebar::update_button::fit_for(
         buttons_room,
         sides * crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),
@@ -811,6 +826,7 @@ pub fn header(c: &Chrome) -> AnyElement {
                 div()
                     .flex_none()
                     .relative()
+                    .ml(px(DOWNLOADS_GAP))
                     .w(px(TOOLS_PLATE))
                     .h(px(DOWNLOADS_SIZE))
                     .children(header_menu_button(

@@ -227,7 +227,7 @@ fn linux_placement(shown: Vec<Control>, spot: Spot) -> Placement {
                 vec![Control::Menu]
             },
             header_menu: header,
-            caption_row: false,
+            caption_row: spot == Spot::ArcSidebar,
         };
     }
     if shown.is_empty() {
@@ -658,11 +658,7 @@ pub fn caption_buttons(
     close: CloseWith,
 ) -> Vec<AnyElement> {
     let shown = captions(platform, maximized, full_screen);
-    let m = if lights(&shown) {
-        LIGHT_METRICS
-    } else {
-        CAPTION_METRICS
-    };
+    let m = utility_metrics(&shown, platform);
     shown
         .into_iter()
         .enumerate()
@@ -757,11 +753,47 @@ pub fn bar_trailing_edge(
 
 pub const MOST_CONTROLS: usize = 4;
 
-pub fn controls_on_screen(first_light: [f32; 2], window_width: f32) -> bool {
+pub fn controls_on_screen(
+    first_light: [f32; 2],
+    window_width: f32,
+    spot: Spot,
+    full_screen: bool,
+) -> bool {
+    let platform = platform();
+    let count = if platform == Platform::Linux {
+        placement(platform, spot, false, full_screen).spot.len()
+    } else {
+        MOST_CONTROLS
+    };
+    if count == 0 {
+        return true;
+    }
+    let m = if count == 1 && platform == Platform::Linux {
+        caption_metrics_of(platform)
+    } else {
+        spot_metrics()
+    };
     let first = control_center(first_light, 0);
-    let last = control_center(first_light, MOST_CONTROLS - 1);
-    let half = spot_metrics().button / 2.0;
+    let last = control_center(first_light, count - 1);
+    let half = m.button / 2.0;
     first[0] - half >= 0.0 && last[0] + half <= window_width
+}
+
+fn utility_metrics(shown: &[Control], platform: Platform) -> Metrics {
+    if lights(shown) {
+        LIGHT_METRICS
+    } else {
+        caption_metrics_of(platform)
+    }
+}
+
+pub fn utility_row_right(first_light: [f32; 2], platform: Platform) -> f32 {
+    let shown = captions(platform, false, false);
+    if shown.is_empty() {
+        return 0.0;
+    }
+    let m = utility_metrics(&shown, platform);
+    first_light[0] - m.lead + (shown.len() - 1) as f32 * m.pitch + m.button / 2.0
 }
 
 #[cfg(test)]
@@ -956,7 +988,9 @@ fn menu_element(
     let id: gpui::ElementId = "app-menu-key".into();
     let focus = keyboard_focus(&id, true, window, cx);
     let opens = emit.clone();
-    let anchor = sized_menu_anchor(center, origin, look.size, look.height);
+    let laid_out = sized_menu_anchor(center, origin, look.size, look.height);
+    let drawn: std::rc::Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> = std::rc::Rc::default();
+    let measured = std::rc::Rc::clone(&drawn);
     let hover = p.toolbar_hover;
     placed_sized(Control::Menu.selector(), center, look.size, look.height)
         .id(id)
@@ -966,9 +1000,20 @@ fn menu_element(
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if presses_focused_button(&event.keystroke) {
                 cx.stop_propagation();
+                let anchor = drawn.get().map_or(laid_out, |bounds| {
+                    gpui::point(bounds.left(), bounds.bottom())
+                });
                 opens.send(Msg::Menu(Some((MenuTarget::App, anchor))), window, cx);
             }
         })
+        .child(
+            gpui::canvas(
+                move |bounds, _, _| measured.set(Some(bounds)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
         .flex()
         .items_center()
         .justify_center()
@@ -1201,6 +1246,7 @@ mod tests {
                         assert!(!linux.caption_row, "{case}");
                     }
                     WindowButtons::TrafficLights => {
+                        assert_eq!(linux.caption_row, spot == Spot::ArcSidebar, "{case}");
                         let spot_lights = if spot == Spot::Bare {
                             Vec::new()
                         } else {
@@ -1301,7 +1347,7 @@ mod tests {
                     "{style:?} {kind:?}"
                 );
                 let caption_row =
-                    style == WindowButtons::Native && kind == EffectiveLayout::ArcSidebar;
+                    style != WindowButtons::Hidden && kind == EffectiveLayout::ArcSidebar;
                 if kind == EffectiveLayout::ArcSidebar {
                     assert_eq!(
                         docked.header,
