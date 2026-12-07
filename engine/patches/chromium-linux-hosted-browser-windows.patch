@@ -82,3 +82,31 @@
    return host_->SupportsClientFrameShadow() && UseCustomFrame();
  }
  
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -69,6 +69,10 @@
+ #include "chrome/browser/ui/fullscreen_util_mac.h"
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX)
++extern bool g_ardia_linux_hosts_normal_windows;
++#endif
++
+ namespace {
+ 
+ // Minimum area next to caption buttons to use as a grab handle.
+@@ -394,6 +398,14 @@
+       break;
+   }
+ 
++#if BUILDFLAG(IS_LINUX)
++  if (g_ardia_linux_hosts_normal_windows) {
++    info.multi_contents_separator = false;
++    info.top_container_separator = false;
++    info.adjust_for_missing_separator = false;
++  }
++#endif
++
+   return info;
+ }
+ 

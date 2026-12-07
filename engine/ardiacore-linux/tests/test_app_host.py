@@ -369,6 +369,30 @@ Log("stop_fn_(now)", 'x', 1'000);
         replace = host[host.index('void ReplaceTabContents('):host.index('void OnTabStripModelChanged(')]
         self.assertIn('} else if (ShownByHost(old_contents) == false) {\n      NoteTabShownByHost(new_contents, false);\n    }', replace)
 
+    def test_a_hosted_page_draws_no_contents_separator_above_its_page(self):
+        patch = (REPO / 'engine/patches/chromium-linux-hosted-browser-windows.patch').read_text()
+        layout = re.search(
+            r'(?ms)^\+\+\+ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl\.cc\n(.*?)(?=^--- |\Z)',
+            patch,
+        )
+        self.assertIsNotNone(layout, 'the hosted-window patch changes the tabbed layout')
+        added = '\n'.join(line[1:] for line in layout.group(1).splitlines() if line.startswith('+'))
+        self.assertIn('extern bool g_ardia_linux_hosts_normal_windows;', added)
+        override = re.search(
+            r'if \(g_ardia_linux_hosts_normal_windows\) \{\n(.*?)\n  \}',
+            added,
+            re.S,
+        )
+        self.assertIsNotNone(override, 'hosted windows override the separator info')
+        for field in ('multi_contents_separator', 'top_container_separator', 'adjust_for_missing_separator'):
+            self.assertIn(f'info.{field} = false;', override.group(1))
+        context = layout.group(1)
+        self.assertLess(
+            context.index('info.adjust_for_missing_separator = false;'),
+            context.index(' return info;'),
+            'the override runs after every window state set the separators',
+        )
+
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         self.assertIn('dlopen(library_path.value().c_str(), RTLD_NOW | RTLD_LOCAL)', host)
