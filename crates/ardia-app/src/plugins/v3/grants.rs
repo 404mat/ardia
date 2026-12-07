@@ -152,8 +152,6 @@ impl GrantBook {
                 let previous = std::mem::take(&mut grants);
                 grants.approved = hash;
                 let first = previous.approved.is_empty();
-                grants.subprocesses = available(manifest, AccessToggle::Subprocesses)
-                    && (first || previous.subprocesses);
                 grants.ui_overrides = available(manifest, AccessToggle::UiOverrides)
                     && (first || previous.ui_overrides);
             }
@@ -399,6 +397,12 @@ mod tests {
         let declared = manifest(r#"{"process":true,"privateWindows":true}"#);
         let mut book = GrantBook::load(dir.path());
         assert_eq!(book.set(&declared, AccessToggle::Enabled, true), Ok(true));
+        let initial = effective(&declared, book.get("p").unwrap());
+        assert!(initial.enabled && !initial.subprocesses && !initial.private_windows);
+        assert_eq!(
+            book.set(&declared, AccessToggle::Subprocesses, true),
+            Ok(true)
+        );
         assert_eq!(
             book.set(&declared, AccessToggle::PrivateWindows, true),
             Ok(true)

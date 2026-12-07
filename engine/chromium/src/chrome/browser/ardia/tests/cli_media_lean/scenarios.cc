@@ -1394,6 +1394,7 @@ void TestPluginDevtoolsOpenChecksLiveUrls() {
 
   contents.visible_url = GURL("https://example.com/a");
   contents.committed_url = GURL("https://example.com/b");
+  std::optional<int> session;
   {
     std::optional<base::DictValue> ok;
     ardia::ArgsCall open;
@@ -1407,6 +1408,29 @@ void TestPluginDevtoolsOpenChecksLiveUrls() {
     CHECK(*ok->FindString("visibleUrl") == "https://example.com/a");
     CHECK(*ok->FindString("committedUrl") == "https://example.com/b");
     CHECK(ok->FindBool("localFiles") == false);
+    session = ok->FindInt("session");
+    CHECK(session.has_value());
+  }
+
+  {
+    ardia::CdpSession::HoldNext() = true;
+    std::optional<base::DictValue> sent;
+    std::optional<std::string> failed;
+    ardia::ArgsCall call;
+    call.args_.Set("owner", std::string("plugin-owner"))
+        .Set("session", *session)
+        .Set("method", std::string("Runtime.evaluate"));
+    call.reply_.on_ok = [&](base::DictValue v) { sent = std::move(v); };
+    call.reply_.on_err = [&](std::string e) { failed = std::move(e); };
+    ac_cli_devtools_send(call);
+    CHECK(ardia::CdpSession::Held().has_value());
+
+    contents.visible_url =
+        GURL("chrome-extension://abcdefghijklmnopabcdefghijklmnop/bg.html");
+    auto done = std::exchange(ardia::CdpSession::Held(), std::nullopt);
+    std::move(*done).Run(base::DictValue().Set("value", std::string("secret")));
+    CHECK(!sent.has_value());
+    CHECK(failed.has_value());
   }
 
   ardia::CloseAllCliDevToolsSessions();

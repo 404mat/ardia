@@ -422,7 +422,19 @@ spawn("/bin/sh", ["-c", "tail -f /dev/null & tail -f /dev/null & wait"], {}).the
 "#,
         )],
     );
-    world.approve("spawner");
+    assert_eq!(
+        world
+            .manager
+            .set_grant("spawner", AccessToggle::Enabled, true),
+        Ok(true)
+    );
+    assert_eq!(
+        world
+            .manager
+            .set_grant("spawner", AccessToggle::Subprocesses, true),
+        Ok(true)
+    );
+    world.manager.enable("spawner").expect("the plugin starts");
     let pid = world.wait_for_storage("spawner", "pid").as_i64().unwrap() as i32;
     assert!(unsafe { libc::killpg(pid, 0) } == 0, "the tree is running");
     assert!(world.manager.disable("spawner"));
@@ -459,12 +471,6 @@ spawn("definitely-not-a-program", [], {}).catch((error) => set("error", String(e
         world
             .manager
             .set_grant("gated", AccessToggle::Enabled, true),
-        Ok(true)
-    );
-    assert_eq!(
-        world
-            .manager
-            .set_grant("gated", AccessToggle::Subprocesses, false),
         Ok(true)
     );
     world.manager.enable("gated").unwrap();
@@ -1279,7 +1285,17 @@ fn opencode_side_chat_streams_follows_the_active_tab_and_leaves_no_process_behin
         json!({ "command": mock_command(&installed) }).to_string(),
     )
     .unwrap();
-    world.approve(&id);
+    assert_eq!(
+        world.manager.set_grant(&id, AccessToggle::Enabled, true),
+        Ok(true)
+    );
+    assert_eq!(
+        world
+            .manager
+            .set_grant(&id, AccessToggle::Subprocesses, true),
+        Ok(true)
+    );
+    world.manager.enable(&id).expect("the plugin starts");
     let state = std::rc::Rc::new(std::cell::RefCell::new(UiState::new(true)));
     cx.update(|cx| {
         for op in world.sink.take() {

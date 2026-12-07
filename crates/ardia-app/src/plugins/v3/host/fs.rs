@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -18,6 +18,61 @@ pub const MAX_WATCHES: usize = 32;
 pub const WATCH_EVERY: Duration = Duration::from_millis(400);
 pub const MAX_WATCHED_ENTRIES: usize = 4096;
 
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() && !out.has_root() {
+                    out.push(component);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn resolve_real(path: &Path) -> PathBuf {
+    let normalized = normalize_lexical(path);
+    if let Ok(real) = std::fs::canonicalize(&normalized) {
+        return real;
+    }
+    let mut suffix = Vec::new();
+    let mut probe = normalized.as_path();
+    while let Some(name) = probe.file_name() {
+        suffix.push(name.to_os_string());
+        let Some(parent) = probe.parent() else {
+            break;
+        };
+        if let Ok(mut real_parent) = std::fs::canonicalize(parent) {
+            for part in suffix.into_iter().rev() {
+                real_parent.push(part);
+            }
+            return real_parent;
+        }
+        probe = parent;
+    }
+    normalized
+}
+
+pub fn path_refusal(candidate: &Path, storage_dir: &Path, plugin_dir: &Path) -> Option<String> {
+    let real = resolve_real(candidate);
+    let storage_real = resolve_real(storage_dir);
+    let plugin_real = resolve_real(plugin_dir);
+    if real.starts_with(&plugin_real) {
+        return Some("plugins can't access plugin installation folders".into());
+    }
+    if let Some(data_dir) = storage_dir.parent().and_then(Path::parent) {
+        let data_real = resolve_real(data_dir);
+        if real.starts_with(&data_real) && !real.starts_with(&storage_real) {
+            return Some("plugins can't access Ardia's internal data folder".into());
+        }
+    }
+    None
+}
+
 pub fn resolve(ctx: &PluginCtx, raw: &str) -> Result<PathBuf, String> {
     if raw.is_empty() || raw.len() > 4096 || raw.contains('\0') {
         return Err("a path must be 1 to 4096 bytes".into());
@@ -33,6 +88,9 @@ pub fn resolve(ctx: &PluginCtx, raw: &str) -> Result<PathBuf, String> {
             ctx.storage_dir.join(given)
         }
     };
+    if let Some(refusal) = path_refusal(&path, &ctx.storage_dir, &ctx.dir) {
+        return Err(refusal);
+    }
     Ok(path)
 }
 
@@ -451,6 +509,69 @@ mod tests {
             changes(&after, &gone)
                 .iter()
                 .any(|(path, kind)| path.ends_with("x") && *kind == "removed")
+        );
+    }
+
+    #[test]
+    fn resolve_refuses_ardia_data_dir_grants_and_other_plugins_but_allows_own_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let grants_dir = data_dir.join("PluginsV3");
+        let other_plugin = data_dir.join("Plugins").join("victim");
+        let own_plugin = data_dir.join("Plugins").join("mine");
+        let own_storage = data_dir.join("PluginStorage").join("mine");
+        let other_storage = data_dir.join("PluginStorage").join("victim");
+        let outside = dir.path().join("workspace");
+        for path in [
+            &grants_dir,
+            &other_plugin,
+            &own_plugin,
+            &own_storage,
+            &other_storage,
+            &outside,
+        ] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let grants_file = grants_dir.join("grants.json");
+        std::fs::write(&grants_file, "{}").unwrap();
+        assert!(path_refusal(&grants_file, &own_storage, &own_plugin).is_some());
+        assert!(
+            path_refusal(
+                &grants_dir.join("grants.json.tmp"),
+                &own_storage,
+                &own_plugin
+            )
+            .is_some()
+        );
+        assert!(path_refusal(&other_plugin.join("main.ts"), &own_storage, &own_plugin).is_some());
+        assert!(path_refusal(&own_plugin.join("main.ts"), &own_storage, &own_plugin).is_some());
+        assert!(path_refusal(&other_storage.join("kv.json"), &own_storage, &own_plugin).is_some());
+        assert!(
+            path_refusal(
+                &own_storage.join("../../PluginsV3/grants.json"),
+                &own_storage,
+                &own_plugin
+            )
+            .is_some()
+        );
+        #[cfg(unix)]
+        {
+            let ext_link = outside.join("grants-link");
+            std::os::unix::fs::symlink(&grants_file, &ext_link).unwrap();
+            assert!(path_refusal(&ext_link, &own_storage, &own_plugin).is_some());
+            let inner_link = own_storage.join("escape");
+            std::os::unix::fs::symlink(&grants_dir, &inner_link).unwrap();
+            assert!(
+                path_refusal(&inner_link.join("grants.json"), &own_storage, &own_plugin).is_some()
+            );
+        }
+        assert_eq!(
+            path_refusal(&own_storage.join("notes.txt"), &own_storage, &own_plugin),
+            None
+        );
+        assert_eq!(
+            path_refusal(&outside.join("readme.md"), &own_storage, &own_plugin),
+            None
         );
     }
 }

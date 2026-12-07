@@ -162,21 +162,10 @@ class CliSession : public content::WebContentsObserver {
             std::optional<base::TimeDelta> timeout,
             Reply out) {
     ++CliCounts().session_commands;
+    if (RefusedTarget(out)) {
+      return;
+    }
     content::WebContents* contents = web_contents();
-    if (std::optional<std::string> refused = CliTabRefusal(contents)) {
-      out.Error(*refused);
-      return PolicyChanged();
-    }
-    if (reached_local_file_ ||
-        (!allow_file_pages_ && CliShowsLocalFile(contents))) {
-      out.Error(kLocalFileTab);
-      return ReachedLocalFile();
-    }
-    if (reached_privileged_url_ ||
-        (!allow_file_pages_ && CliShowsPluginRefusedUrl(contents))) {
-      out.Error(kPrivilegedPageTab);
-      return ReachedPrivilegedUrl();
-    }
     if (method == "Page.captureScreenshot" && CliAnyFrameRefused(contents)) {
       return out.Error("a frame in this tab can't be captured");
     }
@@ -265,6 +254,32 @@ class CliSession : public content::WebContentsObserver {
                  .Set("message", message));
   }
 
+  bool RefusedTarget(Reply& out) {
+    content::WebContents* contents = web_contents();
+    if (!contents) {
+      out.Error("the session ended");
+      return true;
+    }
+    if (std::optional<std::string> refused = CliTabRefusal(contents)) {
+      out.Error(*refused);
+      PolicyChanged();
+      return true;
+    }
+    if (reached_local_file_ ||
+        (!allow_file_pages_ && CliShowsLocalFile(contents))) {
+      out.Error(kLocalFileTab);
+      ReachedLocalFile();
+      return true;
+    }
+    if (reached_privileged_url_ ||
+        (!allow_file_pages_ && CliShowsPluginRefusedUrl(contents))) {
+      out.Error(kPrivilegedPageTab);
+      ReachedPrivilegedUrl();
+      return true;
+    }
+    return false;
+  }
+
   static void Replied(base::WeakPtr<CliSession> self,
                       bool screenshot,
                       Reply out,
@@ -275,18 +290,14 @@ class CliSession : public content::WebContentsObserver {
       }
       return out.Error(result.error());
     }
-    if (screenshot) {
-      content::WebContents* contents = self ? self->web_contents() : nullptr;
-      if (!contents) {
-        return out.Error("the session ended");
-      }
-      if (std::optional<std::string> refused = CliTabRefusal(contents)) {
-        out.Error(*refused);
-        return self->PolicyChanged();
-      }
-      if (CliAnyFrameRefused(contents)) {
-        return out.Error("a frame in this tab can't be captured");
-      }
+    if (!self) {
+      return out.Error("the session ended");
+    }
+    if (self->RefusedTarget(out)) {
+      return;
+    }
+    if (screenshot && CliAnyFrameRefused(self->web_contents())) {
+      return out.Error("a frame in this tab can't be captured");
     }
     out.Send(base::DictValue().Set("result", std::move(result.value())));
   }
@@ -297,6 +308,12 @@ class CliSession : public content::WebContentsObserver {
                 std::optional<base::TimeDelta> timeout,
                 Reply out,
                 base::expected<base::DictValue, std::string> shot) {
+    if (RefusedTarget(out)) {
+      return;
+    }
+    if (CliAnyFrameRefused(web_contents())) {
+      return out.Error("a frame in this tab can't be captured");
+    }
     if (!shot.has_value() && shot.error() == kScreenshotTooBig) {
       return RefuseTooLarge(std::move(out), shot.error());
     }
@@ -312,13 +329,6 @@ class CliSession : public content::WebContentsObserver {
                      .Set("offscreen", true));
         return;
       }
-    }
-    if (std::optional<std::string> refused = CliTabRefusal(web_contents())) {
-      out.Error(*refused);
-      return PolicyChanged();
-    }
-    if (CliAnyFrameRefused(web_contents())) {
-      return out.Error("a frame in this tab can't be captured");
     }
     Forward(method, std::move(params), child, timeout, std::move(out));
   }

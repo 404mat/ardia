@@ -47,6 +47,14 @@ class CdpSession {
     static std::optional<std::string> error;
     return error;
   }
+  static bool& HoldNext() {
+    static bool hold = false;
+    return hold;
+  }
+  static std::optional<CdpDone>& Held() {
+    static std::optional<CdpDone> held;
+    return held;
+  }
   static std::unique_ptr<CdpSession> Attach(content::WebContents*,
                                             CdpAccess,
                                             std::string*) {
@@ -58,6 +66,10 @@ class CdpSession {
             std::string_view = {},
             std::optional<base::TimeDelta> = kCdpStepDeadline) {
     Forwarded().emplace_back(method);
+    if (std::exchange(HoldNext(), false)) {
+      Held() = std::move(done);
+      return;
+    }
     if (std::optional<std::string> error = std::exchange(NextError(), std::nullopt)) {
       std::move(done).Run(base::unexpected(*error));
       return;
