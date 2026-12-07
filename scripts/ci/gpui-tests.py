@@ -67,6 +67,7 @@ WINDOWS_HARNESSES = (
 )
 MACOS_HEADLESS_HARNESSES = frozenset({("ardia-ui", "scale"), ("ardia-ui", "shots")})
 MACOS_OWN_LANE_HARNESSES = frozenset({("ardia-app", "webkit_native"), ("ardia-app", "webkit_tab_stores")})
+MACOS_SCALE_PARTS = ("owner", "auto-hiding-sidebar", "tabs-on-top")
 RACE_LAB_FILTER = "package(=ardia-app) & kind(lib) & test(/^race_lab::/)"
 WINDOWS_RACE_LAB_THREADS = 2
 MACOS_ATTACHED_HARNESSES = frozenset({("gpui_platform", "attached_macos")})
@@ -186,9 +187,10 @@ def build_all_tests(flags, expected_harnesses=(), *, require_translate_shim=Fals
     return harnesses, standard
 
 
-def run_harness_binary(exe, manifest_dir, *, xvfb_display=None, capture_output=False):
+def run_harness_binary(exe, manifest_dir, *, xvfb_display=None, capture_output=False, env_extra=None):
     env = os.environ.copy()
     env["CARGO_MANIFEST_DIR"] = str(manifest_dir)
+    env.update(env_extra or {})
     command = [str(exe)]
     if xvfb_display is not None:
         env["GPUI_ATTACHED_REQUIRE_DISPLAY"] = "1"
@@ -695,6 +697,19 @@ def split_macos_harnesses(harnesses):
     return headless, own_lane, serial, attached
 
 
+def headless_lanes(executables, headless):
+    lanes = []
+    for pair in headless:
+        if pair == ("ardia-ui", "scale"):
+            lanes += [
+                [harness_job(executables, pair, env_extra={"ARDIA_SCALE_PART": part})]
+                for part in MACOS_SCALE_PARTS
+            ]
+        else:
+            lanes.append([harness_job(executables, pair)])
+    return lanes
+
+
 def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attached=False, clippy=False):
     harnesses = expected_macos_harnesses(packages, run_visual=run_visual, run_attached=run_attached)
     pkg_flags = package_flags(packages, harnesses)
@@ -755,10 +770,7 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
             run_harness_binary(exe, manifest_dir)
         return passed
 
-    lanes = [
-        [harness_job(executables, pair) for pair in headless],
-        *([harness_job(executables, pair)] for pair in own_lane),
-    ]
+    lanes = [*headless_lanes(executables, headless), *([harness_job(executables, pair)] for pair in own_lane)]
     passed = run_lanes(lanes, beside=run_selected_then_serial_harnesses)
     for pair in [*headless, *own_lane, *serial]:
         passed.add(f"{pair[0]}/{pair[1]}/@harness")

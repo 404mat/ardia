@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 from pathlib import Path
 import tempfile
 import threading
@@ -452,6 +453,8 @@ class RunnerTest(unittest.TestCase):
             if exe.name == "webkit_native":
                 webkit_started.set()
             self.note(("harness", exe.name))
+            if exe.name == "scale":
+                self.note(("scale part", options["env_extra"]["ARDIA_SCALE_PART"]))
             return ""
 
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
@@ -468,8 +471,16 @@ class RunnerTest(unittest.TestCase):
         for _, name in serial:
             self.assertGreater(order.index(name), done, f"{name} ran before nextest finished")
         self.assertEqual(order[-1], "attached_macos")
+        parts = sorted(e[1] for e in self.events if e[0] == "scale part")
+        self.assertEqual(parts, sorted(gpui.MACOS_SCALE_PARTS))
         result = json.loads((self.scratch / "macos.json").read_text())
         self.assertEqual(set(result["passed"]), set(result["expected"]))
+
+    def test_macos_scale_parts_match_the_parts_the_harness_knows(self):
+        source = (gpui.REPO / "crates" / "ardia-ui" / "tests" / "scale.rs").read_text(encoding="utf-8")
+        declared = re.search(r"const SCALE_PARTS: &\[&str\] = &\[([^\]]*)\];", source)
+        self.assertIsNotNone(declared)
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', declared.group(1))), gpui.MACOS_SCALE_PARTS)
 
     def test_macos_clippy_runs_beside_the_test_build_and_finishes_before_any_test(self):
         listed = ({"rust-suites": {}}, set(), set(), {}, [])

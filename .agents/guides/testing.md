@@ -364,7 +364,8 @@ Ubuntu, Windows and macOS jobs all use nextest, one process per test, so a sweep
 minute holds one core while every other test finishes around it. Split such a sweep into one test
 per case or part, with a test that proves the parts still cover every case (`config_matrix`,
 `nested_fold` and `command_routes` show the pattern). Windows holds `race_lab::` to two tests at a time.
-macOS runs `webkit_native` and `webkit_tab_stores` each in a lane of their own beside nextest, runs the
+macOS runs `webkit_native`, `webkit_tab_stores` and each `scale` part (`ARDIA_SCALE_PART`: owner with
+4x, auto-hiding sidebar, tabs on top) in a lane of its own beside nextest, runs the
 other standalone harnesses after it one at a time, and runs Clippy (into `target/clippy`) beside the
 test build. Add a harness to a parallel lane only when it uses its own scratch dir and port and never
 takes key focus. The GPUI crates
