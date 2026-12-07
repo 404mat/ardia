@@ -13,6 +13,22 @@ pub const NEW_ON_MAC: &[(&str, &str)] = &[
         "sync.removeRemoteProfile",
         "added after the port: Settings' Remove… beside a profile from another device (#4577)",
     ),
+    (
+        "search.sites",
+        "added after the port: lists Settings' Site search entries (#4434)",
+    ),
+    (
+        "search.addSite",
+        "added after the port: Settings' Site search Add… (#4434)",
+    ),
+    (
+        "search.updateSite",
+        "added after the port: editing a Site search entry in Settings (#4434)",
+    ),
+    (
+        "search.removeSite",
+        "added after the port: removing a Site search entry in Settings (#4434)",
+    ),
 ];
 
 const OLD_SOCKET_METHODS: &str = include_str!("old_socket_methods.txt");

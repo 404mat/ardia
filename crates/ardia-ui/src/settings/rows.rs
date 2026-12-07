@@ -718,8 +718,11 @@ pub const ROWS: &[Row] = &[
     row("profiles.searchEngine", Profiles, "Search", "Search engine", Control::Custom(C::SearchEngine))
         .says("Used by the command bar and the New Tab page.")
         .keys("google duckduckgo bing kagi ecosia default search engine"),
+    row("profiles.siteSearch", Profiles, "Search", "Site search", Link(Act::Command(crate::settings::subpages::OPEN_SITE_SEARCH)))
+        .says("Type a site or shortcut and press Tab to search it directly.")
+        .keys("site search tab to search shortcut custom site keyword host brand color"),
     row("profiles.otherEngines", Profiles, "Search", "Other search engines", Link(Act::Command(crate::settings::subpages::OPEN_OTHER_ENGINES)))
-        .says("Type a shortcut and press Tab to search a site directly.")
+        .says("Additional search engines you can set as default or search with a shortcut.")
         .keys("custom search site search keyword"),
     row("profiles.suggestWhileTyping", Profiles, "Search", "Suggest while typing", Checklist(SUGGEST))
         .explains("Searches and pages from your history.")

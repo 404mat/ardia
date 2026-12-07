@@ -2039,15 +2039,18 @@
     {
       "id": "rust-socket-area:search",
       "source": "socket",
-      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url. search.sites, search.addSite, search.updateSite and search.removeSite read or write customSiteSearches only through site_search_patch_for, whose validate_site_search refuses a template that isn't http(s) with a fixed site address before %s, a bang or built-in shortcut, a duplicate shortcut, a field over its length cap and a list past MAX_CUSTOM_SITE_SEARCHES; custom_site_searches_from applies the same caps, dedupe and template check to every loaded, synced or settings.set list",
       "checks": [
         "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
         "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
         "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
         "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
-        "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+        "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+        "crates/ardia-state/src/omnibox/site_search.rs#pub fn validate_site_search",
+        "crates/ardia-state/src/omnibox/site_search.rs#pub fn custom_site_searches_from",
+        "crates/ardia-state/src/omnibox/engines.rs#pub fn search_template_error"
       ],
-      "count": 5
+      "count": 9
     },
     {
       "id": "rust-socket-area:settings",
@@ -2806,6 +2809,18 @@
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn parse",
         "crates/ardia-ui/src/keybindings/plugins.rs#fn satisfiable",
         "crates/ardia-ui/src/keybindings/plugins.rs#oversized_when_and_binding_strings_are_rejected"
+      ],
+      "detected": false
+    },
+    {
+      "id": "live-github-session:parse_pulls_page",
+      "source": "main-world",
+      "guard": "GitHub live-folder session extraction evaluates a fixed page script through AppCoordinator::evaluate_engine_tab (post('result', JSON.stringify(...))), distinguishes auth redirects (401/403, /login, or empty user-login meta) from transient HTTP/network/error-page/shape errors, and parse_pulls_page + map_pulls_page fail closed on non-object, missing-list, errored, or malformed-row payloads, require non-empty id, repo, title, positive number and https://github.com/ PR URL, and cap/hex-validate up to 20 labels per pull request",
+      "checks": [
+        "crates/ardia-state/src/live/github_session.rs#pub fn parse_pulls_page",
+        "crates/ardia-state/src/live/github_session.rs#pub fn map_pulls_page",
+        "crates/ardia-state/src/live/github_session.rs#maps_signed_in_sections_labels_conflicts_and_unknown_comments",
+        "crates/ardia-state/src/live/github_session.rs#parse_pulls_page_distinguishes_signed_out_from_extractor_errors"
       ],
       "detected": false
     },

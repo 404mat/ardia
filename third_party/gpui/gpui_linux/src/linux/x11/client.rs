@@ -932,6 +932,9 @@ impl X11Client {
                 }
             }
             Event::UnmapNotify(event) => {
+                if let Some(window) = self.get_window(event.window) {
+                    crate::fast::x11_window_move::unmapped(&window);
+                }
                 let mut state = self.0.borrow_mut();
                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
                     window_ref.is_mapped = false;
@@ -1304,6 +1307,7 @@ impl X11Client {
                 if window.x_window == event.event {
                     window.note_origin_at_pointer_event(window_origin_at(&event));
                 }
+                crate::fast::x11_window_move::pressed(&window, &event);
                 let mut state = self.0.borrow_mut();
                 crate::fast::x11_pointer_exit::pressed(&mut state.fast_dragged_out, event.event);
 
@@ -1398,6 +1402,7 @@ impl X11Client {
                 if window.x_window == event.event {
                     window.note_origin_at_pointer_event(window_origin_at(&event));
                 }
+                crate::fast::x11_window_move::released(&window, &event);
                 let mut state = self.0.borrow_mut();
                 crate::fast::x11_pointer_exit::released(&mut state.fast_dragged_out, &event);
                 let modifiers = modifiers_from_xinput_info(event.mods);
@@ -1431,6 +1436,13 @@ impl X11Client {
                 let window = self
                     .get_window(event.event)
                     .or_else(|| crate::fast::composition::x11::pointer_window(event.event))?;
+                if crate::fast::x11_window_move::moved(&window, &event) {
+                    let mut state = self.0.borrow_mut();
+                    if let Some(pointer) = state.pointer_device_states.get_mut(&event.sourceid) {
+                        get_scroll_delta_and_update_state(pointer, &event);
+                    }
+                    return Some(());
+                }
                 let mut state = self.0.borrow_mut();
                 state.restore_cursor_after_hide();
                 if window.is_blocked() {

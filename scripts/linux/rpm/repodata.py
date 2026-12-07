@@ -126,7 +126,8 @@ def signature(folder, key):
     if gpg is None:
         return 'unchecked'
     repomd = folder / f'{PREFIX}repomd.xml'
-    with tempfile.TemporaryDirectory(prefix='ardia-rpm-verify-') as home:
+    base = '/tmp' if sys.platform == 'darwin' else None
+    with tempfile.TemporaryDirectory(prefix='agpg-', dir=base) as home:
         pathlib.Path(home).chmod(0o700)
         try:
             imported = subprocess.run([gpg, '--homedir', home, '--batch', '--quiet', '--import', str(key)], capture_output=True, timeout=60)

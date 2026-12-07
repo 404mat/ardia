@@ -398,6 +398,76 @@ fn custom_search_engines_add_validate_and_delete(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn custom_site_searches_add_edit_delete_without_changing_default_engines(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    click(cx, handle.into(), "settings-pane:Profiles");
+    send(cx, handle, crate::settings::subpages::OPEN_SITE_SEARCH);
+    assert_eq!(detail(cx, handle), Some(Detail::SiteSearch));
+    send(cx, handle, "settings:sub:siteSearch:new");
+    send(cx, handle, "settings:sub:sheetSave");
+    let error = handle
+        .read_with(cx, |view, _| match &view.sub.sheet {
+            Some(Sheet::SiteSearch { error, .. }) => error.clone(),
+            _ => None,
+        })
+        .expect("open");
+    assert_eq!(error.as_deref(), Some("Enter a name."));
+    let fields = handle
+        .read_with(cx, |view, _| view.sub.fields.clone())
+        .expect("open");
+    assert_eq!(fields.len(), 4);
+    let invalid = ["Prshv", "prshv", "https://prshv.com/search?q=%s", "nope"];
+    for (field, text) in fields.iter().zip(invalid) {
+        cx.update(|cx| field.update(cx, |input, cx| input.set_text(text, false, cx)));
+    }
+    send(cx, handle, "settings:sub:sheetSave");
+    let color_err = handle
+        .read_with(cx, |view, _| match &view.sub.sheet {
+            Some(Sheet::SiteSearch { error, .. }) => error.clone(),
+            _ => None,
+        })
+        .expect("open");
+    assert_eq!(
+        color_err.as_deref(),
+        Some("Enter a hex colour like #D97757.")
+    );
+
+    cx.update(|cx| fields[3].update(cx, |input, cx| input.set_text("#6366f1", false, cx)));
+    send(cx, handle, "settings:sub:sheetSave");
+    let snap = host.store().snapshot();
+    assert_eq!(snap.settings.custom_site_searches.len(), 1);
+    assert_eq!(snap.settings.custom_site_searches[0].keyword, "prshv");
+    assert_eq!(
+        snap.settings.custom_site_searches[0].brand_color.as_deref(),
+        Some("#6366F1")
+    );
+    assert_eq!(snap.default_search_engine().id, "google");
+    assert!(!snap.search_engines().iter().any(|e| e.keyword == "prshv"));
+
+    let id = snap.settings.custom_site_searches[0].id.clone();
+    send(cx, handle, &format!("settings:sub:siteSearch:edit:{id}"));
+    let edit_fields = handle
+        .read_with(cx, |view, _| view.sub.fields.clone())
+        .expect("open");
+    cx.update(|cx| edit_fields[1].update(cx, |input, cx| input.set_text("p", false, cx)));
+    send(cx, handle, "settings:sub:sheetSave");
+    assert_eq!(
+        host.store().snapshot().settings.custom_site_searches[0].keyword,
+        "p"
+    );
+
+    send(cx, handle, &format!("settings:sub:siteSearch:edit:{id}"));
+    send(cx, handle, "settings:sub:siteSearch:delete");
+    assert!(
+        host.store()
+            .snapshot()
+            .settings
+            .custom_site_searches
+            .is_empty()
+    );
+}
+
+#[gpui::test]
 fn addresses_save_through_the_sheet(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     let profile = profile(&host);
