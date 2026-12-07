@@ -8,6 +8,7 @@ class GURL {
   GURL() = default;
   explicit GURL(std::string spec) : spec_(std::move(spec)) {}
   const std::string& spec() const { return spec_; }
+  bool SchemeIsFile() const { return spec_.starts_with("file:"); }
  private:
   std::string spec_;
 };

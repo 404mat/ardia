@@ -80,6 +80,7 @@ int CancelAllCliOps() {
 std::optional<std::string> CliTabRefusal(content::WebContents*) { return std::nullopt; }
 bool CliFrameRefused(content::RenderFrameHost*) { return false; }
 bool CliAnyFrameRefused(content::WebContents*) { return g_any_frame_refused; }
+bool CliShowsLocalFile(content::WebContents*) { return false; }
 bool CliRefusedUrl(const GURL&) { return false; }
 bool CliRemoteDebuggingAllowed() { return true; }
 bool ValidCliOwner(std::string_view) { return true; }

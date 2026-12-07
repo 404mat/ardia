@@ -92,6 +92,7 @@ std::optional<std::string> CliTabRefusal(content::WebContents*) { return std::nu
 static content::RenderFrameHost* g_refused_frame = nullptr;
 bool CliFrameRefused(content::RenderFrameHost* frame) { return frame && frame == g_refused_frame; }
 bool CliAnyFrameRefused(content::WebContents*) { return g_any_frame_refused; }
+bool CliShowsLocalFile(content::WebContents*) { return false; }
 bool ValidCliOwner(std::string_view) { return true; }
 CliPolicyWatch::CliPolicyWatch(content::WebContents*, base::RepeatingClosure changed)
     : changed_(std::move(changed)) {

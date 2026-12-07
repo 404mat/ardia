@@ -275,7 +275,8 @@ void CdpSession::AgentHostClosed(content::DevToolsAgentHost* agent_host) {
 }
 
 bool CdpSession::MayAttachToURL(const GURL& url, bool is_webui) {
-  return !is_webui && !CliRefusedUrl(url);
+  return !is_webui && !CliRefusedUrl(url) &&
+         (access_.local_files || !url.SchemeIsFile());
 }
 
 bool CdpSession::MayAttachToRenderFrameHost(

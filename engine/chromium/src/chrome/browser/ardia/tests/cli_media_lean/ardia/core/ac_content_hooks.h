@@ -11,6 +11,7 @@ class GURL {
   bool SchemeIsHTTPOrHTTPS() const {
     return spec_.starts_with("http://") || spec_.starts_with("https://");
   }
+  bool SchemeIsFile() const { return spec_.starts_with("file:"); }
  private:
   std::string spec_;
 };
