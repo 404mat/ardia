@@ -92,6 +92,7 @@ final class PageView: ExpoView {
   var summarySession: PageSummarySession?
   var passwordFill: PagePasswordAttempt?
   var passwordOffer: PageLoginOfferState?
+  weak var passwordSaveBanner: PageLoginSaveBanner?
   weak var stageWebView: WKWebView?
   var stageNavigation: Int?
   var leaving: (stage: PageSummaryStage, webView: WKWebView?, wasCommitted: Bool)?
@@ -320,7 +321,7 @@ final class PageView: ExpoView {
     webView.frame = webViewFrame
     webView.autoresizingMask = []
     addSubview(webView)
-    bringPasswordOfferToFront()
+    bringPasswordChromeToFront()
     hostedAt = CACurrentMediaTime()
     Task { @MainActor [weak page] in page?.pageShown() }
     showLastFrame(of: webView)
@@ -559,7 +560,7 @@ final class PageView: ExpoView {
     super.layoutSubviews()
     if let hostedWebView, hostedWebView.superview === self { place(hostedWebView, in: webViewFrame) }
     MainActor.assumeIsolated {
-      layoutPasswordOffer()
+      layoutPasswordChrome()
       if let stage = summaryStage, stage.phase == .held, stage.pageSize != webViewFrame.size { endPinchNow() }
       if let leaving, leaving.stage.pageSize != webViewFrame.size { finishLeaving() }
     }

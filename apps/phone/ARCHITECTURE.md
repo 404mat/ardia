@@ -7147,25 +7147,31 @@ offers to save a new password or update a changed one, and the saved login syncs
   session change invalidates an attempt before dispatch.
 - **Field binding.** `PagePasswordFields` installs a fixed script only in the main frame of its dedicated
   `WKContentWorld`, `ArdiaPasswordFields`. Structured `callAsyncJavaScript` arguments carry a one-shot nonce and,
-  only at commit, the selected credentials. Preflight captures the document, selected field, one unambiguous editable
-  username/password pair and their form owner and destination. Commit consumes that binding, checks HTTPS and exact
-  `location.origin` and effective origin, and requires the same connected, visible, editable nodes, form, destination
-  and unchanged values. New-password and one-time-code fields, hidden or replaced fields, cross-origin frames,
-  ambiguous forms and downgraded or cross-origin form destinations are refused. Documents with more than 2,000
-  inputs or form-destination overrides are refused. `pagehide` clears the binding.
-  The script writes through the native input setter, sends input/change events and never submits the form.
-- **Keyboard suggestion pill.** Inside the `ArdiaPasswordFields` isolated world, trusted `focusin` on an unambiguous
-  editable username/password pair with a safe same-origin HTTPS form destination posts `{kind:"focus"}` to
+  only at commit, the selected credentials. Preflight captures the document, selected field, form owner and
+  destination, and classifies the form into one of three unambiguous modes: `pair` (one editable username and one
+  editable current-password input), `password` (one editable current-password input with no username input, such as
+  step 2 of two-step sign-in or re-auth), or `username` (one login-identifier input with `type=email`,
+  `autocomplete=username|email|webauthn`, or an explicit login name/id and no password input, such as step 1 of
+  two-step sign-in). Step-1 `username` fills write only the already-displayed username without opening the password
+  key or prompting Face ID; `pair` and `password` fills require Face ID/passcode and `LoginsFill.complete`. Commit
+  consumes the binding, checks HTTPS and exact `location.origin` and effective origin, and requires the same
+  connected, visible, editable nodes, form, destination and unchanged values. New-password and one-time-code fields,
+  hidden or replaced fields, cross-origin frames, ambiguous forms and downgraded or cross-origin form destinations are
+  refused. Documents with more than 2,000 inputs or form-destination overrides are refused. `pagehide` clears the
+  binding. The script writes through the native input setter, sends input/change events and never submits the form.
+- **Keyboard suggestion pill.** Inside the `ArdiaPasswordFields` isolated world, trusted `focusin` on a fillable
+  `pair`, `password` or `username` target with a safe same-origin HTTPS form destination posts `{kind:"focus"}` to
   `ardiaLoginReport`; moving focus elsewhere, blurring into an iframe, or `pagehide` posts `{kind:"blur"}`. Native
   (`PageLoginOffers`) verifies the main frame, isolated world, HTTPS sender origin matching the committed URL, live
   `PhoneLoginSession`, foreground active scene and page binding, and rate-limits focus reports to 20 per 10 s per tab
-  and document (`LoginFocusBudget`). When exact-origin logins exist, `PageView` pins a native `PageLoginOfferButton`
-  capsule directly above the keyboard (`KeyboardVisibilityRules.offerPillFrame`): a single match shows the username
-  for one-tap fill (`fillsSuggestion`), while multiple matches show a compact `UIMenu` (`fillsList`, up to 8 rows
-  with an "All Passwords…" escape hatch into the searchable `PageLoginPicker`). Every tap still runs the full
-  `PagePasswordAttempt` preflight, Face ID/passcode authentication and `LoginsFill.complete` verification before
-  committing. Keyboard hide, navigation, tab switch, parking, pinch, backgrounding or a session change clears the
-  pill immediately.
+  and document (`LoginFocusBudget`). When exact-origin logins exist and room remains above the keyboard
+  (`KeyboardVisibilityRules.offerPillFrame`), `PageView` pins a native `PageLoginOfferButton` Liquid Glass capsule
+  directly above the keyboard, adds bottom clearance to `webView.obscuredContentInsets`, and supports swipe-down
+  dismissal: a single match shows the username for one-tap fill (`fillsSuggestion`), while multiple matches show a
+  compact `UIMenu` (`fillsList`, up to 8 rows with an "All Passwords…" escape hatch into the searchable
+  `PageLoginPicker`). Every tap verifies the captured page identity and runs `PagePasswordAttempt` preflight before
+  committing. Keyboard hide, navigation, tab switch, parking, pinch, resigning active, backgrounding or a session
+  change clears the pill immediately.
 - **Authentication and handoff.** A native picker uses `LoginPicker.rows` for the exact origin, including its
   nondefault port, with at most 500 rows and a search capped at 200 characters. One attempt-scoped `LAContext`
   evaluates `.deviceOwnerAuthentication`; the same authenticated
@@ -7206,8 +7212,9 @@ offers to save a new password or update a changed one, and the saved login syncs
   bound to that engine and logins connection; the seal is deterministic), wipes the plain copy and compares the seal,
   byte for byte, with the encrypted mirror's rows for that owner and exact origin: the same username and seal prompts
   nothing, the same username with another seal asks **Update Password?**, anything else (or an unreadable mirror) asks
-  **Save Password?**. The system alert shows the origin and the username (or "No username") with Save or Update,
-  **Never for This Site** (Save only) and **Not Now**. A provisional navigation, a commit, switching or parking the
+  **Save Password?**. A non-blocking, swipe-up-to-dismiss Liquid Glass banner (`PageLoginSaveBanner`) appears at the
+  top of the tab showing the username (or "No username") and host with Save or Update, **Never for This Site** (Save
+  only) and a close / **Not Now** control. A provisional navigation, a commit, switching or parking the
   tab, backgrounding or a session change dismisses it, and the answer is acted on only if the tab and session are
   still current. Save and Update run only if the same `PhoneLoginSession`, engine and logins connection are still
   live. They call `companionSaveLogin` with only the tab's profile, the logins owner the decision was made against,

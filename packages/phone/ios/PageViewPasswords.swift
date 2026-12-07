@@ -81,7 +81,7 @@ final class PagePasswordAttempt {
     watch()
     guard current() else { return false }
     let prepared = await PagePasswordFields.prepare(in: webView, origin: origin, nonce: nonce)
-    guard current(), prepared else { return false }
+    guard current(), let mode = prepared else { return false }
     let chosen: LoginPick?
     if let preselected {
       chosen = preselected
@@ -92,6 +92,24 @@ final class PagePasswordAttempt {
     }
     trace(chosen == nil ? "picker-cancelled" : "picked")
     guard let pick = chosen, current(), pick.origin == origin else { return false }
+    if mode == .username {
+      guard !pick.username.isEmpty else { return false }
+      let rows = await PhoneLogins.shared.rows(for: session, origin: origin)
+      guard current(), rows.contains(where: { $0.pick == pick }) else { return false }
+      let answer = PagePasswordDelivery()
+      delivery = answer
+      dispatched = true
+      PagePasswordFields.dispatchUsername(in: webView, origin: origin, nonce: nonce, username: pick.username) { confirmed in
+        answer.finish(confirmed)
+      }
+      let confirmed = await answer.wait()
+      if confirmed {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let field: AutoFillCounts.Field = viaSuggestion ? .fillsSuggestion : .fillsList
+        PendingCounts.add(field.rawValue, sampledWindow: sampledWindow)
+      }
+      return current() && confirmed
+    }
     var error: NSError?
     guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
       if PhoneTestBuild.isOn { NSLog("PAGELAB password auth-unavailable=%ld", error?.code ?? 0) }
@@ -138,6 +156,7 @@ final class PagePasswordAttempt {
     }
     let confirmed = await answer.wait()
     if confirmed {
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
       let field: AutoFillCounts.Field = viaSuggestion ? .fillsSuggestion : .fillsList
       PendingCounts.add(field.rawValue, sampledWindow: sampledWindow)
     }

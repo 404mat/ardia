@@ -87,7 +87,7 @@ extension PageView {
     let restingObscured = UIEdgeInsets(
       top: (obscuresSafeTop ? safeAreaInsets.top : obscuredInsets.top) + topClearance,
       left: 0,
-      bottom: obscuredInsets.bottom,
+      bottom: obscuredInsets.bottom + MainActor.assumeIsolated { passwordOfferBottomInset },
       right: 0
     )
     if webView.obscuredContentInsets != restingObscured { webView.obscuredContentInsets = restingObscured }
@@ -146,7 +146,7 @@ extension PageView {
       obscuresSafeTop: obscuresSafeTop,
       safeAreaTop: safeAreaInsets.top,
       obscuredTop: obscuredInsets.top,
-      obscuredBottom: obscuredInsets.bottom,
+      obscuredBottom: obscuredInsets.bottom + MainActor.assumeIsolated { passwordOfferBottomInset },
       topClearance: topClearance,
       heldSafeArea: measuredSafeArea,
       isInteracting: isInteracting,

@@ -165,15 +165,40 @@ final class PageLoginOfferState {
 final class PageLoginOfferButton: UIButton {
   var onSingleTap: (() -> Void)?
   var onMenuPresentationChanged: ((Bool) -> Void)?
+  var onSwipeDismiss: (() -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     accessibilityIdentifier = "passwordOfferPill"
     titleLabel?.adjustsFontForContentSizeCategory = true
     addAction(UIAction { [weak self] _ in self?.onSingleTap?() }, for: .touchUpInside)
+    let pan = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
+    addGestureRecognizer(pan)
   }
 
   required init?(coder: NSCoder) { nil }
+
+  @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
+    let dy = gesture.translation(in: self).y
+    switch gesture.state {
+    case .changed:
+      let offset = dy > 0 ? dy : dy * 0.2
+      transform = CGAffineTransform(translationX: 0, y: offset)
+      alpha = max(0.35, 1 - max(0, dy) / 56)
+    case .ended, .cancelled:
+      let velocity = gesture.velocity(in: self).y
+      if dy > 18 || velocity > 280 {
+        onSwipeDismiss?()
+      } else {
+        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+          self.transform = .identity
+          self.alpha = 1
+        }
+      }
+    default:
+      break
+    }
+  }
 
   override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
     super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
@@ -254,7 +279,7 @@ extension PageView {
       existing.target = target
       existing.pendingBlur = false
       existing.keyboardOverlap = overlap
-      bringPasswordOfferToFront()
+      bringPasswordChromeToFront()
       layoutPasswordOffer()
       return
     }
@@ -266,11 +291,15 @@ extension PageView {
       offer.menuPresented = presented
       if !presented, offer.pendingBlur { self.clearPasswordOffer() }
     }
+    button.onSwipeDismiss = { [weak self] in
+      self?.dismissPasswordOfferAnimated()
+    }
     button.configure(
       presentation: presentation,
       origin: target.origin,
       onPick: { [weak self] pick, viaSuggestion in
         guard let self else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         Task { @MainActor [weak self] in
           guard let self, target.matches(in: self) else { return }
           _ = await self.fillPassword(preselected: pick, viaSuggestion: viaSuggestion)
@@ -286,15 +315,35 @@ extension PageView {
     )
     if button.superview !== self { addSubview(button) }
     passwordOffer = PageLoginOfferState(target: target, presentation: presentation, button: button, keyboardOverlap: overlap)
-    bringPasswordOfferToFront()
+    bringPasswordChromeToFront()
     layoutPasswordOffer()
-    if isFresh {
+    applyObscuredInsets()
+    if isFresh, !button.isHidden {
       button.alpha = 0
       button.transform = CGAffineTransform(translationX: 0, y: 4)
       UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
         button.alpha = 1
         button.transform = .identity
       }
+    }
+  }
+
+  @MainActor
+  private func dismissPasswordOfferAnimated() {
+    PageLoginOffers.shared.invalidate(self)
+    guard let offer = passwordOffer else { return }
+    passwordOffer = nil
+    let button = offer.button
+    button.onSingleTap = nil
+    button.onMenuPresentationChanged = nil
+    button.onSwipeDismiss = nil
+    button.menu = nil
+    applyObscuredInsets()
+    UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+      button.alpha = 0
+      button.transform = CGAffineTransform(translationX: 0, y: 14)
+    } completion: { _ in
+      MainActor.assumeIsolated { button.removeFromSuperview() }
     }
   }
 
@@ -315,14 +364,28 @@ extension PageView {
     passwordOffer = nil
     offer.button.onSingleTap = nil
     offer.button.onMenuPresentationChanged = nil
+    offer.button.onSwipeDismiss = nil
     offer.button.menu = nil
     offer.button.removeFromSuperview()
+    applyObscuredInsets()
   }
 
   @MainActor
-  func bringPasswordOfferToFront() {
-    guard let button = passwordOffer?.button, button.superview === self else { return }
-    bringSubviewToFront(button)
+  var passwordOfferBottomInset: CGFloat {
+    guard let button = passwordOffer?.button, button.superview === self, !button.isHidden else { return 0 }
+    return KeyboardVisibilityRules.offerClearance
+  }
+
+  @MainActor
+  func bringPasswordChromeToFront() {
+    if let button = passwordOffer?.button, button.superview === self { bringSubviewToFront(button) }
+    if let banner = passwordSaveBanner, banner.superview === self { bringSubviewToFront(banner) }
+  }
+
+  @MainActor
+  func layoutPasswordChrome() {
+    layoutPasswordOffer()
+    layoutPasswordSaveBanner()
   }
 
   @MainActor
@@ -338,14 +401,18 @@ extension PageView {
       obscuredBottom: obscuredInsets.bottom,
       safeTop: safeAreaInsets.top
     ) else {
+      let changed = !offer.button.isHidden
       offer.button.isHidden = true
+      if changed { applyObscuredInsets() }
       return
     }
+    let changed = offer.button.isHidden
     offer.button.isHidden = false
     if offer.button.bounds.size != frame.size || offer.button.center != CGPoint(x: frame.midX, y: frame.midY) {
       offer.button.bounds = CGRect(origin: .zero, size: frame.size)
       offer.button.center = CGPoint(x: frame.midX, y: frame.midY)
     }
+    if changed { applyObscuredInsets() }
   }
 
   @MainActor

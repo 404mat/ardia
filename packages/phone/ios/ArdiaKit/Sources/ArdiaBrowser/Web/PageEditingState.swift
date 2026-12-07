@@ -8,6 +8,10 @@ public enum KeyboardVisibilityRules {
   public static let offerMinWidth: CGFloat = 112
   public static let offerMinHeight: CGFloat = 40
   public static let offerMaxHeight: CGFloat = 52
+  public static let offerClearance: CGFloat = 56
+  public static let saveBannerHorizontalMargin: CGFloat = 12
+  public static let saveBannerMaxWidth: CGFloat = 396
+  public static let saveBannerTopGap: CGFloat = 8
 
   public static func isVisible(endFrameInWindow: CGRect, windowBounds: CGRect) -> Bool {
     guard !endFrameInWindow.isNull, !endFrameInWindow.isEmpty, !windowBounds.isEmpty else { return false }
@@ -31,14 +35,21 @@ public enum KeyboardVisibilityRules {
     safeTop: CGFloat
   ) -> CGRect? {
     let availableWidth = max(0, viewBounds.width - offerHorizontalMargin * 2)
-    guard availableWidth > 0 else { return nil }
-    let width = min(max(ceil(fittingSize.width), min(offerMinWidth, availableWidth)), availableWidth)
+    guard availableWidth >= offerMinWidth else { return nil }
+    let width = min(max(ceil(fittingSize.width), offerMinWidth), availableWidth)
     let height = min(max(ceil(fittingSize.height), offerMinHeight), offerMaxHeight)
     let bottomAnchor = keyboardOverlap > 0 ? keyboardOverlap : max(safeBottom, obscuredBottom)
     let y = viewBounds.height - bottomAnchor - offerGap - height
     guard y >= safeTop + offerTopMargin else { return nil }
     let x = floor((viewBounds.width - width) / 2)
     return CGRect(x: x, y: y, width: width, height: height)
+  }
+
+  public static func saveBannerFrame(fittingHeight: CGFloat, viewBounds: CGRect, safeTop: CGFloat) -> CGRect {
+    let width = min(max(0, viewBounds.width - saveBannerHorizontalMargin * 2), saveBannerMaxWidth)
+    let x = floor((viewBounds.width - width) / 2)
+    let y = safeTop + saveBannerTopGap
+    return CGRect(x: x, y: y, width: width, height: ceil(fittingHeight))
   }
 }
 

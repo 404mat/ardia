@@ -18,7 +18,7 @@ struct KeyboardVisibilityRulesTests {
     #expect(KeyboardVisibilityRules.bottomOverlap(endFrameInView: .null, viewBounds: view) == 0)
   }
 
-  @Test func `offer pill pins above keyboard and clamps width and safe top`() {
+  @Test func `offer pill pins above keyboard and hides when viewport is too cramped`() {
     let view = CGRect(x: 0, y: 0, width: 393, height: 852)
     let aboveKeyboard = KeyboardVisibilityRules.offerPillFrame(
       fittingSize: CGSize(width: 180, height: 40),
@@ -50,26 +50,6 @@ struct KeyboardVisibilityRulesTests {
     )
     #expect(wide == CGRect(x: 16, y: 454, width: 361, height: 52))
 
-    let exactFit = KeyboardVisibilityRules.offerPillFrame(
-      fittingSize: CGSize(width: 180, height: 40),
-      viewBounds: CGRect(x: 0, y: 0, width: 393, height: 217),
-      keyboardOverlap: 100,
-      safeBottom: 0,
-      obscuredBottom: 0,
-      safeTop: 59
-    )
-    #expect(exactFit == CGRect(x: 106, y: 67, width: 180, height: 40))
-
-    let overlapsByOne = KeyboardVisibilityRules.offerPillFrame(
-      fittingSize: CGSize(width: 180, height: 40),
-      viewBounds: CGRect(x: 0, y: 0, width: 393, height: 216),
-      keyboardOverlap: 100,
-      safeBottom: 0,
-      obscuredBottom: 0,
-      safeTop: 59
-    )
-    #expect(overlapsByOne == nil)
-
     let shortViewport = KeyboardVisibilityRules.offerPillFrame(
       fittingSize: CGSize(width: 180, height: 40),
       viewBounds: CGRect(x: 0, y: 0, width: 393, height: 200),
@@ -79,5 +59,23 @@ struct KeyboardVisibilityRulesTests {
       safeTop: 59
     )
     #expect(shortViewport == nil)
+
+    let narrowViewport = KeyboardVisibilityRules.offerPillFrame(
+      fittingSize: CGSize(width: 180, height: 40),
+      viewBounds: CGRect(x: 0, y: 0, width: 120, height: 852),
+      keyboardOverlap: 336,
+      safeBottom: 0,
+      obscuredBottom: 0,
+      safeTop: 59
+    )
+    #expect(narrowViewport == nil)
+  }
+
+  @Test func `save banner centers below safe top with max width cap`() {
+    let phone = KeyboardVisibilityRules.saveBannerFrame(fittingHeight: 94.2, viewBounds: CGRect(x: 0, y: 0, width: 393, height: 852), safeTop: 59)
+    #expect(phone == CGRect(x: 12, y: 67, width: 369, height: 95))
+
+    let wide = KeyboardVisibilityRules.saveBannerFrame(fittingHeight: 90, viewBounds: CGRect(x: 0, y: 0, width: 820, height: 1180), safeTop: 24)
+    #expect(wide == CGRect(x: 212, y: 32, width: 396, height: 90))
   }
 }

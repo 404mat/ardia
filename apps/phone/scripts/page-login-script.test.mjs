@@ -427,7 +427,7 @@ test("hasLoginFormScript counts displayed disabled password inputs on both Andro
   }
 });
 
-function iosTrackerEnv({ protocol = "https:", origin = "https://shop.example", action = null } = {}) {
+function iosTrackerEnv({ protocol = "https:", origin = "https://shop.example", action = null, mode = "pair", name = "", autocomplete = "" } = {}) {
   const reports = [];
   const timeouts = [];
   const docListeners = {};
@@ -444,6 +444,9 @@ function iosTrackerEnv({ protocol = "https:", origin = "https://shop.example", a
     getAttribute(name) {
       return this._attrs[name] ?? null;
     }
+    dispatchEvent() {
+      return true;
+    }
   }
   class HTMLIFrameElement extends Element {}
   class HTMLFormElement extends Element {
@@ -455,7 +458,7 @@ function iosTrackerEnv({ protocol = "https:", origin = "https://shop.example", a
   }
   const values = new WeakMap();
   class HTMLInputElement extends Element {
-    constructor(type, { form = null, autocomplete = "" } = {}) {
+    constructor(type, { form = null, autocomplete: ac = "", name: fieldName = "" } = {}) {
       super();
       this.type = type;
       this.form = form;
@@ -463,7 +466,8 @@ function iosTrackerEnv({ protocol = "https:", origin = "https://shop.example", a
       this.readOnly = false;
       this._connected = true;
       this._ownerDocument = null;
-      this._autocomplete = autocomplete;
+      this._autocomplete = ac;
+      if (fieldName) this._attrs.name = fieldName;
       values.set(this, "");
       if (form) form._elements.push(this);
     }
@@ -522,10 +526,10 @@ function iosTrackerEnv({ protocol = "https:", origin = "https://shop.example", a
     configurable: true,
   });
   const form = new HTMLFormElement(action);
-  const username = new HTMLInputElement("email", { form });
-  const password = new HTMLInputElement("password", { form });
-  const search = new HTMLInputElement("text");
-  const allInputs = [username, password, search];
+  const username = mode === "password" ? null : new HTMLInputElement(mode === "usernameText" ? "text" : "email", { form, autocomplete, name });
+  const password = mode === "username" || mode === "usernameText" ? null : new HTMLInputElement("password", { form });
+  const search = new HTMLInputElement("text", { name: "q" });
+  const allInputs = [username, password, search].filter(Boolean);
   const document = {
     body: new Element(),
     documentElement: new Element(),
@@ -534,7 +538,7 @@ function iosTrackerEnv({ protocol = "https:", origin = "https://shop.example", a
     querySelectorAll: (selector) => {
       if (selector === "input") return allInputs;
       if (selector === "button[formaction], input[formaction]") return [];
-      if (selector.includes("password")) return [password];
+      if (selector.includes("password")) return password ? [password] : [];
       return [];
     },
     addEventListener: (type, fn) => {
@@ -597,7 +601,8 @@ function iosTrackerEnv({ protocol = "https:", origin = "https://shop.example", a
   const flushTimeouts = () => {
     while (timeouts.length > 0) timeouts.shift()();
   };
-  return { reports, document, username, password, search, HTMLIFrameElement, fireDoc, fireWin, flushTimeouts };
+  const api = window.__ardiaPasswordFields;
+  return { reports, document, username, password, search, HTMLIFrameElement, fireDoc, fireWin, flushTimeouts, api };
 }
 
 test("ios tracker reports focus and blur only for trusted HTTPS fillable login fields", () => {
@@ -645,4 +650,34 @@ test("ios tracker reports focus and blur only for trusted HTTPS fillable login f
   crossOriginForm.document.activeElement = crossOriginForm.username;
   crossOriginForm.fireDoc("focusin", { target: crossOriginForm.username, isTrusted: true });
   assert.deepEqual(crossOriginForm.reports, []);
+});
+
+test("ios tracker supports 2-step username-only and password-only forms while ignoring generic text fields", () => {
+  const nonce = "12345678-1234-1234-1234-1234567890ab";
+
+  const step1 = iosTrackerEnv({ mode: "username", autocomplete: "username" });
+  step1.document.activeElement = step1.username;
+  step1.fireDoc("focusin", { target: step1.username, isTrusted: true });
+  assert.deepEqual(step1.reports, [{ kind: "focus" }]);
+  assert.equal(step1.api.prepare("https://shop.example", nonce), "username");
+  assert.equal(step1.api.commit("https://shop.example", nonce, "ada@shop.example", "secret"), false);
+  assert.equal(step1.api.prepare("https://shop.example", nonce), "username");
+  assert.equal(step1.api.commitUsername("https://shop.example", nonce, "ada@shop.example"), true);
+  assert.equal(step1.username.value, "ada@shop.example");
+
+  const genericText = iosTrackerEnv({ mode: "usernameText", name: "q" });
+  genericText.document.activeElement = genericText.username;
+  genericText.fireDoc("focusin", { target: genericText.username, isTrusted: true });
+  assert.deepEqual(genericText.reports, []);
+  assert.equal(genericText.api.prepare("https://shop.example", nonce), null);
+
+  const step2 = iosTrackerEnv({ mode: "password" });
+  step2.document.activeElement = step2.password;
+  step2.fireDoc("focusin", { target: step2.password, isTrusted: true });
+  assert.deepEqual(step2.reports, [{ kind: "focus" }]);
+  assert.equal(step2.api.prepare("https://shop.example", nonce), "password");
+  assert.equal(step2.api.commitUsername("https://shop.example", nonce, "ada@shop.example"), false);
+  assert.equal(step2.api.prepare("https://shop.example", nonce), "password");
+  assert.equal(step2.api.commit("https://shop.example", nonce, "ada@shop.example", "hunter2"), true);
+  assert.equal(step2.password.value, "hunter2");
 });
