@@ -126,8 +126,8 @@ fn with_state<R>(window: &str, f: impl FnOnce(&mut CardState) -> R) -> R {
     CARDS.with(|cards| f(cards.borrow_mut().entry(window.to_owned()).or_default()))
 }
 
-pub fn pointer_on_card(window: &str) -> bool {
-    with_state(window, |s| s.shown.is_some() && s.card_hovered)
+pub fn pointer_on_card(window: &str, pointer: Point<Pixels>) -> bool {
+    with_state(window, |s| s.shown.is_some() && pointer_in_card(s, pointer))
 }
 
 pub fn shown_tab(window: &str) -> Option<TabId> {
