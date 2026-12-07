@@ -2315,58 +2315,52 @@ impl Window {
             // default empty `TreeUpdate`.
             //
             // So we force a new frame, which will then send a correct `TreeUpdate`.
-            let mut async_cx = cx.to_async();
-            cx.foreground_executor()
-                .spawn(async move {
-                    while activation_receiver.recv().await.is_ok() {
-                        handle
-                            .update(&mut async_cx, |_, window, _| window.refresh())
-                            .with_context(|| {
-                                format!(
-                                    "handling accessibility activation for window {:?}",
-                                    handle.window_id()
-                                )
-                            })
-                            .log_err();
-                    }
-                })
-                .detach();
+            cx.spawn(async move |cx| {
+                while activation_receiver.recv().await.is_ok() {
+                    handle
+                        .update(cx, |_, window, _| window.refresh())
+                        .with_context(|| {
+                            format!(
+                                "handling accessibility activation for window {:?}",
+                                handle.window_id()
+                            )
+                        })
+                        .log_err();
+                }
+            })
+            .detach();
 
-            let mut async_cx = cx.to_async();
-            cx.foreground_executor()
-                .spawn(async move {
-                    while deactivation_receiver.recv().await.is_ok() {
-                        handle
-                            .update(&mut async_cx, |_, window, _| window.refresh())
-                            .with_context(|| {
-                                format!(
-                                    "handling accessibility deactivation for window {:?}",
-                                    handle.window_id()
-                                )
-                            })
-                            .log_err();
-                    }
-                })
-                .detach();
+            cx.spawn(async move |cx| {
+                while deactivation_receiver.recv().await.is_ok() {
+                    handle
+                        .update(cx, |_, window, _| window.refresh())
+                        .with_context(|| {
+                            format!(
+                                "handling accessibility deactivation for window {:?}",
+                                handle.window_id()
+                            )
+                        })
+                        .log_err();
+                }
+            })
+            .detach();
 
-            let mut async_cx = cx.to_async();
-            cx.foreground_executor()
-                .spawn(async move {
-                    while let Ok(request) = action_receiver.recv().await {
-                        handle
-                            .update(&mut async_cx, |_, window, cx| {
-                                window.handle_a11y_action(request, cx);
-                            })
-                            .with_context(|| {
-                                format!(
-                                    "handling accessibility action for window {:?}",
-                                    handle.window_id()
-                                )
-                            })
-                            .log_err();
-                    }
-                })
-                .detach();
+            cx.spawn(async move |cx| {
+                while let Ok(request) = action_receiver.recv().await {
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window.handle_a11y_action(request, cx);
+                        })
+                        .with_context(|| {
+                            format!(
+                                "handling accessibility action for window {:?}",
+                                handle.window_id()
+                            )
+                        })
+                        .log_err();
+                }
+            })
+            .detach();
         }
 
         platform_window.on_close(Box::new({
@@ -2703,24 +2697,21 @@ impl Window {
         }));
         platform_window.on_appearance_changed(Box::new({
             let cx = cx.to_async();
-            let foreground_executor = cx.foreground_executor().clone();
             move || {
-                let mut cx = cx.clone();
                 // Defer the update because changing the AppKit appearance may
                 // synchronously invoke this callback while App is already borrowed.
-                foreground_executor
-                    .spawn(async move {
-                        handle
-                            .update(&mut cx, |_, window, cx| window.appearance_changed(cx))
-                            .with_context(|| {
-                                format!(
-                                    "handling appearance change for window {:?}",
-                                    handle.window_id()
-                                )
-                            })
-                            .log_err();
-                    })
-                    .detach();
+                cx.spawn(async move |cx| {
+                    handle
+                        .update(cx, |_, window, cx| window.appearance_changed(cx))
+                        .with_context(|| {
+                            format!(
+                                "handling appearance change for window {:?}",
+                                handle.window_id()
+                            )
+                        })
+                        .log_err();
+                })
+                .detach();
             }
         }));
         platform_window.on_button_layout_changed(Box::new({
