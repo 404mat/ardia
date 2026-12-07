@@ -334,3 +334,19 @@ test("an Apple Silicon stable lists the latest release's assets once, for both f
   assert.equal(carried.status, 0, carried.err + carried.out);
   assert.equal(listings(carried), 1, carried.gh);
 });
+
+test("an Intel publish takes the latest release's own appcast-x86_64.xml even when an older stable with one is listed first", (t) => {
+  const intelFeed = feed([item("0.2.51-nightly.4", 29, "nightly", "Ardia-0.2.51-nightly.4-x86_64.zip")]);
+  const olderFeed = feed([item("0.2.49", 27, null, "Ardia-0.2.49-x86_64.zip")]);
+  const { run } = setup(t, {
+    arch: "x86_64",
+    stables: ["v0.2.49", "v0.2.50"],
+    releasesWith: { "v0.2.50": { "appcast.xml": armFeed, "appcast-x86_64.xml": intelFeed }, "v0.2.49": { "appcast-x86_64.xml": olderFeed }, [`v${version}`]: {}, nightly: {} },
+  });
+  const result = run(["--dry-run"]);
+  assert.equal(result.status, 0, result.err + result.out);
+  assert.doesNotMatch(result.out, /note: the latest release/);
+  assert.match(result.gh, /gh release download v0\.2\.50 -R ardia-browser\/ardia -p appcast-x86_64\.xml/);
+  assert.doesNotMatch(result.gh, /release list|release download v0\.2\.49/);
+  assert.match(result.out, /merged onto the published feed \(2 nightly\)/);
+});

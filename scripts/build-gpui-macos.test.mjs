@@ -240,3 +240,20 @@ test("ARDIACORE_ENGINE_TABLE names the table the Intel engine's row is read from
   assert.match(result.stderr, new RegExp(`\\+ download engine ${key.slice(0, 12)} \\(engine-from-release-checkout, ArdiaCore-${key.slice(0, 12)}-mac-x64\\.tar\\.xz\\)`));
   assert.equal(result.stdout.trim(), join(work, "cache", `${key.slice(0, 12)}-mac-x64`, "Chromium Framework.framework"));
 });
+
+test("ARDIACORE_ENGINE_TABLE serves --engine-commit's key, as the Release workflow fetches a pinned port's Intel engine", onMac, (t) => {
+  const work = mkdtempSync(join(tmpdir(), "gpui-engine-commit-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const commit = spawnSync("git", ["rev-parse", "HEAD~1"], { cwd: root, encoding: "utf8" }).stdout.trim();
+  const key = spawnSync(join(root, "engine/engine-key.sh"), ["--platform", "macos", commit], { cwd: root, encoding: "utf8" }).stdout.trim();
+  assert.match(key, /^[0-9a-f]{40}$/);
+  const table = join(work, "prebuilt-engines-mac-x64.tsv");
+  writeFileSync(table, `${key}\tengine-pinned-port\t${"0".repeat(64)}\n`);
+  const result = spawnSync("bash", [bundler, "--dry-run", "--arch", "x86_64", "--engine-commit", commit, "--print-framework"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, ARDIA_ARCH: "", ARDIACORE_ENGINE_TABLE: table, ARDIA_ENGINE_CACHE: join(work, "cache") },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, new RegExp(`download engine ${key.slice(0, 12)} \\(engine-pinned-port, ArdiaCore-${key.slice(0, 12)}-mac-x64\\.tar\\.xz\\)`));
+});

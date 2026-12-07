@@ -625,11 +625,16 @@ jobs:
           echo "dist=$dist" >> "$GITHUB_OUTPUT"
       - name: Fetch the Intel engine
         if: steps.engine.outputs.available == 'true'
+        env:
+          PORT_SHA: ${{ needs.preflight.outputs.port_sha }}
         run: |
           export ARDIA_ENGINE_CACHE="$RUNNER_TEMP/engines"
-          framework=$("$GPUI_TREE/scripts/build-gpui-macos.sh" --release --arch x86_64 --print-framework) \
-            || { echo "::error::couldn't fetch the Intel engine prebuilt-engines-mac-x64.tsv lists for the GPUI app's engine key"; exit 1; }
           key=$("$GPUI_TREE/engine/engine-key.sh" --platform macos)
+          git cat-file -e "$PORT_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth 1 origin "$PORT_SHA"
+          release_key=$(engine/engine-key.sh --platform macos "$PORT_SHA")
+          [ "$release_key" = "$key" ] || { echo "::error::the release checkout keys the port commit $PORT_SHA as ${release_key:0:12}, the port keys itself ${key:0:12}"; exit 1; }
+          framework=$("$GITHUB_WORKSPACE/scripts/build-gpui-macos.sh" --release --arch x86_64 --engine-commit "$PORT_SHA" --print-framework) \
+            || { echo "::error::couldn't fetch the Intel engine $ARDIACORE_ENGINE_TABLE lists for the GPUI app's engine key"; exit 1; }
           { echo "ARDIACORE_FRAMEWORK=$framework"; echo "ARDIACORE_FRAMEWORK_ENGINE=$key"; echo "ENGINE_TAG=$(awk '{ print $2; exit }' "$(dirname "$framework")/.complete")"; } >> "$GITHUB_ENV"
       - name: The engine is release-eligible
         if: steps.engine.outputs.available == 'true'

@@ -163,7 +163,15 @@ merged="$feed"
 feed_tag="$stable_tag"
 if [ "$arch" != arm64 ]; then
   search_status=0
-  feed_tag="$(latest_stable_tag_with "$feed_name")" || search_status=$?
+  if ! live_feed_listed_names="$(gh release view "$stable_tag" -R "$REPO" --json assets -q '.assets[].name')"; then
+    die "couldn't list $stable_tag's assets"
+  fi
+  live_feed_listed_tag="$stable_tag"
+  if grep -qx "$feed_name" <<<"$live_feed_listed_names"; then
+    feed_tag="$stable_tag"
+  else
+    feed_tag="$(latest_stable_tag_with "$feed_name")" || search_status=$?
+  fi
   case "$search_status" in
     0) ;;
     2)
