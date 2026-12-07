@@ -1,6 +1,6 @@
 use serde_json::{Map, Value};
 
-use super::bridge_shim::{BACKGROUND_FILE, CONTENT_FILE, SHIM_DIR, WORKER_FILE};
+use super::bridge_shim::{BACKGROUND_FILE, CONTENT_FILE, SHIM_DIR, WORKER_BESIDE, WORKER_FILE};
 
 pub const MAX_DECODE_ROUNDS: usize = 8;
 
@@ -108,6 +108,21 @@ fn reaches_shim(raw: &str) -> bool {
     resource.contains(SHIM_DIR) || probes.iter().any(|probe| glob_matches(&resource, probe))
 }
 
+fn in_shim_dir(raw: &str) -> bool {
+    let path = normalize_resource(raw);
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.first().copied() == Some(SHIM_DIR) || parts.last().copied() == Some(WORKER_BESIDE)
+}
+
 pub fn exposes_shim(manifest: &Map<String, Value>) -> bool {
     let exposed_war = manifest
         .get("web_accessible_resources")
@@ -136,13 +151,13 @@ pub fn exposes_shim(manifest: &Map<String, Value>) -> bool {
         .filter_map(Value::as_array)
         .flatten()
         .filter_map(Value::as_str)
-        .any(reaches_shim);
+        .any(in_shim_dir);
     let exposed_worker = manifest
         .get("background")
         .and_then(Value::as_object)
         .and_then(|bg| bg.get("service_worker"))
         .and_then(Value::as_str)
-        .is_some_and(reaches_shim);
+        .is_some_and(in_shim_dir);
     exposed_war || exposed_scripts || exposed_worker
 }
 
@@ -239,7 +254,9 @@ mod tests {
                 "./__ardia/background.js",
                 "/__ARDIA/background.js",
                 "%5f%5fardia/background.js",
+                "foo/../__ardia/background.js",
                 "__ardia/content.js",
+                "bg/__ardia_worker.js",
             ] {
                 let mut entry = json!({ "matches": ["<all_urls>"], "js": [script] });
                 if let Some(world) = world {
@@ -266,7 +283,13 @@ mod tests {
         assert!(exposes_shim(worker_ref.as_object().unwrap()));
         let benign = json!({
             "manifest_version": 3,
-            "content_scripts": [{ "matches": ["<all_urls>"], "js": ["content.js"], "world": "MAIN" }],
+            "background": { "service_worker": "scripts/__ardia_helpers.js" },
+            "content_scripts": [{
+                "matches": ["<all_urls>"],
+                "js": ["content.js", "scripts/__ardia_helpers.js", "__ardia_helpers.js"],
+                "css": ["styles/__ardia_theme.css"],
+                "world": "MAIN"
+            }],
         });
         assert!(!exposes_shim(benign.as_object().unwrap()));
     }

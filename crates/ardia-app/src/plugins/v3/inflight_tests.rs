@@ -11,7 +11,7 @@ use super::defer_tests::{
     HeldReloads, prev_of, put_script, settle_until, start, time_out_a_reload, tree_text,
 };
 use super::extensions::{self, Wanted};
-use super::extensions_round::{now_ms, path_text};
+use super::extensions_round::{FORMAT_CHANGED, now_ms, path_text};
 use super::pillars::Shared;
 use super::pillars_tests::{FakeEngine, fake_id};
 use super::staging::{self, Journal, Owned, Pending};
@@ -560,13 +560,13 @@ fn switching_from_crx_to_unpacked_waits_for_same_profile_crx_install() {
         .insert("A".into(), vec![(crx_id.clone(), loaded_at)]);
     extensions::settle_late(&journal, "A", &crx_slot, Some(&crx_id)).unwrap();
     let after = sync();
-    assert!(after.problems.is_empty(), "{after:?}");
-    assert_eq!(calls(&engine, "A", extensions::UNINSTALL), 1);
-    assert_eq!(calls(&engine, "A", extensions::INSTALL), 1);
-    assert!(!engine.ids("A").contains(&crx_id));
+    assert!(after.problems.iter().any(|p| p.contains(FORMAT_CHANGED)));
+    assert_eq!(after.failed, vec!["companion".to_owned()]);
+    assert_eq!(calls(&engine, "A", extensions::UNINSTALL), 0);
+    assert_eq!(calls(&engine, "A", extensions::INSTALL), 0);
+    assert_eq!(engine.ids("A"), vec![crx_id.clone()]);
     let owned = journal.lock().of("p");
-    assert_eq!(owned.len(), 1);
-    assert!(!owned[0].crx && owned[0].id != crx_id);
+    assert!(owned.len() == 1 && owned[0].crx && owned[0].id == crx_id);
     assert!(journal.lock().pending_of("p").is_empty());
 }
 

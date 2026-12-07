@@ -488,9 +488,7 @@ impl<'a> Round<'a> {
                 continue;
             }
             let wants = !entry.discard
-                && wanted
-                    .iter()
-                    .any(|known| known.name == entry.name && known.crx == entry.crx)
+                && wanted.iter().any(|known| known.name == entry.name)
                 && self
                     .journal
                     .lock()
