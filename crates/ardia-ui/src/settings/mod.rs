@@ -186,6 +186,19 @@ pub fn request_plugin_page(name: &str, cx: &mut App) {
     request(SettingsDestination::plugin(name), cx);
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SiteSheet {
+    #[default]
+    Closed,
+    Open(Option<&'static str>),
+}
+
+impl SiteSheet {
+    pub(crate) fn is_open(self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+}
+
 pub struct SettingsWindowView {
     pub(crate) host: Arc<dyn UiHost>,
     pub(crate) state: Arc<BrowserState>,
@@ -237,7 +250,7 @@ pub struct SettingsWindowView {
     pub(crate) sheet_amount: Entity<TextInput>,
     pub(crate) site_input: Entity<TextInput>,
     pub(crate) site_typed: String,
-    pub(crate) site_sheet: Option<Option<&'static str>>,
+    pub(crate) site_sheet: SiteSheet,
     pub(crate) clean_up_sheet: Option<(&'static str, bool)>,
     pub(crate) automations: automations::Automations,
     pub(crate) extras: extras::Extras,
@@ -425,7 +438,7 @@ impl SettingsWindowView {
             sheet_amount,
             site_input,
             site_typed: String::new(),
-            site_sheet: None,
+            site_sheet: SiteSheet::Closed,
             clean_up_sheet: None,
             automations,
             extras,
@@ -491,7 +504,7 @@ impl SettingsWindowView {
             automations::close_sheet(self, cx);
             window.focus(&self.focus, cx);
         }
-        if self.rename_sheet.is_some() || self.site_sheet.is_some() || self.clean_up_sheet.is_some()
+        if self.rename_sheet.is_some() || self.site_sheet.is_open() || self.clean_up_sheet.is_some()
         {
             self.close_sheets(window, cx);
         }
@@ -1104,7 +1117,7 @@ impl SettingsWindowView {
             InputEvent::Cancel => self.dismiss_top(window, cx),
             InputEvent::Changed { .. } => {
                 self.site_typed = input.read(cx).text().to_owned();
-                if let Some(error) = self.site_sheet.as_mut() {
+                if let SiteSheet::Open(error) = &mut self.site_sheet {
                     *error = None;
                 }
                 cx.notify();
@@ -1114,7 +1127,7 @@ impl SettingsWindowView {
     }
 
     pub fn open_kept_site_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.site_sheet = Some(None);
+        self.site_sheet = SiteSheet::Open(None);
         self.site_typed.clear();
         self.site_input
             .update(cx, |input, cx| input.set_text("", false, cx));
@@ -1125,12 +1138,12 @@ impl SettingsWindowView {
     }
 
     fn add_kept_site(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.site_sheet.is_none() || self.site_typed.trim().is_empty() {
+        if !self.site_sheet.is_open() || self.site_typed.trim().is_empty() {
             return;
         }
         let site = rows::keep_active_site_of(&self.site_typed);
         if !rows::keep_active_site_valid(&site) {
-            self.site_sheet = Some(Some("Enter a site, like youtube.com."));
+            self.site_sheet = SiteSheet::Open(Some("Enter a site, like youtube.com."));
             cx.notify();
             return;
         }
@@ -1147,7 +1160,7 @@ impl SettingsWindowView {
 
     fn close_sheets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rename_sheet = None;
-        self.site_sheet = None;
+        self.site_sheet = SiteSheet::Closed;
         self.clean_up_sheet = None;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2194,7 +2207,7 @@ impl SettingsWindowView {
         } else if self.automations.has_sheet() && self.menu.is_none() && !self.scale_menu {
             automations::close_sheet(self, cx);
         } else if (self.clean_up_sheet.is_some()
-            || self.site_sheet.is_some()
+            || self.site_sheet.is_open()
             || self.rename_sheet.is_some())
             && self.menu.is_none()
             && !self.scale_menu
@@ -2716,8 +2729,9 @@ impl SettingsWindowView {
             .when_some(self.clean_up_sheet, |this, (unit, invalid)| {
                 this.child(panes::clean_up_sheet(self, unit, invalid))
             })
-            .when_some(self.site_sheet, |this, error| {
-                this.child(panes::kept_site_sheet(self, error))
+            .when(self.site_sheet.is_open(), |this| match self.site_sheet {
+                SiteSheet::Open(error) => this.child(panes::kept_site_sheet(self, error)),
+                SiteSheet::Closed => this,
             })
             .children(automations::sheet(self, cx))
             .when(self.rename_sheet.is_some(), |this| {

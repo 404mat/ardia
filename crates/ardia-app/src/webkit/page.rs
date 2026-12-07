@@ -1004,10 +1004,12 @@ mod mac {
                     if let Some(web) = self.web() {
                         let state: isize = unsafe { msg_send![&*web, fullscreenState] };
                         let on = matches!(state, 1 | 2);
-                        if let Some(moved) = ardia_ui::window::native_views::set_held_elsewhere(
-                            handle_of(&web),
-                            state != 0,
-                        ) {
+                        if let ardia_ui::window::native_views::HeldRelease::Deferred(moved) =
+                            ardia_ui::window::native_views::set_held_elsewhere(
+                                handle_of(&web),
+                                state != 0,
+                            )
+                        {
                             crate::webkit::telemetry::note_webkit_count_for(
                                 moved.as_ref(),
                                 "fullscreenMovedWithTab",

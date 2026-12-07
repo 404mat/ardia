@@ -354,14 +354,22 @@ pub struct FileIcons {
     requests: u64,
 }
 
+enum IconLookup {
+    Miss,
+    Hit(Option<Arc<gpui::Image>>),
+}
+
 impl FileIcons {
-    fn look(&self, key: &str, now: Instant) -> Option<Option<Arc<gpui::Image>>> {
-        match self.entries.get(key)? {
-            FileIconEntry::Drawn(icon) => Some(Some(Arc::clone(icon))),
-            FileIconEntry::Waiting(_) => Some(None),
-            FileIconEntry::Failed(at) => {
-                (now.saturating_duration_since(*at) < FILE_ICON_RETRY).then_some(None)
+    fn look(&self, key: &str, now: Instant) -> IconLookup {
+        match self.entries.get(key) {
+            Some(FileIconEntry::Drawn(icon)) => IconLookup::Hit(Some(Arc::clone(icon))),
+            Some(FileIconEntry::Waiting(_)) => IconLookup::Hit(None),
+            Some(FileIconEntry::Failed(at))
+                if now.saturating_duration_since(*at) < FILE_ICON_RETRY =>
+            {
+                IconLookup::Hit(None)
             }
+            Some(FileIconEntry::Failed(_)) | None => IconLookup::Miss,
         }
     }
 
@@ -489,7 +497,7 @@ impl AppCoordinator {
         let key = format!("{path}@{points}");
         let asked = {
             let mut bridge = self.bridge.lock();
-            if let Some(found) = bridge.file_icons.look(&key, now) {
+            if let IconLookup::Hit(found) = bridge.file_icons.look(&key, now) {
                 return found;
             }
             bridge.file_icons.queue(FileIconJob {
