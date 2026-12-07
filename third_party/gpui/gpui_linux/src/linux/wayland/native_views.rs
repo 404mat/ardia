@@ -3,16 +3,23 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ffi::c_void,
+    os::fd::AsFd as _,
     ptr::NonNull,
     rc::{Rc, Weak},
 };
 
-use gpui::{Bounds, NativeViewId, PaintNativeView, ScaledPixels, Scene, point, size};
+use gpui::{Bounds, Hsla, NativeViewId, PaintNativeView, Rgba, ScaledPixels, Scene};
 use gpui_util::ResultExt as _;
 use wayland_backend::client::ObjectId;
 use wayland_client::{
     Connection, Proxy, QueueHandle,
-    protocol::{wl_callback, wl_subcompositor, wl_subsurface, wl_surface},
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_shm, wl_subcompositor, wl_subsurface, wl_surface,
+    },
+};
+use wayland_protocols::wp::{
+    single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
+    viewporter::client::{wp_viewport, wp_viewporter},
 };
 
 use crate::linux::{HostLoop, NativeViewFrame, NativeViewNotice, WaylandClientStatePtr};
@@ -117,25 +124,7 @@ pub(crate) fn native_view_of_surface(
 }
 
 pub(crate) fn logical_rect(bounds: Bounds<ScaledPixels>, scale: f32) -> Option<Bounds<i32>> {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let edge = |value: f32| {
-        let logical = (value / scale).round();
-        logical
-            .is_finite()
-            .then(|| logical.clamp(i32::MIN as f32, i32::MAX as f32) as i32)
-    };
-    let left = edge(bounds.origin.x.0)?;
-    let top = edge(bounds.origin.y.0)?;
-    let right = edge((bounds.origin.x + bounds.size.width).0)?;
-    let bottom = edge((bounds.origin.y + bounds.size.height).0)?;
-    Some(Bounds {
-        origin: point(left, top),
-        size: size(right.saturating_sub(left), bottom.saturating_sub(top)),
-    })
+    gpui_wgpu::native_view_logical_rect(bounds, scale)
 }
 
 pub(crate) fn native_view_frame(
@@ -166,6 +155,91 @@ fn placement_of(
     })
 }
 
+pub(crate) struct BackdropGlobals {
+    pub(crate) compositor: wl_compositor::WlCompositor,
+    pub(crate) viewporter: wp_viewporter::WpViewporter,
+    pub(crate) single_pixel_buffer: Option<WpSinglePixelBufferManagerV1>,
+    pub(crate) shm: wl_shm::WlShm,
+}
+
+impl BackdropGlobals {
+    fn pixel(
+        &self,
+        rgb: [u32; 3],
+        qh: &QueueHandle<WaylandClientStatePtr>,
+    ) -> Option<wl_buffer::WlBuffer> {
+        let [red, green, blue] = rgb;
+        if let Some(single_pixel_buffer) = &self.single_pixel_buffer {
+            return Some(single_pixel_buffer.create_u32_rgba_buffer(
+                red,
+                green,
+                blue,
+                u32::MAX,
+                qh,
+                (),
+            ));
+        }
+        let pixel = shm_pixel(rgb);
+        let fd = shm_file(&pixel).log_err()?;
+        let pool = self.shm.create_pool(fd.as_fd(), pixel.len() as i32, qh, ());
+        let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Xrgb8888, qh, ());
+        pool.destroy();
+        Some(buffer)
+    }
+}
+
+fn shm_pixel([red, green, blue]: [u32; 3]) -> [u8; 4] {
+    let byte = |channel: u32| (channel >> 24) as u8;
+    [byte(blue), byte(green), byte(red), u8::MAX]
+}
+
+fn shm_file(contents: &[u8]) -> anyhow::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd as _;
+    let name = c"gpui-native-view-backdrop";
+    let raw = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    if raw < 0 {
+        anyhow::bail!("memfd_create failed: {}", std::io::Error::last_os_error());
+    }
+    let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
+    let mut file = std::fs::File::from(fd);
+    std::io::Write::write_all(&mut file, contents)?;
+    Ok(file.into())
+}
+
+struct Backdrop {
+    surface: wl_surface::WlSurface,
+    subsurface: wl_subsurface::WlSubsurface,
+    viewport: wp_viewport::WpViewport,
+    buffer: Option<(wl_buffer::WlBuffer, [u32; 3])>,
+    area: Option<Bounds<i32>>,
+}
+
+impl Backdrop {
+    fn destroy(self) {
+        self.subsurface.destroy();
+        self.viewport.destroy();
+        self.surface.destroy();
+        if let Some((buffer, _)) = self.buffer {
+            buffer.destroy();
+        }
+    }
+}
+
+pub(crate) fn backdrop_rgb(background: Hsla) -> [u32; 3] {
+    let color = if background.a > 0.0 {
+        Rgba::from(background)
+    } else {
+        Rgba::from(gpui::white())
+    };
+    let channel =
+        |value: f32| (f64::from(value.clamp(0.0, 1.0)) * f64::from(u32::MAX)).round() as u32;
+    [channel(color.r), channel(color.g), channel(color.b)]
+}
+
+fn backdrop_area(visible: impl Iterator<Item = Bounds<i32>>) -> Option<Bounds<i32>> {
+    visible.reduce(|area, visible| area.union(&visible))
+}
+
 struct AttachedView {
     id: NativeViewId,
     generation: u64,
@@ -192,6 +266,8 @@ pub(crate) struct WaylandNativeViews {
     subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     qh: QueueHandle<WaylandClientStatePtr>,
     host: Option<Rc<dyn HostLoop>>,
+    backdrop_globals: Option<BackdropGlobals>,
+    backdrop: RefCell<Option<Backdrop>>,
     views: RefCell<Vec<AttachedView>>,
     stacked: RefCell<Vec<NativeViewId>>,
     focused: Cell<Option<NativeViewId>>,
@@ -223,6 +299,7 @@ impl WaylandNativeViews {
         subcompositor: Option<wl_subcompositor::WlSubcompositor>,
         qh: QueueHandle<WaylandClientStatePtr>,
         host: Option<Rc<dyn HostLoop>>,
+        backdrop_globals: Option<BackdropGlobals>,
     ) -> Rc<Self> {
         Rc::new(Self {
             connection,
@@ -230,6 +307,8 @@ impl WaylandNativeViews {
             subcompositor,
             qh,
             host,
+            backdrop_globals,
+            backdrop: RefCell::default(),
             views: RefCell::default(),
             stacked: RefCell::default(),
             focused: Cell::new(None),
@@ -383,15 +462,18 @@ impl WaylandNativeViews {
         for id in ids {
             self.detach(id);
         }
+        if let Some(backdrop) = self.backdrop.borrow_mut().take() {
+            backdrop.destroy();
+        }
     }
 
     pub(crate) fn has_views(&self) -> bool {
         !self.views.borrow().is_empty()
     }
 
-    pub(crate) fn set_synchronized(&self, synchronized: bool) -> bool {
+    pub(crate) fn set_synchronized(&self, synchronized: bool) {
         if self.synchronized.replace(synchronized) == synchronized {
-            return false;
+            return;
         }
         for attached in self.views.borrow().iter() {
             if let Some(subsurface) = &attached.subsurface {
@@ -402,16 +484,36 @@ impl WaylandNativeViews {
                 }
             }
         }
-        !self.views.borrow().is_empty()
     }
 
-    pub(crate) fn place(&self, scene: &Scene) -> bool {
+    pub(crate) fn shown(&self, scene: &Scene) -> Vec<NativeViewId> {
+        let scale = self.scale.get();
+        let Ok(views) = self.views.try_borrow() else {
+            return Vec::new();
+        };
+        let mut shown: Vec<NativeViewId> = Vec::new();
+        for native_view in scene.attached_native_views() {
+            if shown.contains(&native_view.id)
+                || !views.iter().any(|attached| attached.id == native_view.id)
+            {
+                continue;
+            }
+            if native_view_frame(native_view, scale).is_some() {
+                shown.push(native_view.id);
+            }
+        }
+        shown
+    }
+
+    pub(crate) fn place(&self, scene: &Scene) -> Vec<NativeViewId> {
         if self.views.borrow().is_empty() {
-            return false;
+            self.place_backdrop(None, Hsla::default());
+            return Vec::new();
         }
         let scale = self.scale.get();
         let mut shown_order = Vec::new();
         let mut placements = Vec::new();
+        let mut background = None;
         for native_view in scene.attached_native_views() {
             if shown_order.contains(&native_view.id) {
                 continue;
@@ -425,20 +527,18 @@ impl WaylandNativeViews {
                 continue;
             }
             if let Some(placement) = native_view_frame(native_view, scale) {
+                background.get_or_insert(native_view.background);
                 shown_order.push(native_view.id);
                 placements.push((native_view.id, placement));
             }
         }
-        let mut changed = false;
         let mut to_report = Vec::new();
         for attached in self.views.borrow_mut().iter_mut() {
             let placement = placements
                 .iter()
                 .find(|(id, _)| *id == attached.id)
                 .map(|(_, placement)| *placement);
-            if std::mem::take(&mut attached.parked_uncommitted) {
-                changed = true;
-            }
+            attached.parked_uncommitted = false;
             if attached.placement == placement {
                 continue;
             }
@@ -466,7 +566,6 @@ impl WaylandNativeViews {
             } else {
                 attached.placement_unshown = None;
             }
-            changed = true;
         }
         if let Some(host) = &self.host {
             let window = self.window_handle();
@@ -493,8 +592,13 @@ impl WaylandNativeViews {
                 }
             }
         }
-        if *self.stacked.borrow() != shown_order {
-            for id in shown_order.iter().rev() {
+        let area = backdrop_area(placements.iter().map(|(_, placement)| placement.visible));
+        let backdrop_created = self.place_backdrop(area, background.unwrap_or_default());
+        if backdrop_created || *self.stacked.borrow() != shown_order {
+            if let Some(backdrop) = self.backdrop.borrow().as_ref() {
+                backdrop.subsurface.place_below(&self.parent);
+            }
+            for id in shown_order.iter() {
                 if let Some(subsurface) = self
                     .views
                     .borrow()
@@ -502,13 +606,74 @@ impl WaylandNativeViews {
                     .find(|attached| attached.id == *id)
                     .and_then(|attached| attached.subsurface.clone())
                 {
-                    subsurface.place_above(&self.parent);
+                    subsurface.place_below(&self.parent);
                 }
             }
-            *self.stacked.borrow_mut() = shown_order;
-            changed = true;
+            *self.stacked.borrow_mut() = shown_order.clone();
         }
-        changed
+        shown_order
+    }
+
+    fn place_backdrop(&self, area: Option<Bounds<i32>>, background: Hsla) -> bool {
+        let (Some(globals), Some(subcompositor)) = (&self.backdrop_globals, &self.subcompositor)
+        else {
+            return false;
+        };
+        let mut backdrop = self.backdrop.borrow_mut();
+        let created = backdrop.is_none() && area.is_some();
+        if created {
+            let surface = globals.compositor.create_surface(&self.qh, ());
+            let subsurface = subcompositor.get_subsurface(&surface, &self.parent, &self.qh, ());
+            subsurface.set_sync();
+            let viewport = globals.viewporter.get_viewport(&surface, &self.qh, ());
+            let no_input = globals.compositor.create_region(&self.qh, ());
+            surface.set_input_region(Some(&no_input));
+            no_input.destroy();
+            *backdrop = Some(Backdrop {
+                surface,
+                subsurface,
+                viewport,
+                buffer: None,
+                area: None,
+            });
+        }
+        let Some(backdrop) = backdrop.as_mut() else {
+            return false;
+        };
+        let rgb = backdrop_rgb(background);
+        let repaint = backdrop.buffer.as_ref().map(|(_, painted)| *painted) != Some(rgb);
+        if backdrop.area == area && (area.is_none() || !repaint) {
+            return created;
+        }
+        let Some(area) = area else {
+            backdrop
+                .subsurface
+                .set_position(PARKED_POSITION, PARKED_POSITION);
+            backdrop.area = None;
+            return created;
+        };
+        if repaint {
+            let Some(buffer) = globals.pixel(rgb, &self.qh) else {
+                return created;
+            };
+            backdrop.surface.attach(Some(&buffer), 0, 0);
+            if let Some((previous, _)) = backdrop.buffer.replace((buffer, rgb)) {
+                previous.destroy();
+            }
+        }
+        let (width, height) = (area.size.width, area.size.height);
+        backdrop.viewport.set_destination(width, height);
+        let opaque = globals.compositor.create_region(&self.qh, ());
+        opaque.add(0, 0, width, height);
+        backdrop.surface.set_opaque_region(Some(&opaque));
+        opaque.destroy();
+        backdrop.surface.damage(0, 0, width, height);
+        backdrop.surface.commit();
+        backdrop
+            .subsurface
+            .set_position(area.origin.x, area.origin.y);
+        backdrop.area = Some(area);
+        created
     }
 
     pub(crate) fn placements_shown(&self) -> bool {
@@ -582,6 +747,24 @@ impl WaylandNativeViews {
         }
     }
 
+    pub(crate) fn parent_surface(&self) -> ObjectId {
+        self.parent.id()
+    }
+
+    pub(crate) fn window_position(
+        &self,
+        id: NativeViewId,
+        local: gpui::Point<gpui::Pixels>,
+    ) -> Option<gpui::Point<gpui::Pixels>> {
+        let views = self.views.try_borrow().ok()?;
+        let placement = views.iter().find(|view| view.id == id)?.placement?;
+        let origin = placement.visible.origin;
+        Some(gpui::point(
+            gpui::px(origin.x as f32) + local.x,
+            gpui::px(origin.y as f32) + local.y,
+        ))
+    }
+
     pub(crate) fn notify_focused(&self, id: NativeViewId) {
         if focus_notice(self.focused.get(), id) == FocusNotice::AskEngineAgain {
             self.set_focused(Some(id));
@@ -614,6 +797,7 @@ fn focus_notice(focused: Option<NativeViewId>, noticed: NativeViewId) -> FocusNo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{point, size};
 
     #[test]
     fn a_focus_notice_for_the_focused_page_asks_the_engine_for_the_keyboard_again() {
@@ -749,6 +933,41 @@ mod tests {
     }
 
     #[test]
+    fn without_single_pixel_buffers_the_backdrop_is_one_opaque_shm_pixel_in_the_same_colour() {
+        assert_eq!(
+            shm_pixel(backdrop_rgb(gpui::Hsla::from(gpui::Rgba {
+                r: 1.,
+                g: 0.5,
+                b: 0.,
+                a: 1.
+            }))),
+            [0, 128, 255, 255]
+        );
+        assert_eq!(shm_pixel(backdrop_rgb(gpui::transparent_black())), [255; 4]);
+        let fd = shm_file(&[1, 2, 3, 4]).expect("a memfd");
+        let mut read = Vec::new();
+        let mut file = std::fs::File::from(fd);
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).unwrap();
+        std::io::Read::read_to_end(&mut file, &mut read).unwrap();
+        assert_eq!(read, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn the_backdrop_spans_every_shown_page_in_its_background_or_white() {
+        assert_eq!(backdrop_area(std::iter::empty()), None);
+        assert_eq!(
+            backdrop_area([rect(0, 40, 300, 560), rect(320, 0, 480, 600)].into_iter()),
+            Some(rect(0, 0, 800, 600))
+        );
+        assert_eq!(
+            backdrop_rgb(gpui::black()),
+            [0, 0, 0],
+            "a dark page keeps a dark backdrop"
+        );
+        assert_eq!(backdrop_rgb(gpui::transparent_black()), [u32::MAX; 3]);
+    }
+
+    #[test]
     fn edges_round_once_so_a_fractional_scale_never_opens_a_gap() {
         let left = logical_rect(bounds(0.0, 0.0, 301.0, 10.0), 1.25).unwrap();
         let right = logical_rect(bounds(301.0, 0.0, 300.0, 10.0), 1.25).unwrap();
@@ -761,5 +980,267 @@ mod tests {
             10
         );
         assert!(logical_rect(bounds(f32::NAN, 0.0, 10.0, 10.0), 1.0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod hole_tests {
+    use gpui::{
+        AppContext as _, Corners, InteractiveElement as _, IntoElement, NativeView,
+        ParentElement as _, PlatformHeadlessRenderer as _, Render, Styled as _, TestAppContext,
+        Window, div, prelude::FluentBuilder as _, px, rgb,
+    };
+    use gpui_wgpu::{NativeViewHoles, WgpuHeadlessRenderer};
+    use std::ptr::NonNull;
+
+    const SIDE: f32 = 96.;
+    const FRAME: f32 = 16.;
+    const RADIUS: f32 = 12.;
+
+    struct PageUnderMenu {
+        page: Option<NativeView>,
+        rounds_hole: bool,
+        scroll_through_catcher: bool,
+    }
+
+    impl Render for PageUnderMenu {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let page = self.page.get_or_insert_with(|| {
+                unsafe { NativeView::new(NonNull::dangling(), window, cx) }
+                    .expect("the test platform attaches native views")
+            });
+            if self.rounds_hole {
+                window.set_native_view_corner_radius(page, Corners::all(px(RADIUS)));
+            }
+            div()
+                .size(px(SIDE))
+                .bg(rgb(0x0000ff))
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(FRAME))
+                        .top(px(FRAME))
+                        .size(px(SIDE - 2. * FRAME))
+                        .rounded(px(RADIUS))
+                        .overflow_hidden()
+                        .bg(rgb(0x00ff00))
+                        .child(page.clone()),
+                )
+                .when(self.scroll_through_catcher, |this| {
+                    this.child(
+                        div()
+                            .id("catcher")
+                            .absolute()
+                            .inset_0()
+                            .block_mouse_except_scroll(),
+                    )
+                })
+                .child(
+                    div()
+                        .id("menu")
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {})
+                        .absolute()
+                        .left(px(4.))
+                        .top(px(40.))
+                        .w(px(40.))
+                        .h(px(16.))
+                        .bg(rgb(0xff0000)),
+                )
+        }
+    }
+
+    fn render(cx: &mut TestAppContext, rounds_hole: bool, holes: bool) -> image::RgbaImage {
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|_| PageUnderMenu {
+                    page: None,
+                    rounds_hole,
+                    scroll_through_catcher: false,
+                })
+            })
+            .unwrap()
+        });
+        let mut renderer = WgpuHeadlessRenderer::new().expect("the hole test needs WGPU");
+        window
+            .update(cx, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let scene = window.painted_scene();
+                let scale = window.scale_factor();
+                renderer.set_native_view_holes(holes.then(|| NativeViewHoles {
+                    scale,
+                    shown: scene.attached_native_views().map(|view| view.id).collect(),
+                }));
+                let side = (SIDE * scale) as i32;
+                let extent = gpui::size(gpui::DevicePixels(side), gpui::DevicePixels(side));
+                renderer.render_scene_to_image(scene, extent).unwrap()
+            })
+            .unwrap()
+    }
+
+    fn at(image: &image::RgbaImage, x: f32, y: f32) -> [u8; 4] {
+        let scale = image.width() as f32 / SIDE;
+        image.get_pixel((x * scale) as u32, (y * scale) as u32).0
+    }
+
+    #[gpui::test]
+    fn a_page_shows_through_its_rounded_frame_under_the_menu_drawn_over_it(
+        cx: &mut TestAppContext,
+    ) {
+        for rounds_hole in [false, true] {
+            let image = render(cx, rounds_hole, true);
+            let case = format!("rounds_hole {rounds_hole}");
+            assert_eq!(at(&image, 60., 60.)[3], 0, "{case}: the page shows");
+            assert_eq!(
+                at(&image, 30., 48.),
+                [255, 0, 0, 255],
+                "{case}: the menu stays over the page"
+            );
+            assert_eq!(
+                at(&image, 8., 48.),
+                [255, 0, 0, 255],
+                "{case}: the menu stays beside the page"
+            );
+            assert_eq!(
+                at(&image, 8., 8.),
+                [0, 0, 255, 255],
+                "{case}: the window outside the frame stays"
+            );
+            for (x, y) in [
+                (FRAME + 1., FRAME + 1.),
+                (SIDE - FRAME - 1.5, FRAME + 1.),
+                (FRAME + 1., SIDE - FRAME - 1.5),
+                (SIDE - FRAME - 1.5, SIDE - FRAME - 1.5),
+            ] {
+                assert_eq!(
+                    at(&image, x, y)[3],
+                    255,
+                    "{case}: the frame's rounded corner at ({x}, {y}) covers the page"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn at_a_fractional_scale_the_hole_erases_only_pixels_the_placed_page_covers() {
+        let scale = 1.5;
+        let device = |logical: f32| gpui::ScaledPixels(logical * scale);
+        let frame = gpui::Bounds {
+            origin: gpui::point(device(4.), device(9.)),
+            size: gpui::size(device(40.), device(31.)),
+        };
+        let mut scene = gpui::Scene::default();
+        let background = gpui::Bounds {
+            origin: gpui::point(gpui::ScaledPixels(0.), gpui::ScaledPixels(0.)),
+            size: gpui::size(device(64.), device(64.)),
+        };
+        scene.insert_primitive(gpui::Quad {
+            bounds: background,
+            content_mask: gpui::ContentMask { bounds: background },
+            background: gpui::rgb(0x0000ff).into(),
+            ..Default::default()
+        });
+        let page = gpui::PaintNativeView::new(
+            gpui::NativeViewId::for_test(1),
+            gpui::HitboxId::placeholder(),
+            frame,
+            gpui::ContentMask { bounds: frame },
+            gpui::transparent_black(),
+        );
+        scene.insert_primitive(page);
+        scene.finish();
+        let mut renderer = WgpuHeadlessRenderer::new().expect("the hole test needs WGPU");
+        renderer.set_native_view_holes(Some(NativeViewHoles {
+            scale,
+            shown: vec![page.id],
+        }));
+        let side = (64. * scale) as i32;
+        let image = renderer
+            .render_scene_to_image(
+                &scene,
+                gpui::size(gpui::DevicePixels(side), gpui::DevicePixels(side)),
+            )
+            .unwrap();
+        let erased_rows: Vec<u32> = (0..image.height())
+            .filter(|&y| image.get_pixel(30, y).0[3] == 0)
+            .collect();
+        assert_eq!(
+            erased_rows,
+            (14..60).collect::<Vec<_>>(),
+            "the page placed at logical 9..40 covers device rows 13.5..60; only whole rows are erased"
+        );
+        let erased_columns: Vec<u32> = (0..image.width())
+            .filter(|&x| image.get_pixel(x, 30).0[3] == 0)
+            .collect();
+        assert_eq!(erased_columns, (6..66).collect::<Vec<_>>());
+    }
+
+    #[gpui::test]
+    fn input_reaches_the_page_only_where_it_shows_through_its_rounded_frame(
+        cx: &mut TestAppContext,
+    ) {
+        for (rounds_hole, scroll_through_catcher) in [(false, false), (true, false), (false, true)]
+        {
+            let window = cx.update(|cx| {
+                cx.open_window(Default::default(), |_, cx| {
+                    cx.new(|_| PageUnderMenu {
+                        page: None,
+                        rounds_hole,
+                        scroll_through_catcher,
+                    })
+                })
+                .unwrap()
+            });
+            window
+                .update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                    let case = format!(
+                        "rounds_hole {rounds_hole}, scroll-through catcher {scroll_through_catcher}"
+                    );
+                    let takes = |x: f32, y: f32| {
+                        window.native_view_input_region_takes(gpui::point(px(x), px(y)))
+                    };
+                    assert!(takes(60., 60.), "{case}: the page takes input where it shows");
+                    let steps = window.native_view_input_steps_for_test();
+                    let caught = |x: f32, y: f32| {
+                        crate::linux::wayland::window::catches_page_click(
+                            Some(&steps),
+                            gpui::point(px(x), px(y)),
+                        )
+                    };
+                    assert_eq!(
+                        caught(60., 60.),
+                        scroll_through_catcher,
+                        "{case}: a click on the page under an outside-click catcher also reaches the catcher"
+                    );
+                    assert!(!caught(8., 8.), "{case}: only clicks over the page are passed on");
+                    assert!(!takes(30., 48.), "{case}: the menu over the page keeps its input");
+                    assert!(!takes(8., 8.), "{case}: the window outside the frame keeps its input");
+                    for (x, y) in [
+                        (FRAME + 1., FRAME + 1.),
+                        (SIDE - FRAME - 1.5, FRAME + 1.),
+                        (FRAME + 1., SIDE - FRAME - 1.5),
+                        (SIDE - FRAME - 1.5, SIDE - FRAME - 1.5),
+                    ] {
+                        assert!(
+                            !takes(x, y),
+                            "{case}: the frame's rounded corner at ({x}, {y}) keeps its input"
+                        );
+                    }
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn a_window_that_hosts_no_page_holes_erases_nothing(cx: &mut TestAppContext) {
+        let image = render(cx, true, false);
+        assert_eq!(at(&image, 60., 60.), [0, 255, 0, 255]);
     }
 }

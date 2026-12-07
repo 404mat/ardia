@@ -82,7 +82,7 @@ mod visual_effect;
 pub use a11y::A11ySubtreeBuilder;
 pub use liquid_glass::PaintLiquidGlass;
 use native_view::NativeViewState;
-pub use native_view::{NativeView, NativeViewId};
+pub use native_view::{NativeView, NativeViewId, NativeViewInputStep};
 pub use visual_effect::PaintVisualEffect;
 
 use self::a11y::A11y;
@@ -4880,6 +4880,10 @@ impl Window {
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
+        if self.platform_window.routes_native_view_input() {
+            self.platform_window
+                .set_native_view_input(&self.native_view_input_steps());
+        }
         let submitted = crate::fast::composition::present(self);
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(

@@ -1607,6 +1607,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+    #[allow(missing_docs)]
+    fn routes_native_view_input(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn set_native_view_input(&self, _steps: &[crate::NativeViewInputStep]) {}
     fn window_decorations(&self) -> Decorations {
         Decorations::Server
     }
