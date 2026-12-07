@@ -12,9 +12,9 @@ pub const BLOCKER_UNAVAILABLE: &str = "unavailable";
 pub const METHODS: &[SocketMethod] = &[SocketMethod {
     name: "features.status",
     mutates: false,
-    description: "What Settings shows for the features a packaged build must ship working, read without changing anything from the same state and copy Settings renders: the platform, Updates (started, whether this instance is set up, whether this build carries update config and its updater backend is available, and the not-set-up line Settings › Updates would show), the built-in ad blocker (loaded, ready, on, list and filter counts, whether Settings' Content Blocking toggles are available, and a fixed error code) and the Sync sentences Settings builds from its platform words",
+    description: "What Settings shows for the features a packaged build must ship working, read without changing anything from the same state and copy Settings renders: the platform, Updates (started, whether this platform starts it at launch, whether this instance is set up, whether this build carries update config, whether its updater backend loads and how its start went, and the not-set-up line Settings › Updates would show), the built-in ad blocker (loaded, ready, on, list and filter counts, whether Settings' Content Blocking toggles are available, and a fixed error code) and the Sync sentences Settings builds from its platform words",
     params,
-    result: "{platform, updates: {started, configured?, buildConfigured, backendAvailable, notSetUp?, buildNotSetUp?, channel?, canCheck?, version?}, adBlocker: {loaded, ready, enabled, settingsAvailable, lists, enabledLists, failedLists, networkFilters, cosmeticFilters, error}, syncCopy}",
+    result: "{platform, updates: {started, startsOnLaunch, buildConfigured, backendAvailable, backendStart, configured?, notSetUp?, buildNotSetUp?, channel?, canCheck?, version?}, adBlocker: {loaded, ready, enabled, settingsAvailable, lists, enabledLists, failedLists, networkFilters, cosmeticFilters, error}, syncCopy}",
     run: Run::Now(status),
     wait: None,
 }];
@@ -33,37 +33,59 @@ pub fn platform() -> &'static str {
     }
 }
 
-pub fn updates_row(
-    state: Option<&UpdaterState>,
-    build_configured: bool,
-    backend_available: bool,
-) -> Value {
+pub struct UpdatesBuild {
+    pub configured: bool,
+    pub backend_available: bool,
+    pub starts_on_launch: bool,
+    pub backend_start: Option<crate::updater::BackendStart>,
+}
+
+pub fn build_not_set_up(build: &UpdatesBuild) -> Option<&'static str> {
+    (!(build.configured && build.backend_available))
+        .then_some(ardia_ui::settings::updates::NOT_SET_UP)
+}
+
+pub fn updates_row(state: Option<&UpdaterState>, build: &UpdatesBuild) -> Value {
+    let base = json!({
+        "started": state.is_some(),
+        "startsOnLaunch": build.starts_on_launch,
+        "buildConfigured": build.configured,
+        "backendAvailable": build.backend_available,
+        "backendStart": build.backend_start.map(crate::updater::BackendStart::name),
+    });
     let Some(state) = state else {
-        return json!({
-            "started": false,
-            "buildConfigured": build_configured,
-            "backendAvailable": backend_available,
-        });
+        let mut row = base;
+        if !build.starts_on_launch {
+            row["buildNotSetUp"] = json!(build_not_set_up(build));
+        }
+        return row;
     };
     let channel = match state.channel {
         ardia_ui::host::UpdateChannel::Stable => "stable",
         ardia_ui::host::UpdateChannel::Nightly => "nightly",
     };
     let as_built = UpdaterState {
-        configured: build_configured && backend_available,
+        configured: build.configured && build.backend_available,
         ..state.clone()
     };
-    json!({
-        "started": true,
-        "configured": state.configured,
-        "buildConfigured": build_configured,
-        "backendAvailable": backend_available,
-        "notSetUp": ardia_ui::settings::updates::not_set_up(Some(state)),
-        "buildNotSetUp": ardia_ui::settings::updates::not_set_up(Some(&as_built)),
-        "channel": channel,
-        "canCheck": state.can_check,
-        "version": state.version,
-    })
+    let mut row = base;
+    for (key, value) in [
+        ("configured", json!(state.configured)),
+        (
+            "notSetUp",
+            json!(ardia_ui::settings::updates::not_set_up(Some(state))),
+        ),
+        (
+            "buildNotSetUp",
+            json!(ardia_ui::settings::updates::not_set_up(Some(&as_built))),
+        ),
+        ("channel", json!(channel)),
+        ("canCheck", json!(state.can_check)),
+        ("version", json!(state.version)),
+    ] {
+        row[key] = value;
+    }
+    row
 }
 
 pub fn blocker_row(view: Option<&ContentBlockerView>) -> Value {
@@ -114,8 +136,12 @@ fn status(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> 
         "platform": platform(),
         "updates": updates_row(
             crate::updater::peek_state().as_ref(),
-            crate::updater::build_configured(),
-            crate::updater::backend_available(),
+            &UpdatesBuild {
+                configured: crate::updater::build_configured(),
+                backend_available: crate::updater::backend_available(),
+                starts_on_launch: crate::updater::STARTS_ON_LAUNCH,
+                backend_start: crate::updater::peek_backend_start(),
+            },
         ),
         "adBlocker": blocker_row(c.content_blocker_view().as_ref()),
         "syncCopy": sync_copy(folder.as_ref().map(|folder| folder.to_string_lossy()).as_deref()),
@@ -126,6 +152,15 @@ fn status(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> 
 mod tests {
     use super::*;
     use ardia_ui::site::model::{BlockerList, BlockerStats};
+
+    fn build(configured: bool, backend_available: bool, starts_on_launch: bool) -> UpdatesBuild {
+        UpdatesBuild {
+            configured,
+            backend_available,
+            starts_on_launch,
+            backend_start: None,
+        }
+    }
 
     fn updater(configured: bool) -> UpdaterState {
         UpdaterState {
@@ -144,7 +179,7 @@ mod tests {
 
     #[test]
     fn a_scratch_instance_of_a_build_with_update_config_reports_both_lines() {
-        let row = updates_row(Some(&updater(false)), true, true);
+        let row = updates_row(Some(&updater(false)), &build(true, true, true));
         assert_eq!(row["started"], true);
         assert_eq!(row["configured"], false);
         assert_eq!(row["buildConfigured"], true);
@@ -160,7 +195,7 @@ mod tests {
     #[test]
     fn a_build_without_update_config_or_a_working_backend_says_it_isnt_set_up() {
         for (configured, backend) in [(false, true), (true, false), (false, false)] {
-            let row = updates_row(Some(&updater(false)), configured, backend);
+            let row = updates_row(Some(&updater(false)), &build(configured, backend, true));
             assert_eq!(
                 row["buildNotSetUp"],
                 ardia_ui::settings::updates::NOT_SET_UP,
@@ -171,9 +206,40 @@ mod tests {
 
     #[test]
     fn an_updater_that_hasnt_started_reports_only_the_build() {
-        let row = updates_row(None, true, true);
+        let row = updates_row(None, &build(true, true, true));
         assert_eq!(row["started"], false);
         assert!(row.get("notSetUp").is_none());
+        assert!(
+            row.get("buildNotSetUp").is_none(),
+            "a platform that starts the updater at launch is still starting"
+        );
+    }
+
+    #[test]
+    fn a_platform_that_never_starts_its_updater_says_what_settings_shows() {
+        let row = updates_row(None, &build(false, false, false));
+        assert_eq!(row["started"], false);
+        assert_eq!(row["startsOnLaunch"], false);
+        assert_eq!(
+            row["buildNotSetUp"],
+            ardia_ui::settings::updates::NOT_SET_UP
+        );
+        let set_up = updates_row(None, &build(true, true, false));
+        assert_eq!(set_up["buildNotSetUp"], Value::Null);
+    }
+
+    #[test]
+    fn the_backend_start_outcome_is_reported_by_name() {
+        let mut started = build(true, true, true);
+        started.backend_start = Some(crate::updater::BackendStart::Failed);
+        assert_eq!(
+            updates_row(Some(&updater(true)), &started)["backendStart"],
+            "failed"
+        );
+        assert_eq!(
+            updates_row(None, &build(true, true, true))["backendStart"],
+            Value::Null
+        );
     }
 
     #[test]

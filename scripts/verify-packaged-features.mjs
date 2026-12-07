@@ -189,42 +189,51 @@ export function updatesExpectation({ platform, app, expect = "auto", exists = ex
   return { expect: "off", why: "a portable Windows copy (no unins000.exe) doesn't update itself; installer-check verifies the installed copy" };
 }
 
-const unanswered = (detail) => ({ ok: false, observed: false, detail });
+const unanswered = (detail) => ({ ok: false, symptom: false, detail });
 
 export function judgeUpdates(row, { expect, why }, expectedVersion = "") {
   if (!row || typeof row !== "object") return unanswered("features.status answered no updates row");
-  if (!row.started) return unanswered(`the updater never started, so Settings › Updates has nothing to show (buildConfigured=${row.buildConfigured}, backendAvailable=${row.backendAvailable})`);
+  const build = `buildConfigured=${row.buildConfigured}, backendAvailable=${row.backendAvailable}, backendStart=${row.backendStart ?? "n/a"}`;
+  if (!row.started && row.startsOnLaunch !== false) return unanswered(`the updater never started, so Settings › Updates has nothing to show (${build})`);
+  const notSetUp = row.buildNotSetUp ? `Settings › Updates would say "${row.buildNotSetUp}"` : null;
+  if (!row.started) {
+    if (expect === "configured" && notSetUp) return { ok: false, symptom: true, detail: `${notSetUp}: this platform never starts an updater (${build}; ${why})` };
+    if (expect === "off" && !notSetUp) return { ok: false, symptom: false, detail: `the build updates itself, but this copy was expected not to (${build}; ${why})` };
+    return { ok: true, symptom: false, detail: `this platform starts no updater at launch (${build}; ${why})` };
+  }
+  const symptoms = [];
   const problems = [];
   if (typeof row.version !== "string" || !row.version) problems.push("the updater reports no version");
   else if (expectedVersion && row.version !== expectedVersion) problems.push(`the updater reports version ${row.version}, expected ${expectedVersion}`);
   if (!["stable", "nightly"].includes(row.channel)) problems.push(`the updater reports channel ${JSON.stringify(row.channel)}`);
   if (expect === "configured") {
-    if (!row.buildConfigured) problems.push("the build carries no update feed and key");
-    if (!row.backendAvailable) problems.push("the updater backend doesn't load (Sparkle on macOS, the installed copy on Windows)");
-    if (row.buildNotSetUp) problems.push(`Settings › Updates would say "${row.buildNotSetUp}"`);
+    if (!row.buildConfigured) symptoms.push("the build carries no update feed and key");
+    if (!row.backendAvailable) symptoms.push("the updater backend doesn't load (Sparkle on macOS, the installed copy on Windows)");
+    if (row.backendStart === "failed") symptoms.push("the updater backend failed to start");
+    if (notSetUp) symptoms.push(notSetUp);
   } else if (row.buildConfigured && row.backendAvailable) {
     problems.push("the build updates itself, but this copy was expected not to");
   }
-  const state = `version ${row.version || "?"}, ${row.channel || "?"} channel, buildConfigured=${row.buildConfigured}, backendAvailable=${row.backendAvailable}, this instance ${row.configured ? "set up" : "not set up (scratch)"}`;
-  return problems.length
-    ? { ok: false, observed: true, detail: `${problems.join("; ")} (${state}; ${why})` }
-    : { ok: true, observed: true, detail: `${state}; ${why}` };
+  const state = `version ${row.version || "?"}, ${row.channel || "?"} channel, ${build}, this instance ${row.configured ? "set up" : "not set up (scratch)"}`;
+  const all = [...symptoms, ...problems];
+  if (!all.length) return { ok: true, symptom: false, detail: `${state}; ${why}` };
+  return { ok: false, symptom: symptoms.length > 0 && problems.length === 0, detail: `${all.join("; ")} (${state}; ${why})` };
 }
 
 export function judgeBlockerSettings(row) {
   if (!row || typeof row !== "object") return unanswered("features.status answered no adBlocker row");
   const state = `loaded=${row.loaded}, ready=${row.ready}, enabled=${row.enabled}, settingsAvailable=${row.settingsAvailable}, lists ${row.enabledLists}/${row.lists}${row.failedLists ? ` (${row.failedLists} failed)` : ""}, ${row.networkFilters} network and ${row.cosmeticFilters} cosmetic filters${row.error ? `, error: ${row.error}` : ""}`;
   const ok = row.loaded && row.ready && row.enabled && row.settingsAvailable && row.enabledLists > 0 && !row.error;
-  return { ok: Boolean(ok), observed: true, detail: ok ? state : `Settings › Content Blocking would be greyed out or off (${state})` };
+  return { ok: Boolean(ok), symptom: !ok, detail: ok ? state : `Settings › Content Blocking would be greyed out or off (${state})` };
 }
 
 export function judgeCopy(texts, platform) {
   if (!Array.isArray(texts) || !texts.length) return unanswered("features.status answered no Sync copy");
-  if (platform === "macos") return { ok: true, observed: true, detail: `${texts.length} Sync sentences; macOS copy names iCloud Drive and this Mac by design` };
+  if (platform === "macos") return { ok: true, symptom: false, detail: `${texts.length} Sync sentences; macOS copy names iCloud Drive and this Mac by design` };
   const hits = wrongPlatformCopy(texts, platform);
-  if (!hits.length) return { ok: true, observed: true, detail: `${texts.length} Sync sentences name no other platform` };
+  if (!hits.length) return { ok: true, symptom: false, detail: `${texts.length} Sync sentences name no other platform` };
   const found = [...new Set(hits.map((hit) => hit.needle))].map((needle) => `"${needle}"`).join(", ");
-  return { ok: false, observed: true, detail: `Settings › Sync on ${platform} shows ${found}: ${[...new Set(hits.map((hit) => JSON.stringify(hit.text)))].slice(0, 4).join("; ")}` };
+  return { ok: false, symptom: true, detail: `Settings › Sync on ${platform} shows ${found}: ${[...new Set(hits.map((hit) => JSON.stringify(hit.text)))].slice(0, 4).join("; ")}` };
 }
 
 export function judgeExtensionsList(list, targets = []) {
@@ -234,16 +243,17 @@ export function judgeExtensionsList(list, targets = []) {
   const running = Array.isArray(targets) && targets.some((target) => String(target.url).startsWith(`chrome-extension://${UBO_ID}/`));
   const shown = `${list.length} listed${names.length ? `: ${names.join(", ")}` : ""}`;
   if (listed || running) {
-    return { ok: true, observed: true, detail: `${shown}; uBlock Origin ${listed ? "listed" : "loaded as a built-in component extension (DevTools target), which extensions.list leaves out as chrome://extensions does"}` };
+    return { ok: true, symptom: false, detail: `${shown}; uBlock Origin ${listed ? "listed" : "loaded as a built-in component extension (DevTools target), which extensions.list leaves out as chrome://extensions does"}` };
   }
-  return { ok: false, observed: true, detail: `${shown}; the built-in uBlock Origin is neither listed nor running, so no extension loaded` };
+  return { ok: false, symptom: true, detail: `${shown}; the built-in uBlock Origin is neither listed nor running, so no extension loaded` };
 }
 
 export function judgeExtensionsPage(probe) {
   if (!probe) return unanswered("chrome://extensions never answered DevTools");
   const state = `url ${probe.url}, readyState ${probe.readyState}, title ${JSON.stringify(probe.title)}, extensions-manager ${probe.manager ? "present" : "missing"}, ${probe.items} items, ${probe.textLength} characters`;
-  const ok = probe.readyState === "complete" && /^chrome:\/\/extensions\/?/.test(probe.url) && probe.manager && probe.textLength > 0 && !probe.errorPage;
-  return { ok: Boolean(ok), observed: true, detail: ok ? state : `chrome://extensions didn't render (${state}${probe.errorPage ? ", an error page" : ""})` };
+  if (probe.readyState !== "complete" && !probe.errorPage) return { ok: false, symptom: false, detail: `chrome://extensions never finished loading (${state})` };
+  const ok = /^chrome:\/\/extensions\/?/.test(probe.url) && probe.manager && probe.textLength > 0 && !probe.errorPage;
+  return { ok: Boolean(ok), symptom: !ok, detail: ok ? state : `chrome://extensions didn't render (${state}${probe.errorPage ? ", an error page" : ""})` };
 }
 
 export function classify(results, gaps) {
@@ -251,8 +261,8 @@ export function classify(results, gaps) {
     const issue = gaps[result.id];
     if (!issue || result.status === "SKIP") return result;
     if (result.status === "PASS") return { ...result, status: "XPASS", issue, detail: `${result.detail}; passes now, so take ${result.id} out of KNOWN_GAPS (${issue})` };
-    if (result.status === "FAIL" && result.observed) return { ...result, status: "XFAIL", issue };
-    return { ...result, detail: `${result.detail}; not the known gap ${issue}: the probe got no answer` };
+    if (result.status === "FAIL" && result.symptom) return { ...result, status: "XFAIL", issue };
+    return { ...result, detail: `${result.detail}; not the known gap ${issue}'s symptom, so it fails` };
   });
 }
 
@@ -291,6 +301,7 @@ export async function pollUntil(read, { timeoutMs, everyMs = 250, settled = (val
       error = undefined;
       if (settled(last)) return { value: last, settled: true };
     } catch (problem) {
+      last = undefined;
       error = problem;
     }
     if (Date.now() + everyMs > deadline) return { value: last, settled: false, error };
@@ -508,10 +519,10 @@ async function checkBlocking({ cdpPort, fixture, out, deadline }) {
       const [own, ad] = answer ?? [];
       const blocked = failures.find((text) => /ERR_BLOCKED_BY_CLIENT/.test(text));
       if (own === "loaded" && ad === "failed" && blocked) {
-        return { ok: true, observed: true, detail: `uBlock Origin ready (${ready}); the fixture's first-party request loaded and its ad request was blocked (${blocked})` };
+        return { ok: true, symptom: false, detail: `uBlock Origin ready (${ready}); the fixture's first-party request loaded and its ad request was blocked (${blocked})` };
       }
       const file = await screenshot(page.session, join(out, "features-adblock.blocks.png"));
-      return { ok: false, observed: own === "loaded", detail: `the ad request wasn't blocked (first-party ${own}, ad ${ad}, network failures: ${failures.join(", ") || "none"})`, screenshot: file };
+      return { ok: false, symptom: own === "loaded" && ad === "loaded", detail: `the ad request wasn't blocked (first-party ${own}, ad ${ad}, network failures: ${failures.join(", ") || "none"})`, screenshot: file };
     } finally {
       await page.close();
     }
@@ -545,7 +556,7 @@ async function checkExtensionsPage({ cdpPort, out, deadline }) {
         everyMs: 250,
         settled: (value) => value?.readyState === "complete" && judgeExtensionsPage(value).ok,
       });
-      if (probe.value === undefined) return unanswered(`chrome://extensions never answered DevTools${probe.error ? `: ${probe.error.message}` : ""}`);
+      if (probe.value === undefined) return unanswered(`chrome://extensions ${probe.error ? `lost DevTools: ${probe.error.message}` : "never answered DevTools"}`);
       const verdict = judgeExtensionsPage(probe.value);
       if (verdict.ok) return verdict;
       const file = await screenshot(page.session, join(out, "features-extensions.page.png"));
@@ -557,7 +568,8 @@ async function checkExtensionsPage({ cdpPort, out, deadline }) {
 }
 
 function statusSettled(status) {
-  return judgeBlockerSettings(status?.adBlocker).ok && Boolean(status?.updates?.started);
+  const updates = status?.updates;
+  return judgeBlockerSettings(status?.adBlocker).ok && Boolean(updates && (updates.started || updates.startsOnLaunch === false));
 }
 
 export async function runFeatureChecks({ control, cdpPort, platform, out, app = null, expectUpdates = "auto", expectedVersion = "", only = null, known = [], enforceAll = false, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS }) {
@@ -570,7 +582,7 @@ export async function runFeatureChecks({ control, cdpPort, platform, out, app = 
   const record = (id, verdict) => results.push({
     id,
     status: verdict.ok ? "PASS" : "FAIL",
-    observed: Boolean(verdict.observed),
+    symptom: Boolean(verdict.symptom),
     detail: verdict.detail,
     ...(verdict.screenshot ? { screenshot: basename(verdict.screenshot) } : {}),
   });
@@ -602,7 +614,7 @@ export async function runFeatureChecks({ control, cdpPort, platform, out, app = 
       const targets = await cdpJson(cdpPort, "/json/list", Date.now() + 5000).catch(() => []);
       return judgeExtensionsList(list, targets);
     });
-    await guard("extensions.page", () => checkExtensionsPage({ cdpPort, out, deadline: Math.max(deadline, Date.now() + 20_000) }));
+    await guard("extensions.page", () => checkExtensionsPage({ cdpPort, out, deadline }));
   } finally {
     await fixture.close();
   }
@@ -680,13 +692,13 @@ export function launchEnv({ platform, dataDir, marker, base = process.env, realH
 }
 
 export function linuxFamily(marker, dataDir, { procRoot = "/proc", list = readdirSync, read = readFileSync } = {}) {
-  const pids = [];
-  let entries = [];
+  let entries;
   try {
     entries = list(procRoot);
   } catch {
-    return pids;
+    return null;
   }
+  const pids = [];
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     let environ = "";
@@ -702,16 +714,34 @@ export function linuxFamily(marker, dataDir, { procRoot = "/proc", list = readdi
   return pids;
 }
 
-export function familyPids(platform, marker, dataDir) {
+export const WINDOWS_FAMILY_DIR = "ARDIA_FEATURES_FAMILY_DIR";
+export const WINDOWS_FAMILY_SCRIPT = `$dir = $env:${WINDOWS_FAMILY_DIR}; Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($dir) } | ForEach-Object { $_.ProcessId }`;
+
+export function parsePidLines(text, self = process.pid) {
+  return String(text).split(/\s+/).filter((token) => /^\d+$/.test(token)).map(Number).filter((pid) => pid !== self);
+}
+
+export function psFamily(text, marker, dataDir, self = process.pid) {
+  return String(text)
+    .split("\n")
+    .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
+    .filter((match) => match && (match[2].includes(dataDir) || match[2].includes(`${RUN_MARKER}=${marker}`)))
+    .map((match) => Number(match[1]))
+    .filter((pid) => pid !== self);
+}
+
+export function familyPids(platform, marker, dataDir, run = spawnSync) {
   if (platform === "linux") return linuxFamily(marker, dataDir);
   if (platform === "windows") {
-    const escaped = dataDir.replaceAll("'", "''");
-    const found = spawnSync("powershell", ["-NoProfile", "-Command", `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${escaped}') } | ForEach-Object { $_.ProcessId }`], { encoding: "utf8", timeout: 20_000 });
-    return found.status === 0 ? found.stdout.split(/\s+/).filter(Boolean).map(Number).filter((pid) => pid !== process.pid) : [];
+    const found = run("powershell", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_FAMILY_SCRIPT], {
+      encoding: "utf8",
+      timeout: 20_000,
+      env: { ...process.env, [WINDOWS_FAMILY_DIR]: dataDir },
+    });
+    return found.status === 0 && !found.error ? parsePidLines(found.stdout) : null;
   }
-  const found = spawnSync("ps", ["-ww", "-ax", "-o", "pid=", "-o", "command="], { encoding: "utf8", timeout: 20_000 });
-  if (found.status !== 0) return [];
-  return found.stdout.split("\n").map((line) => /^\s*(\d+)\s+(.*)$/.exec(line)).filter((match) => match && match[2].includes(dataDir)).map((match) => Number(match[1])).filter((pid) => pid !== process.pid);
+  const found = run("ps", ["-E", "-ww", "-ax", "-o", "pid=", "-o", "command="], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 << 20 });
+  return found.status === 0 && !found.error ? psFamily(found.stdout, marker, dataDir) : null;
 }
 
 function killPids(platform, pids) {
@@ -726,11 +756,13 @@ function killPids(platform, pids) {
 }
 
 export async function stopFamily({ platform, marker, dataDir, family = familyPids, kill = killPids, timeoutMs = 30_000, afterKillMs = 10_000 }) {
-  const gone = await pollUntil(() => family(platform, marker, dataDir).length === 0, { timeoutMs, everyMs: 250 });
+  const none = (pids) => Array.isArray(pids) && pids.length === 0;
+  const gone = await pollUntil(() => family(platform, marker, dataDir), { timeoutMs, everyMs: 250, settled: none });
   if (gone.settled) return { clean: true, killed: [] };
   const outlived = family(platform, marker, dataDir);
+  if (!Array.isArray(outlived)) return { clean: false, killed: [], unlisted: true };
   kill(platform, outlived);
-  const after = await pollUntil(() => family(platform, marker, dataDir).length === 0, { timeoutMs: afterKillMs, everyMs: 250 });
+  const after = await pollUntil(() => family(platform, marker, dataDir), { timeoutMs: afterKillMs, everyMs: 250, settled: none });
   return { clean: after.settled, killed: outlived };
 }
 
@@ -845,15 +877,16 @@ export async function main(argv = process.argv.slice(2)) {
     control?.close();
     if (scratch) {
       const child = scratch.child;
-      const family = (platform, marker, dataDir) => [
-        ...familyPids(platform, marker, dataDir),
-        ...(child && child.exitCode === null && child.signalCode === null ? [child.pid] : []),
-      ];
+      const family = (platform, marker, dataDir) => {
+        const pids = familyPids(platform, marker, dataDir);
+        if (!Array.isArray(pids)) return null;
+        return [...pids, ...(child && child.exitCode === null && child.signalCode === null ? [child.pid] : [])];
+      };
       const stopped = await stopFamily({ platform: options.platform, marker: scratch.marker, dataDir: scratch.dataDir, family });
       if (stopped.killed.length) console.error(`verify-packaged-features: killed ${stopped.killed.length} Ardia processes that outlived quit (${stopped.killed.join(", ")})`);
       if (stopped.clean) rmSync(scratch.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       else {
-        console.error(`verify-packaged-features: Ardia processes still run, so ${scratch.dataDir} stays`);
+        console.error(`verify-packaged-features: ${stopped.unlisted ? "the process list couldn't be read" : "Ardia processes still run"}, so ${scratch.dataDir} stays`);
         code = 1;
       }
     }

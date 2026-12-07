@@ -237,6 +237,41 @@ pub fn peek_state() -> Option<UpdaterState> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendStart {
+    NotTried,
+    Started,
+    Failed,
+}
+
+impl BackendStart {
+    pub fn name(self) -> &'static str {
+        match self {
+            BackendStart::NotTried => "notTried",
+            BackendStart::Started => "started",
+            BackendStart::Failed => "failed",
+        }
+    }
+}
+
+pub fn peek_backend_start() -> Option<BackendStart> {
+    UPDATER.with(|cell| {
+        cell.try_borrow().ok().and_then(|updater| {
+            updater.as_ref().map(|updater| {
+                if !updater.configured_by_bundle() {
+                    BackendStart::NotTried
+                } else if updater.sparkle.is_some() {
+                    BackendStart::Started
+                } else {
+                    BackendStart::Failed
+                }
+            })
+        })
+    })
+}
+
+pub const STARTS_ON_LAUNCH: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
 pub fn build_configured() -> bool {
     let feed = Updater::feed_override()
         .or_else(|| platform::info_string("SUFeedURL"))
@@ -2749,7 +2784,8 @@ mod platform {
 
     impl Sparkle {
         pub fn available() -> bool {
-            data_dir().is_some() && install().is_some()
+            let known = INSTALL.with(|install| install.borrow().clone());
+            data_dir().is_some() && known.unwrap_or_else(read_install).is_some()
         }
         pub fn start() -> Option<Sparkle> {
             let downloads = data_dir()?.join(updates::DOWNLOADS_FOLDER);

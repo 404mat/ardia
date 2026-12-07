@@ -32,6 +32,10 @@ import {
   runFeatureChecks,
   seedSession,
   startFixture,
+  WINDOWS_FAMILY_SCRIPT,
+  familyPids,
+  parsePidLines,
+  psFamily,
   stopFamily,
   updatesExpectation,
   windowsPipes,
@@ -133,13 +137,30 @@ test("judgeUpdates fails a build that would say updates aren't set up", () => {
   assert.match(judgeUpdates(SET_UP, configured, "0.4.0").detail, /expected 0\.4\.0/);
   assert.match(judgeUpdates({ ...SET_UP, version: "" }, configured).detail, /no version/);
   assert.match(judgeUpdates({ ...SET_UP, channel: "beta" }, configured).detail, /channel "beta"/);
-  assert.equal(judgeUpdates(undefined, configured).observed, false);
+  assert.equal(judgeUpdates(undefined, configured).symptom, false);
   const brokenBackend = judgeUpdates({ ...SET_UP, backendAvailable: false, buildNotSetUp: NOT_SET_UP }, configured);
   assert.equal(brokenBackend.ok, false, "a build with a feed whose Sparkle or Windows backend can't load fails");
   assert.match(brokenBackend.detail, /backend doesn't load/);
   const neverStarted = judgeUpdates({ started: false, buildConfigured: true, backendAvailable: true }, configured);
-  assert.deepEqual([neverStarted.ok, neverStarted.observed], [false, false]);
-  assert.equal(judgeUpdates(NOT_CONFIGURED, configured).observed, true);
+  assert.deepEqual([neverStarted.ok, neverStarted.symptom], [false, false]);
+  assert.equal(judgeUpdates(NOT_CONFIGURED, configured).symptom, true);
+  const versionOnly = judgeUpdates(SET_UP, configured, "9.9.9");
+  assert.deepEqual([versionOnly.ok, versionOnly.symptom], [false, false], "a version mismatch on a working updater is never the known gap");
+  const failedStart = judgeUpdates({ ...SET_UP, backendStart: "failed" }, configured);
+  assert.deepEqual([failedStart.ok, failedStart.symptom], [false, true]);
+  assert.match(failedStart.detail, /failed to start/);
+});
+
+test("a platform that never starts its updater is judged from the build, as Settings shows it", () => {
+  const configured = { expect: "configured", why: "Linux packages" };
+  const linux = { started: false, startsOnLaunch: false, buildConfigured: false, backendAvailable: false, backendStart: null, buildNotSetUp: NOT_SET_UP };
+  const gap = judgeUpdates(linux, configured);
+  assert.deepEqual([gap.ok, gap.symptom], [false, true], "Linux's not-set-up Updates is the observed #7143 symptom");
+  assert.match(gap.detail, /never starts an updater/);
+  const fixed = judgeUpdates({ ...linux, buildConfigured: true, backendAvailable: true, buildNotSetUp: null }, configured);
+  assert.equal(fixed.ok, true, "once Linux carries a working updater the check passes, and its known gap turns XPASS");
+  const starting = judgeUpdates({ ...linux, startsOnLaunch: true, buildNotSetUp: undefined }, configured);
+  assert.deepEqual([starting.ok, starting.symptom], [false, false], "an updater that should have started but didn't is a FAIL");
 });
 
 test("judgeBlockerSettings fails whenever Settings would grey out Content Blocking", () => {
@@ -164,30 +185,32 @@ test("the extensions checks need uBlock Origin loaded and a finished, rendered e
   assert.equal(judgeExtensionsList([], [UBO_TARGET]).ok, true, "the component uBlock Origin runs though extensions.list leaves it out");
   assert.match(judgeExtensionsList([], [UBO_TARGET]).detail, /built-in component extension/);
   const empty = judgeExtensionsList([], []);
-  assert.deepEqual([empty.ok, empty.observed], [false, true], "an empty list with no uBlock Origin never passes");
+  assert.deepEqual([empty.ok, empty.symptom], [false, true], "an empty list with no uBlock Origin never passes");
   assert.equal(judgeExtensionsList([{ id: "a", name: "Dark Reader", enabled: true }], []).ok, false);
-  assert.equal(judgeExtensionsList({ error: "x" }).observed, false);
+  assert.equal(judgeExtensionsList({ error: "x" }).symptom, false);
   const rendered = { url: "chrome://extensions/", title: "Extensions", readyState: "complete", manager: true, items: 0, textLength: 120, errorPage: false };
   assert.equal(judgeExtensionsPage(rendered).ok, true);
   assert.equal(judgeExtensionsPage({ ...rendered, manager: false }).ok, false);
   assert.equal(judgeExtensionsPage({ ...rendered, textLength: 0 }).ok, false);
   assert.equal(judgeExtensionsPage({ ...rendered, url: "chrome-error://chromewebdata/", errorPage: true }).ok, false);
   assert.equal(judgeExtensionsPage({ ...rendered, url: "about:blank" }).ok, false);
-  assert.equal(judgeExtensionsPage({ ...rendered, readyState: "interactive" }).ok, false, "a page still loading never passes");
-  assert.equal(judgeExtensionsPage(null).observed, false);
+  const loading = judgeExtensionsPage({ ...rendered, readyState: "loading" });
+  assert.deepEqual([loading.ok, loading.symptom], [false, false], "a page still loading never passes and is never the known gap");
+  assert.equal(judgeExtensionsPage({ ...rendered, manager: false }).symptom, true);
+  assert.equal(judgeExtensionsPage(null).symptom, false);
 });
 
-test("known gaps turn an observed failure into XFAIL, never an unanswered probe, and a pass into an XPASS", () => {
+test("known gaps turn a failure showing the known symptom into XFAIL, never an unanswered probe, and a pass into an XPASS", () => {
   const results = [
-    { id: "copy.platform", status: "FAIL", observed: true, detail: "iCloud" },
-    { id: "extensions.page", status: "PASS", observed: true, detail: "rendered" },
-    { id: "adblock.blocks", status: "FAIL", observed: true, detail: "not blocked" },
-    { id: "updates.configured", status: "FAIL", observed: false, detail: "features.status got no answer within 20 s" },
+    { id: "copy.platform", status: "FAIL", symptom: true, detail: "iCloud" },
+    { id: "extensions.page", status: "PASS", symptom: true, detail: "rendered" },
+    { id: "adblock.blocks", status: "FAIL", symptom: true, detail: "not blocked" },
+    { id: "updates.configured", status: "FAIL", symptom: false, detail: "features.status got no answer within 20 s" },
   ];
   const classified = classify(results, { "copy.platform": "#7450", "extensions.page": "#7451", "updates.configured": "#7143" });
   assert.deepEqual(classified.map((result) => result.status), ["XFAIL", "XPASS", "FAIL", "FAIL"]);
   assert.match(classified[1].detail, /take extensions.page out of KNOWN_GAPS \(#7451\)/);
-  assert.match(classified[3].detail, /not the known gap #7143: the probe got no answer/);
+  assert.match(classified[3].detail, /not the known gap #7143's symptom, so it fails/);
   assert.deepEqual(failed(classified).map((result) => result.id), ["extensions.page", "adblock.blocks", "updates.configured"]);
   assert.deepEqual(knownGaps("windows", { enforceAll: true }), {});
   assert.deepEqual(knownGaps("macos", { extra: ["extensions.page"] }), { "extensions.page": "--known" });
@@ -280,6 +303,38 @@ test("linuxFamily finds every process of the run by its marker or data folder", 
   assert.deepEqual(pids, [10, 11]);
 });
 
+test("the Windows process query takes the folder from its environment and never lists itself", () => {
+  assert.match(WINDOWS_FAMILY_SCRIPT, /\$_.ProcessId -ne \$PID/);
+  assert.match(WINDOWS_FAMILY_SCRIPT, /\$env:ARDIA_FEATURES_FAMILY_DIR/);
+  const calls = [];
+  const run = (command, args, options) => {
+    calls.push({ command, args, options });
+    return { status: 0, stdout: `\r\n4242\r\n${process.pid}\r\n77\r\n` };
+  };
+  assert.deepEqual(familyPids("windows", "m", "C:\\Temp\\ardia-features-x", run), [4242, 77]);
+  assert.equal(calls[0].options.env.ARDIA_FEATURES_FAMILY_DIR, "C:\\Temp\\ardia-features-x");
+  assert.ok(!calls[0].args.join(" ").includes("ardia-features-x"), "the folder never appears in the query's own command line");
+  assert.equal(familyPids("windows", "m", "C:\\d", () => ({ status: 1, stdout: "" })), null, "a failed listing is unknown, never empty");
+  assert.equal(familyPids("macos", "m", "/d", () => ({ status: null, error: new Error("timeout"), stdout: "" })), null);
+});
+
+test("the macOS process scan finds a child by its run marker even when its arguments don't name the folder", () => {
+  const listing = [
+    "  10 /tmp/Ardia.app/Contents/MacOS/Ardia ARDIA_DATA_DIR=/scratch/d ARDIA_FEATURES_RUN_ID=run-1",
+    "  11 /tmp/Ardia.app/Contents/Frameworks/Helper --type=gpu-process ARDIA_FEATURES_RUN_ID=run-1",
+    "  12 /usr/bin/other ARDIA_FEATURES_RUN_ID=run-2",
+    `  ${process.pid} node verify /scratch/d`,
+  ].join("\n");
+  assert.deepEqual(psFamily(listing, "run-1", "/scratch/d"), [10, 11]);
+  assert.deepEqual(parsePidLines("1 2 x 3", 2), [1, 3]);
+});
+
+test("stopFamily keeps the scratch folder when the process list can't be read", async () => {
+  const stopped = await stopFamily({ platform: "linux", marker: "m", dataDir: "/d", family: () => null, kill: () => assert.fail("nothing known to kill"), timeoutMs: 50, afterKillMs: 50 });
+  assert.deepEqual(stopped, { clean: false, killed: [], unlisted: true });
+  assert.equal(linuxFamily("m", "/d", { list: () => { throw new Error("no /proc"); } }), null);
+});
+
 test("stopFamily waits for the whole family and kills only what outlives the wait", async () => {
   let alive = [10, 11];
   const quick = await stopFamily({ platform: "linux", marker: "m", dataDir: "/d", family: () => alive, kill: () => {}, timeoutMs: 50, afterKillMs: 50 });
@@ -347,6 +402,7 @@ async function fakeArdia(answers) {
   const calls = [];
   const server = net.createServer((socket) => {
     let buffer = "";
+    socket.on("error", () => {});
     socket.setEncoding("utf8");
     socket.on("data", (chunk) => {
       buffer += chunk;
@@ -447,6 +503,19 @@ test("runFeatureChecks writes a report from features.status and extensions.list"
   } finally {
     control.close();
     await ardia.close();
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("the extensions page probe ends at the shared deadline with no extra floor", async () => {
+  const out = mkdtempSync(join(tmpdir(), "features-out-"));
+  const started = Date.now();
+  try {
+    const report = await runFeatureChecks({ control: { call: async () => [] }, cdpPort: 1, platform: "macos", out, only: ["extensions.page"], timeoutSeconds: 0.08 });
+    assert.equal(report.results[0].status, "FAIL");
+    assert.equal(report.results[0].symptom, false, "no DevTools is never the known symptom");
+    assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+  } finally {
     rmSync(out, { recursive: true, force: true });
   }
 });
