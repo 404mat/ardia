@@ -80,19 +80,24 @@ pub(crate) fn started(window: &X11WindowStatePtr) -> bool {
     let Some(press) = window_move.last_press else {
         return false;
     };
-    if !window_manager_ignores_moves(window) {
+    let Some(root) = window
+        .xcb
+        .get_geometry(window.x_window)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|geometry| geometry.root)
+    else {
+        return false;
+    };
+    if !window_manager_ignores_moves(window, root) {
         return false;
     }
-    let root = window.xcb.setup().roots.iter().find_map(|screen| {
-        let reply = window
-            .xcb
-            .translate_coordinates(window.x_window, screen.root, 0, 0)
-            .ok()?
-            .reply()
-            .ok()?;
-        reply.same_screen.then_some(reply)
-    });
-    let Some(origin) = root else {
+    let Some(origin) = window
+        .xcb
+        .translate_coordinates(window.x_window, root, 0, 0)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+    else {
         return false;
     };
     let origin = (i32::from(origin.dst_x), i32::from(origin.dst_y));
@@ -162,7 +167,7 @@ fn ended(window: &X11WindowStatePtr) {
     window.state.borrow_mut().fast_window_move = WindowMove::default();
 }
 
-fn window_manager_ignores_moves(window: &X11WindowStatePtr) -> bool {
+fn window_manager_ignores_moves(window: &X11WindowStatePtr, root: xproto::Window) -> bool {
     let xcb = &window.xcb;
     let atom = |name: &[u8]| {
         xcb.intern_atom(false, name)
@@ -178,25 +183,36 @@ fn window_manager_ignores_moves(window: &X11WindowStatePtr) -> bool {
     ) else {
         return false;
     };
-    let supporting = |of: xproto::Window| -> Option<xproto::Window> {
-        xcb.get_property(false, of, check, xproto::AtomEnum::WINDOW, 0, 1)
-            .ok()?
-            .reply()
-            .ok()?
-            .value32()?
-            .next()
-    };
-    let Some(root) = xcb.setup().roots.first().map(|screen| screen.root) else {
-        return false;
-    };
+    ignores_moves(
+        root,
+        |of| {
+            xcb.get_property(false, of, check, xproto::AtomEnum::WINDOW, 0, 1)
+                .ok()?
+                .reply()
+                .ok()?
+                .value32()?
+                .next()
+        },
+        |manager| {
+            xcb.get_property(false, manager, name, utf8, 0, 64)
+                .ok()?
+                .reply()
+                .ok()
+                .map(|reply| reply.value)
+        },
+    )
+}
+
+fn ignores_moves(
+    root: xproto::Window,
+    supporting: impl Fn(xproto::Window) -> Option<xproto::Window>,
+    name: impl Fn(xproto::Window) -> Option<Vec<u8>>,
+) -> bool {
     let manager = supporting(root).filter(|&manager| supporting(manager) == Some(manager));
-    let Some(manager) = manager else {
-        return true;
-    };
-    xcb.get_property(false, manager, name, utf8, 0, 64)
-        .ok()
-        .and_then(|cookie| cookie.reply().ok())
-        .is_some_and(|reply| reply.value == HYPRLAND_XWM_NAME)
+    match manager {
+        None => true,
+        Some(manager) => name(manager).is_some_and(|name| name == HYPRLAND_XWM_NAME),
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +230,84 @@ mod tests {
         placed: (100, 100),
     };
     const HELD: u32 = 1 << 1;
+
+    struct Display {
+        checks: Vec<(xproto::Window, xproto::Window)>,
+        names: Vec<(xproto::Window, &'static [u8])>,
+    }
+
+    impl Display {
+        fn ignores_moves_on(&self, root: xproto::Window) -> bool {
+            ignores_moves(
+                root,
+                |of| {
+                    self.checks
+                        .iter()
+                        .find(|(window, _)| *window == of)
+                        .map(|(_, check)| *check)
+                },
+                |of| {
+                    self.names
+                        .iter()
+                        .find(|(window, _)| *window == of)
+                        .map(|(_, name)| name.to_vec())
+                },
+            )
+        }
+    }
+
+    const SCREEN_0: xproto::Window = 0x100;
+    const SCREEN_1: xproto::Window = 0x200;
+
+    #[test]
+    fn each_screen_answers_for_its_own_window_manager() {
+        let display = Display {
+            checks: vec![(SCREEN_1, 0x201), (0x201, 0x201)],
+            names: vec![(0x201, b"Openbox")],
+        };
+        assert!(display.ignores_moves_on(SCREEN_0));
+        assert!(!display.ignores_moves_on(SCREEN_1));
+        let display = Display {
+            checks: vec![
+                (SCREEN_0, 0x101),
+                (0x101, 0x101),
+                (SCREEN_1, 0x201),
+                (0x201, 0x201),
+            ],
+            names: vec![(0x101, b"Openbox"), (0x201, HYPRLAND_XWM_NAME)],
+        };
+        assert!(!display.ignores_moves_on(SCREEN_0));
+        assert!(display.ignores_moves_on(SCREEN_1));
+    }
+
+    #[test]
+    fn only_hyprlands_xwayland_manager_is_passed_over() {
+        let named = |name: &'static [u8]| Display {
+            checks: vec![(SCREEN_0, 0x101), (0x101, 0x101)],
+            names: vec![(0x101, name)],
+        };
+        assert!(named(HYPRLAND_XWM_NAME).ignores_moves_on(SCREEN_0));
+        assert!(!named(b"Hyprland").ignores_moves_on(SCREEN_0));
+        assert!(!named(b"KWin").ignores_moves_on(SCREEN_0));
+    }
+
+    #[test]
+    fn a_stale_check_window_means_no_window_manager() {
+        let display = Display {
+            checks: vec![(SCREEN_0, 0x101)],
+            names: vec![],
+        };
+        assert!(display.ignores_moves_on(SCREEN_0));
+    }
+
+    #[test]
+    fn a_check_window_that_does_not_name_itself_means_no_window_manager() {
+        let display = Display {
+            checks: vec![(SCREEN_0, 0x101), (0x101, 0x102)],
+            names: vec![(0x101, b"Openbox")],
+        };
+        assert!(display.ignores_moves_on(SCREEN_0));
+    }
 
     #[test]
     fn the_grabbed_point_stays_under_the_pointer() {
