@@ -67,14 +67,12 @@ export const CHECKS = [
 export const KNOWN_GAPS = {
   macos: {},
   windows: {
-    "copy.platform": "#7450",
-    "extensions.page": "#7451",
+    "extensions.page": { issue: "#7487", symptom: "not-rendered" },
   },
   linux: {
     "adblock.settings": { issue: "#7376", symptom: "blocker-unavailable" },
     "adblock.blocks": { issue: "#7376", symptom: "ubo-missing" },
-    "copy.platform": "#7450",
-    "updates.configured": "#7143",
+    "updates.configured": { issue: "#7143", symptom: "not-set-up" },
     "extensions.listed": { issue: "#7376", symptom: "ubo-missing" },
   },
 };

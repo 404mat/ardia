@@ -219,7 +219,9 @@ test("known gaps turn a failure showing the known symptom into XFAIL, never an u
   assert.deepEqual(failed(classified).map((result) => result.id), ["extensions.page", "adblock.blocks", "updates.configured"]);
   assert.deepEqual(knownGaps("windows", { enforceAll: true }), {});
   assert.deepEqual(knownGaps("macos", { extra: ["extensions.page"] }), { "extensions.page": "--known" });
-  assert.equal(gapOf(knownGaps("windows")["copy.platform"]).issue, "#7450");
+  assert.equal(gapOf(knownGaps("windows")["extensions.page"]).issue, "#7487");
+  assert.equal(knownGaps("windows")["copy.platform"], undefined, "#7450 is fixed, so Sync copy is enforced on Windows");
+  assert.equal(knownGaps("linux")["copy.platform"], undefined, "#7450 is fixed, so Sync copy is enforced on Linux");
 });
 
 test("a known gap that names its symptom excuses only that symptom", () => {
@@ -484,7 +486,7 @@ test("runFeatureChecks writes a report from features.status and extensions.list"
     platform: "windows",
     updates: NOT_CONFIGURED,
     adBlocker: READY_BLOCKER,
-    syncCopy: MAC_SYNC_COPY,
+    syncCopy: PORTABLE_SYNC_COPY,
   };
   const ardia = await fakeArdia({ "features.status": status, "extensions.list": [{ id: UBO_ID, name: "uBlock Origin", enabled: true }] });
   const control = await connectControl(ardia.path);
@@ -504,18 +506,19 @@ test("runFeatureChecks writes a report from features.status and extensions.list"
       [
         ["adblock.settings", "PASS"],
         ["updates.configured", "PASS"],
-        ["copy.platform", "XFAIL"],
+        ["copy.platform", "PASS"],
         ["extensions.listed", "PASS"],
       ],
     );
     assert.equal(report.ok, true);
     const written = JSON.parse(readFileSync(join(out, "features.json"), "utf8"));
     assert.equal(written.results.length, 4);
-    assert.match(readFileSync(join(out, "features.md"), "utf8"), /copy.platform \| XFAIL \(#7450\)/);
+    assert.match(readFileSync(join(out, "features.md"), "utf8"), /copy.platform \| PASS \|/);
     assert.deepEqual(JSON.parse(readFileSync(join(out, "features-status.json"), "utf8")), status);
 
-    const enforced = await runFeatureChecks({ control, cdpPort: 1, platform: "windows", out, only: ["copy.platform"], enforceAll: true, timeoutSeconds: 1 });
-    assert.equal(enforced.ok, false);
+    status.syncCopy = MAC_SYNC_COPY;
+    const enforced = await runFeatureChecks({ control, cdpPort: 1, platform: "windows", out, only: ["copy.platform"], timeoutSeconds: 1 });
+    assert.equal(enforced.ok, false, "#7450 is fixed, so Mac copy on Windows fails the run");
     assert.equal(enforced.results[0].status, "FAIL");
 
     mkdirSync(join(out, "installed"), { recursive: true });
