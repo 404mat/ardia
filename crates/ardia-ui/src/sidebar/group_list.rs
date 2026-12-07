@@ -596,19 +596,28 @@ fn header(c: &Chrome, group: &TabGroup, children: &[Entry], label: SharedString)
                     ardia_state::actions::can_move_group(&groups_now, dragged, None, Some(&group))
                 });
                 let x = event.event.position.x;
-                let shown_top = f32::from(bounds.origin.y)
-                    + crate::sidebar::drag::header_shown_shift(&key, &group);
+                let (shift, gapless) = crate::sidebar::drag::header_shifts(&key, &group);
+                let held = crate::sidebar::drag::snapshot_into(&key);
+                let lit = held.as_ref() == Some(&group);
+                let slop = if lit {
+                    f32::from(crate::scale::px(
+                        crate::sidebar::drag::INTO_GROUP_HYSTERESIS,
+                    ))
+                } else {
+                    0.0
+                };
+                let height = f32::from(bounds.size.height);
+                let top = f32::from(bounds.origin.y);
+                let in_band = |shift: f32| {
+                    crate::sidebar::drag::into_group_band(top + shift, height, y, slop)
+                };
                 let over = (collapsed || dragged_group.is_some())
                     && nests
                     && crate::sidebar::drag::dragged_folder(&key).is_none()
                     && x >= bounds.left()
                     && x <= bounds.right()
-                    && crate::sidebar::drag::into_group_band(
-                        shown_top,
-                        f32::from(bounds.size.height),
-                        y,
-                    );
-                let held = crate::sidebar::drag::snapshot_into(&key);
+                    && in_band(shift)
+                    && (lit || in_band(gapless));
                 let next = if over {
                     Some(group.clone())
                 } else if held.as_ref() == Some(&group) {

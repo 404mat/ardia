@@ -140,6 +140,7 @@ mod toolbar_peek;
 mod top_app_split_drop;
 mod top_app_split_tile;
 mod top_app_unload_menu;
+mod top_apps_boundary;
 mod top_apps_scale;
 mod typed_redirects;
 mod ui_invariants;

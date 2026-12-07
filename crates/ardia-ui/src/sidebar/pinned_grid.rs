@@ -1233,6 +1233,7 @@ pub fn pinned_grid(
         emit: c.emit.clone(),
         sidebar: c.layout.shown_sidebar().map(|r| (r.x, r.w)),
         cells: cells.len(),
+        shown: total,
         home,
         inner: inner_width,
         balanced,

@@ -33,6 +33,7 @@ use crate::sidebar::row_look::{self, SidebarTokens};
 use crate::window::chrome::{Chrome, TabDrag};
 
 pub const PIN_ZONE_HYSTERESIS: f32 = 6.0;
+pub const INTO_GROUP_HYSTERESIS: f32 = 1.0;
 pub const PIN_ZONE_SLOP: f32 = 6.0;
 pub const SPLIT_HOLD_MS: u64 = 250;
 pub const SPLIT_STAGE_MS: u64 = 900;
@@ -532,18 +533,18 @@ pub fn note_page(window: &str, on_page: bool, target: bool) -> bool {
     })
 }
 
-pub fn into_group_band(top: f32, height: f32, y: f32) -> bool {
-    (y - (top + height / 2.0)).abs() < height / 3.0
+pub fn into_group_band(top: f32, height: f32, y: f32, held: f32) -> bool {
+    (y - (top + height / 2.0)).abs() < height / 3.0 + held
 }
 
 pub fn snapshot_into(window: &str) -> Option<ardia_state::GroupId> {
     with_drag(window, |s| s.into.clone())
 }
 
-pub fn header_shown_shift(window: &str, group: &GroupId) -> f32 {
+pub fn header_shifts(window: &str, group: &GroupId) -> (f32, f32) {
     with_drag(window, |s| {
         if !s.lifted {
-            return 0.0;
+            return (0.0, 0.0);
         }
         let Some(top) = s
             .group_tops
@@ -551,7 +552,7 @@ pub fn header_shown_shift(window: &str, group: &GroupId) -> f32 {
             .find(|(g, _)| g == group)
             .map(|(_, top)| *top)
         else {
-            return 0.0;
+            return (0.0, 0.0);
         };
         let anchor = |tab: &TabId| s.frames.iter().find(|f| &f.tab == tab).map(|f| f.top);
         let pinned = s.list_top.is_some_and(|list_top| top < list_top);
@@ -574,11 +575,19 @@ pub fn header_shown_shift(window: &str, group: &GroupId) -> f32 {
             RoomKey::End => false,
         };
         let now = crate::sidebar::motion_clock::now();
-        s.room
+        let shown = s
+            .room
             .still_to_move(now)
             .filter(|(key, _)| above(key))
             .map(|(_, left)| left)
-            .sum()
+            .sum();
+        let gapless = -s
+            .room
+            .now_at(now)
+            .filter(|(key, _)| above(key))
+            .map(|(_, at)| at)
+            .sum::<f32>();
+        (shown, gapless)
     })
 }
 
@@ -1087,7 +1096,9 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                 let slop = f32::from(crate::scale::px(drag_motion::AWAY_SLOP));
                 x > left + width + slop || x < left - slop
             });
+        let into = s.into.is_some();
         let over_tiles = !away
+            && !into
             && crate::sidebar::pinned_shown()
             && s.kind != Some(DragKind::Group)
             && !drags_split(s)
@@ -1107,11 +1118,10 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
         let collapse = (s.kind == Some(DragKind::Row) && s.source.is_some())
             || s.kind == Some(DragKind::Group);
         let mut armed: Option<(TabId, SplitHalf)> = None;
-        if away || s.into.is_some() {
+        if away || into {
             s.rest = None;
             s.spot = None;
             s.gap = None;
-            s.over_tiles = false;
         } else if split_over_tiles {
             s.rest = None;
             s.spot = None;
@@ -3215,6 +3225,7 @@ pub struct GridTarget {
     pub emit: Emit,
     pub sidebar: Option<(f32, f32)>,
     pub cells: usize,
+    pub shown: usize,
     pub home: Option<usize>,
     pub inner: f32,
     pub balanced: bool,
@@ -3232,7 +3243,21 @@ fn index_head(heads: &[(TabId, bool)], gap: Option<usize>, slot: usize) -> Optio
     heads.get(index).map(|(h, _)| h.clone())
 }
 
+pub fn grid_rows(count: usize, inner: f32, balanced: bool, scale: DeviceScale) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    count.div_ceil(fitted_grid(count, inner, balanced, scale).columns.max(1))
+}
+
 impl GridTarget {
+    pub fn placeholder_height(&self, fit: GridFit) -> f32 {
+        let resting = self.cells + usize::from(self.home.is_some());
+        let rows = |count| grid_rows(count, self.inner, self.balanced, self.scale);
+        let extra = rows(self.shown).saturating_sub(rows(resting).max(1));
+        extra as f32 * f32::from(px(fit.height) + px(fit.gap))
+    }
+
     pub fn moved(&self, event: &DragMoveEvent<TabDrag>, win: &mut Window, cx: &mut App) {
         if !self.current {
             return;
@@ -3278,7 +3303,7 @@ impl GridTarget {
         let total = self.cells + 1;
         let fit = fitted_grid(total, self.inner, self.balanced, self.scale);
         let width = fit.width;
-        let floor = f32::from(px(self.floor));
+        let floor = f32::from(px(self.floor)) - self.placeholder_height(fit);
         with_drag(&self.window, |s| {
             s.tiles = Some(bounds);
             s.tiles_floor = floor;
@@ -3291,10 +3316,10 @@ impl GridTarget {
         }) {
             return;
         }
-        let was_over = with_drag(&self.window, |s| s.over_tiles);
+        let (was_over, into) = with_drag(&self.window, |s| (s.over_tiles, s.into.is_some()));
         let floor = f32::from(bounds.bottom()) + floor;
         let inside_x = pointer.x >= bounds.origin.x && pointer.x <= bounds.right();
-        let over = inside_x && over_pins(f32::from(pointer.y), floor, was_over);
+        let over = !into && inside_x && over_pins(f32::from(pointer.y), floor, was_over);
         if !over {
             if was_over {
                 with_drag(&self.window, |s| {
@@ -4845,8 +4870,17 @@ mod tests {
         ] {
             assert_eq!(inside_zone(zone, pt(x, y)), want);
         }
-        assert!(into_group_band(100.0, 36.0, 118.0) && into_group_band(100.0, 36.0, 106.5));
-        assert!(!into_group_band(100.0, 36.0, 105.0) && !into_group_band(100.0, 36.0, 131.0));
+        assert!(
+            into_group_band(100.0, 36.0, 118.0, 0.0) && into_group_band(100.0, 36.0, 106.5, 0.0)
+        );
+        assert!(
+            !into_group_band(100.0, 36.0, 105.0, 0.0) && !into_group_band(100.0, 36.0, 131.0, 0.0)
+        );
+        assert!(
+            into_group_band(100.0, 36.0, 105.5, INTO_GROUP_HYSTERESIS)
+                && into_group_band(100.0, 36.0, 130.5, INTO_GROUP_HYSTERESIS)
+                && !into_group_band(100.0, 36.0, 104.5, INTO_GROUP_HYSTERESIS)
+        );
         assert!(
             !in_split_band(px(0.), pt(0., 8.))
                 && in_split_band(px(0.), pt(0., 17.))
