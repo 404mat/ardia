@@ -54,6 +54,15 @@ holds the rest.
   runs. `scripts/ci/workflow-paths.test.mjs` keeps the trigger paths and the filters in step, follows the meadow
   check's site imports, and fails when a Linux fixture or a root test names a file its job doesn't start on. Each share restores the TSX it transpiled last time (`ardia-test-tsx-I-of-6-…`); only pushes to
   `main` save it, so pull requests add no caches. A newer push cancels the run before it, on `main` too.
+- `test:root` runs its files 12 at a time (`--test-concurrency=12` in `package.json`), so its wall time is the
+  slowest file's. A root test file stays under about 30 s on a 4-vCPU runner: shrink a script's budgets through an
+  environment variable it reads (`AC_LOCKED_SLICE` under `AC_LOCK_ROOT`, `APPCAST_DELTA_FETCH_PAUSE_SECONDS`) or an
+  options field a module takes (`stageTimeoutMs` in the Wayland smoke's `runSmoke` options, set by `waylandOptions`),
+  keeping one test on the production defaults, and split a file whose synchronous tests add up past that into
+  several `*.test.mjs` files sharing a `*-fixtures.mjs` module (`guard-git`, `ci-status`, `smoke-gpui`). Node runs
+  the tests in one file one after another, and a test that blocks on `spawnSync` never overlaps another even in a
+  concurrent `describe`. Node sorts the files it runs by path, so their order in `test:root` doesn't decide which
+  start first.
 - `conventions.yml` runs the conventions check (`.agents/guides/conventions.md` › The check) on every pull request and every
   push to `main`, with no paths filter and no install, so a file in a folder no other workflow watches is checked
   too. `expiring-skips.yml` runs its expiry part every Monday and lists skips past their date, as warnings, in the

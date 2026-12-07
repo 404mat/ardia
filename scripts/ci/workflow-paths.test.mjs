@@ -173,7 +173,8 @@ test("Linux engine fixtures start on every repository file its fixture suites re
 
 test("the repository job starts on every test test:root runs and every repository file those tests name", () => {
   const script = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).scripts["test:root"];
-  const globs = script.split("--test")[1].trim().split(/\s+/).map((token) => token.replace(/^"|"$/g, ""));
+  const tokens = script.trim().split(/\s+/);
+  const globs = tokens.slice(tokens.indexOf("--test") + 1).filter((token) => !token.startsWith("-")).map((token) => token.replace(/^"|"$/g, ""));
   const repo = changeFilters(workflow("checks.yml")).repo;
   const runs = globs.flatMap((glob) => {
     const fixed = glob.split("/").findIndex((part) => part.includes("*"));

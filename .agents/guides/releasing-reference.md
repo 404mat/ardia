@@ -462,7 +462,10 @@ feed, so it can pass while the real run would stop.
 `APPCAST_DELTAS` changes it, the repository variable of the same name in CI, and 0 turns deltas off with a warning). A
 stable builds deltas from earlier stables only, since stable copies only ever run a stable; a nightly from the newest
 releases of either channel, since nightly copies run both. It downloads each from its GitHub release within one time
-budget (`APPCAST_DELTA_FETCH_SECONDS`, 30 min: up to 3 attempts per zip, each given only what's left of it), each into
+budget (`APPCAST_DELTA_FETCH_SECONDS`, 30 min: up to 3 attempts per zip, each given only what's left of it and started
+only with at least `APPCAST_DELTA_FETCH_MIN_SECONDS` (30, 1 or more) left; a failed attempt pauses
+`APPCAST_DELTA_FETCH_PAUSE_SECONDS` (5) before the next only while at least the minimum plus the pause remain; all three
+are whole decimal seconds, at most a day), each into
 its own folder, and keeps it only if its length matches the appcast's and the appcast's EdDSA signature (strict base64
 of 64 bytes, or the zip is skipped unread) verifies with the exported app's own `SUPublicEDKey` (`ed25519.swift`). A zip
 named like the new one, or one already staged, is skipped; without the app's key nothing is downloaded. It then builds

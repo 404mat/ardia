@@ -15,6 +15,15 @@ delta_count="${APPCAST_DELTAS:-3}"
 sparkle_key_file_ok "$key" || exit 1
 case "$delta_count" in '' | *[!0-9]*) die "APPCAST_DELTAS is a whole number of deltas, got '$delta_count'" ;; esac
 case "${APPCAST_CROSS_APP_DELTAS:-build}" in build | skip) ;; *) die "APPCAST_CROSS_APP_DELTAS is build or skip, got '$APPCAST_CROSS_APP_DELTAS'" ;; esac
+whole_seconds() {
+  local name="$1" fallback="$2" least="$3" most="$4" value
+  value="${!name:-$fallback}"
+  [[ "$value" =~ ^[0-9]{1,9}$ ]] && ((10#$value >= least && 10#$value <= most)) || die "$name is a whole number of seconds from $least to $most, got '$value'"
+  printf -v "$5" '%d' "$((10#$value))"
+}
+whole_seconds APPCAST_DELTA_FETCH_SECONDS 1800 0 86400 fetch_seconds
+whole_seconds APPCAST_DELTA_FETCH_MIN_SECONDS 30 1 86400 fetch_min
+whole_seconds APPCAST_DELTA_FETCH_PAUSE_SECONDS 5 0 86400 fetch_pause
 case "${APPCAST_DELTA_JOBS:-1}" in '' | *[!0-9]* | 0) die "APPCAST_DELTA_JOBS is a whole number of deltas built at once, 1 or more, got '$APPCAST_DELTA_JOBS'" ;; esac
 
 annotate() {
@@ -84,7 +93,7 @@ base_zips=()
 skipped_bases=()
 public_key=""
 ed25519=""
-fetch_deadline=$((SECONDS + ${APPCAST_DELTA_FETCH_SECONDS:-1800}))
+fetch_deadline=$((SECONDS + fetch_seconds))
 if [ "$delta_count" = 0 ]; then
   annotate warning "APPCAST_DELTAS=0: $version ships without Sparkle deltas, so every update downloads the whole zip"
 elif [ ! -s "$base_feed" ]; then
@@ -108,15 +117,15 @@ else
     fetched=0
     for attempt in 1 2 3; do
       budget=$((fetch_deadline - SECONDS))
-      [ "$budget" -ge 30 ] || break
+      [ "$budget" -ge "$fetch_min" ] || break
       if curl -fsSL --connect-timeout 20 --max-time "$budget" -o "$base_zip" "$base_url"; then
         fetched=1
         break
       fi
-      [ "$attempt" = 3 ] || [ $((fetch_deadline - SECONDS)) -lt 35 ] || sleep 5
+      [ "$attempt" = 3 ] || [ $((fetch_deadline - SECONDS - fetch_min)) -lt "$fetch_pause" ] || sleep "$fetch_pause"
     done
     if [ "$fetched" = 0 ]; then
-      if [ $((fetch_deadline - SECONDS)) -lt 30 ]; then
+      if [ $((fetch_deadline - SECONDS)) -lt "$fetch_min" ]; then
         annotate warning "out of time for earlier zips (APPCAST_DELTA_FETCH_SECONDS): no delta from build $base_build"
       else
         annotate warning "couldn't download build $base_build ($base_url) to build a delta from"
