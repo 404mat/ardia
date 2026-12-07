@@ -280,6 +280,7 @@ pub struct DragState {
     pub preview: Option<Preview>,
     pub tiles: Option<Bounds<Pixels>>,
     pub tiles_floor: f32,
+    pub tiles_scroll: Option<f32>,
     pub list_top: Option<f32>,
     pub pinned_tail: Option<f32>,
     pub pin_zone: bool,
@@ -1101,19 +1102,11 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
             && crate::sidebar::pinned_shown()
             && s.kind != Some(DragKind::Group)
             && !drags_split(s)
-            && s.tiles.is_some_and(|b| {
-                if s.pin_zone {
-                    inside_zone(b, pointer)
-                } else {
-                    pointer.x >= b.origin.x
-                        && pointer.x <= b.right()
-                        && over_pins(y, f32::from(b.bottom()) + s.tiles_floor, s.over_tiles)
-                }
-            });
+            && over_grid(s, pointer, s.over_tiles);
         let split_over_tiles = !away
             && crate::sidebar::pinned_shown()
             && drags_split(s)
-            && split_over_grid(s, pointer, y);
+            && over_grid(s, pointer, false);
         let collapse = (s.kind == Some(DragKind::Row) && s.source.is_some())
             || s.kind == Some(DragKind::Group);
         let mut armed: Option<(TabId, SplitHalf)> = None;
@@ -1399,14 +1392,21 @@ pub fn in_split_band(row_top: Pixels, pointer: Point<Pixels>) -> bool {
     pointer.y > row_top + height * 0.25 && pointer.y < row_top + height * 0.75
 }
 
-fn split_over_grid(s: &DragState, pointer: Point<Pixels>, y: f32) -> bool {
+fn over_grid(s: &DragState, pointer: Point<Pixels>, was_over: bool) -> bool {
     s.tiles.is_some_and(|b| {
         if s.pin_zone {
             inside_zone(b, pointer)
         } else {
             pointer.x >= b.origin.x
                 && pointer.x <= b.right()
-                && over_pins(y, f32::from(b.bottom()) + s.tiles_floor, false)
+                && over_pins(
+                    f32::from(pointer.y),
+                    f32::from(b.bottom())
+                        + s.tiles_floor
+                        + s.tiles_scroll
+                            .map_or(0.0, |offset| s.scroll_shift_now() - offset),
+                    was_over,
+                )
         }
     })
 }
@@ -3235,6 +3235,7 @@ pub struct GridTarget {
     pub can_folder: Rc<HashSet<TabId>>,
     pub current: bool,
     pub floor: f32,
+    pub scrolls: bool,
 }
 
 fn index_head(heads: &[(TabId, bool)], gap: Option<usize>, slot: usize) -> Option<TabId> {
@@ -3293,6 +3294,7 @@ impl GridTarget {
         with_drag(&self.window, |s| {
             s.tiles = Some(bounds);
             s.tiles_floor = floor;
+            s.tiles_scroll = self.scrolls.then(|| s.scroll_shift_now());
             s.pin_zone = false;
             s.tile_target = Some(width);
         });
@@ -3302,10 +3304,12 @@ impl GridTarget {
         }) {
             return;
         }
-        let (was_over, into) = with_drag(&self.window, |s| (s.over_tiles, s.into.is_some()));
-        let floor = f32::from(bounds.bottom()) + floor;
-        let inside_x = pointer.x >= bounds.origin.x && pointer.x <= bounds.right();
-        let over = !into && inside_x && over_pins(f32::from(pointer.y), floor, was_over);
+        let (was_over, over) = with_drag(&self.window, |s| {
+            (
+                s.over_tiles,
+                s.into.is_none() && over_grid(s, pointer, s.over_tiles),
+            )
+        });
         if !over {
             if was_over {
                 with_drag(&self.window, |s| {

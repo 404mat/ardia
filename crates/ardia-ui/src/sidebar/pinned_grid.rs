@@ -1225,6 +1225,7 @@ pub fn pinned_grid(
     tiles: &[Arc<Tab>],
     inner_width: f32,
     floor: f32,
+    scrolls: bool,
 ) -> AnyElement {
     let glass_group = pinned_grid_glass_group(profile.as_str());
     let balanced = c.state.settings.balanced_top_apps;
@@ -1293,6 +1294,7 @@ pub fn pinned_grid(
         can_folder,
         current: drops.current,
         floor,
+        scrolls,
     };
     let drop_ctx = drops.clone();
     if cells.is_empty() && gap_at.is_none() {
