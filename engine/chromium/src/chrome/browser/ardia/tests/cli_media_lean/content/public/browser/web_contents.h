@@ -207,6 +207,8 @@ class WebContents {
   bool destroyed = false;
   bool loading = false;
   Visibility visibility = Visibility::VISIBLE;
+  GURL visible_url;
+  GURL committed_url;
   std::vector<WebContentsObserver*> observers;
   std::map<std::type_index, std::unique_ptr<UserDataHolder>> user_data;
 
@@ -221,6 +223,8 @@ class WebContents {
   }
   RenderFrameHost* GetPrimaryMainFrame() { return main_frame; }
   RenderWidgetHostView* GetRenderWidgetHostView() { return &view; }
+  const GURL& GetVisibleURL() const { return visible_url; }
+  const GURL& GetLastCommittedURL() const { return committed_url; }
   bool IsBeingDestroyed() const { return destroyed; }
   bool IsLoading() const { return loading; }
   Visibility GetVisibility() const { return visibility; }

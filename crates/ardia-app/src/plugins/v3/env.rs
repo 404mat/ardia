@@ -133,6 +133,21 @@ pub fn shape_opened(
         close(session);
         return Err(FILE_ACCESS_UNCONFIRMED.into());
     }
+    let (Some(visible), Some(committed)) = (
+        opened.get("visibleUrl").and_then(Value::as_str),
+        opened.get("committedUrl").and_then(Value::as_str),
+    ) else {
+        close(session);
+        return Err(FILE_ACCESS_UNCONFIRMED.into());
+    };
+    if shows_local_file(visible) || shows_local_file(committed) {
+        close(session);
+        return Err(LOCAL_FILE_TAB.into());
+    }
+    if shows_privileged_page(visible) || shows_privileged_page(committed) {
+        close(session);
+        return Err(PRIVILEGED_PAGE_TAB.into());
+    }
     Ok(json!({
         "session": session,
         "targetId": opened.get("targetId").cloned().unwrap_or(Value::Null),
@@ -338,6 +353,9 @@ mod tests {
             json!({ "session": 7, "targetId": "t" }),
             json!({ "session": 7, "targetId": "t", "localFiles": true }),
             json!({ "session": 7, "targetId": "t", "localFiles": "false" }),
+            json!({ "session": 7, "targetId": "t", "localFiles": false }),
+            json!({ "session": 7, "targetId": "t", "localFiles": false, "visibleUrl": "https://example.com/" }),
+            json!({ "session": 7, "targetId": "t", "localFiles": false, "committedUrl": "https://example.com/" }),
         ] {
             let mut closed = None;
             let shaped = shape_opened(&reply, "p".into(), |session| closed = Some(session));
@@ -350,7 +368,13 @@ mod tests {
         }
         let mut closed = None;
         let shaped = shape_opened(
-            &json!({ "session": 7, "targetId": "t", "localFiles": false }),
+            &json!({
+                "session": 7,
+                "targetId": "t",
+                "localFiles": false,
+                "visibleUrl": "https://example.com/",
+                "committedUrl": "https://example.com/"
+            }),
             "p".into(),
             |session| closed = Some(session),
         );
@@ -362,6 +386,54 @@ mod tests {
         let mut closed = None;
         assert!(shape_opened(&json!({}), "p".into(), |session| closed = Some(session)).is_err());
         assert_eq!(closed, None);
+    }
+
+    #[test]
+    fn stale_tab_state_still_closes_and_refuses_privileged_or_file_live_targets() {
+        let normal = ProfileId::default_profile();
+        let stale = tab(normal, "https://example.com/");
+        assert_eq!(open_refusal(Some(&stale)), None);
+
+        for (visible, committed, expected) in [
+            (
+                "chrome-extension://abcdefghijklmnopabcdefghijklmnop/bg.html",
+                "https://example.com/",
+                PRIVILEGED_PAGE_TAB,
+            ),
+            (
+                "https://example.com/",
+                "chrome-extension://abcdefghijklmnopabcdefghijklmnop/bg.html",
+                PRIVILEGED_PAGE_TAB,
+            ),
+            (
+                "ardia://settings",
+                "https://example.com/",
+                PRIVILEGED_PAGE_TAB,
+            ),
+            (
+                "https://example.com/",
+                "devtools://devtools/bundled/inspector.html",
+                PRIVILEGED_PAGE_TAB,
+            ),
+            ("https://example.com/", "file:///etc/passwd", LOCAL_FILE_TAB),
+            ("file:///etc/passwd", "https://example.com/", LOCAL_FILE_TAB),
+        ] {
+            let mut closed = None;
+            let reply = json!({
+                "session": 11,
+                "targetId": "t",
+                "localFiles": false,
+                "visibleUrl": visible,
+                "committedUrl": committed,
+            });
+            let shaped = shape_opened(&reply, "p".into(), |session| closed = Some(session));
+            assert_eq!(shaped, Err(expected.to_owned()), "{visible} / {committed}");
+            assert_eq!(
+                closed,
+                Some(11),
+                "stale tab attach must close refused live target: {visible} / {committed}"
+            );
+        }
     }
 
     #[test]

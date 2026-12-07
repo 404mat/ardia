@@ -80,8 +80,27 @@ int CancelAllCliOps() {
 std::optional<std::string> CliTabRefusal(content::WebContents*) { return std::nullopt; }
 bool CliFrameRefused(content::RenderFrameHost*) { return false; }
 bool CliAnyFrameRefused(content::WebContents*) { return g_any_frame_refused; }
-bool CliShowsLocalFile(content::WebContents*) { return false; }
-bool CliRefusedUrl(const GURL&) { return false; }
+bool CliShowsLocalFile(content::WebContents* contents) {
+  return contents && !contents->IsBeingDestroyed() &&
+         (contents->GetVisibleURL().SchemeIsFile() ||
+          contents->GetLastCommittedURL().SchemeIsFile());
+}
+bool CliRefusedUrl(const GURL& url) {
+  return url.SchemeIs("chrome") || url.SchemeIs("chrome-untrusted") ||
+         url.SchemeIs("devtools") || url.SchemeIs("chrome-search");
+}
+bool CliPluginRefusedUrl(const GURL& url) {
+  return CliRefusedUrl(url) || url.SchemeIs("ardia") ||
+         url.SchemeIs("chrome-native") || url.SchemeIs("chrome-extension") ||
+         url.SchemeIs("view-source") || url.SchemeIs("javascript") ||
+         url.SchemeIs("filesystem") || url.SchemeIs("blob") ||
+         url.SchemeIs("data");
+}
+bool CliShowsPluginRefusedUrl(content::WebContents* contents) {
+  return contents && !contents->IsBeingDestroyed() &&
+         (CliPluginRefusedUrl(contents->GetVisibleURL()) ||
+          CliPluginRefusedUrl(contents->GetLastCommittedURL()));
+}
 bool CliRemoteDebuggingAllowed() { return true; }
 bool ValidCliOwner(std::string_view) { return true; }
 CliPolicyWatch::CliPolicyWatch(content::WebContents*, base::RepeatingClosure changed)
@@ -1333,6 +1352,69 @@ void TestFastWebpEncode() {
   base::OneShotTimer::ClearAll();
 }
 
+void TestPluginDevtoolsOpenChecksLiveUrls() {
+  content::RenderFrameHost main_rfh;
+  content::WebContents contents;
+  contents.main_frame = &main_rfh;
+  main_rfh.contents = &contents;
+  content::DevToolsAgentHost host;
+  host.contents = &contents;
+  content::DevToolsAgentHost::g_instance = &host;
+  ardia::StubTab() = &contents;
+  ardia::CdpSession::Forwarded().clear();
+
+  contents.visible_url =
+      GURL("chrome-extension://abcdefghijklmnopabcdefghijklmnop/bg.html");
+  contents.committed_url = GURL("https://example.com/");
+  {
+    std::optional<std::string> err;
+    ardia::ArgsCall open;
+    open.args_.Set("owner", std::string("plugin-owner"))
+        .Set("tab", 42)
+        .Set("scope", std::string("full"))
+        .Set("localFiles", false);
+    open.reply_.on_err = [&](std::string msg) { err = std::move(msg); };
+    ac_cli_devtools_open(open);
+    CHECK(err.has_value());
+  }
+
+  contents.visible_url = GURL("https://example.com/");
+  contents.committed_url = GURL("ardia://settings");
+  {
+    std::optional<std::string> err;
+    ardia::ArgsCall open;
+    open.args_.Set("owner", std::string("plugin-owner"))
+        .Set("tab", 42)
+        .Set("scope", std::string("full"))
+        .Set("localFiles", false);
+    open.reply_.on_err = [&](std::string msg) { err = std::move(msg); };
+    ac_cli_devtools_open(open);
+    CHECK(err.has_value());
+  }
+
+  contents.visible_url = GURL("https://example.com/a");
+  contents.committed_url = GURL("https://example.com/b");
+  {
+    std::optional<base::DictValue> ok;
+    ardia::ArgsCall open;
+    open.args_.Set("owner", std::string("plugin-owner"))
+        .Set("tab", 42)
+        .Set("scope", std::string("full"))
+        .Set("localFiles", false);
+    open.reply_.on_ok = [&](base::DictValue v) { ok = std::move(v); };
+    ac_cli_devtools_open(open);
+    CHECK(ok.has_value());
+    CHECK(*ok->FindString("visibleUrl") == "https://example.com/a");
+    CHECK(*ok->FindString("committedUrl") == "https://example.com/b");
+    CHECK(ok->FindBool("localFiles") == false);
+  }
+
+  ardia::CloseAllCliDevToolsSessions();
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+  ardia::StubTab() = nullptr;
+  content::DevToolsAgentHost::g_instance = nullptr;
+}
+
 }
 
 void TestConcurrentMaxSizeScreenshotsShareOneBudget();
@@ -1343,6 +1425,7 @@ void TestAQueuedReuseThatWasResizedAsksForAFreshFrame();
 void TestADeadWaiterAtTheHeadNeverStallsTheQueue();
 
 int main() {
+  TestPluginDevtoolsOpenChecksLiveUrls();
   TestScreenshotMaxEdgeAndFreshFrame();
   TestScreenshotWebpQueueCapAndDeadline();
   TestFastWebpEncode();

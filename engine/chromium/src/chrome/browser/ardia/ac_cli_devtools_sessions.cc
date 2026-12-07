@@ -39,6 +39,8 @@ constexpr size_t kMaxSocketScreenshotBytes = kMaxSocketEventBytes - 1024;
 constexpr char kReplyTooLarge[] = "reply_too_large";
 constexpr char kLocalFileTab[] =
     "this tab shows a file on this computer, which this session can't read";
+constexpr char kPrivilegedPageTab[] =
+    "DevTools can't open on a browser or internal Ardia page";
 
 constexpr std::array<std::string_view, 18> kInspectionMethods = {
     "Tracing.start",
@@ -170,6 +172,11 @@ class CliSession : public content::WebContentsObserver {
       out.Error(kLocalFileTab);
       return ReachedLocalFile();
     }
+    if (reached_privileged_url_ ||
+        (!allow_file_pages_ && CliShowsPluginRefusedUrl(contents))) {
+      out.Error(kPrivilegedPageTab);
+      return ReachedPrivilegedUrl();
+    }
     if (method == "Page.captureScreenshot" && CliAnyFrameRefused(contents)) {
       return out.Error("a frame in this tab can't be captured");
     }
@@ -201,6 +208,9 @@ class CliSession : public content::WebContentsObserver {
       content::NavigationHandle* navigation) override {
     if (!allow_file_pages_ && navigation->GetURL().SchemeIsFile()) {
       ReachedLocalFile();
+    } else if (!allow_file_pages_ &&
+               CliPluginRefusedUrl(navigation->GetURL())) {
+      ReachedPrivilegedUrl();
     }
   }
 
@@ -208,6 +218,9 @@ class CliSession : public content::WebContentsObserver {
     if (!allow_file_pages_ && navigation->HasCommitted() &&
         navigation->GetURL().SchemeIsFile()) {
       ReachedLocalFile();
+    } else if (!allow_file_pages_ && navigation->HasCommitted() &&
+               CliPluginRefusedUrl(navigation->GetURL())) {
+      ReachedPrivilegedUrl();
     }
   }
 
@@ -221,6 +234,17 @@ class CliSession : public content::WebContentsObserver {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(&EndSession, id_, std::string("local-file")));
+  }
+
+  void ReachedPrivilegedUrl() {
+    if (reached_privileged_url_) {
+      return;
+    }
+    reached_privileged_url_ = true;
+    ++CliCounts().refused;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&EndSession, id_, std::string("privileged-page")));
   }
 
   void Forward(const std::string& method,
@@ -304,7 +328,7 @@ class CliSession : public content::WebContentsObserver {
              const std::string& child,
              size_t bytes,
              bool cut) {
-    if (reached_local_file_) {
+    if (reached_local_file_ || reached_privileged_url_) {
       return;
     }
     ++CliCounts().session_events;
@@ -333,6 +357,7 @@ class CliSession : public content::WebContentsObserver {
   bool full_;
   bool allow_file_pages_;
   bool reached_local_file_ = false;
+  bool reached_privileged_url_ = false;
   std::unique_ptr<CdpSession> cdp_;
   base::ScopedClosureRunner drawing_;
   std::unique_ptr<CliPolicyWatch> policy_;
@@ -421,6 +446,10 @@ AC_ARGS_CALL(ac_cli_devtools_open) {
     ++ardia::CliCounts().sessions_refused;
     return out.Error(ardia::kLocalFileTab);
   }
+  if (!allow_file_pages && ardia::CliShowsPluginRefusedUrl(contents)) {
+    ++ardia::CliCounts().sessions_refused;
+    return out.Error(ardia::kPrivilegedPageTab);
+  }
   size_t owned = 0;
   for (const auto& [id, session] : ardia::Sessions()) {
     if (session->owner() == owner) {
@@ -459,7 +488,9 @@ AC_ARGS_CALL(ac_cli_devtools_open) {
                     content::DevToolsAgentHost::GetOrCreateFor(contents)
                         ->GetId())
                .Set("scope", scope)
-               .Set("localFiles", local_files));
+               .Set("localFiles", local_files)
+               .Set("visibleUrl", contents->GetVisibleURL().spec())
+               .Set("committedUrl", contents->GetLastCommittedURL().spec()));
 }
 
 AC_ARGS_CALL(ac_cli_devtools_send) {
