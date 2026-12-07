@@ -747,6 +747,9 @@ pub const ROWS: &[Row] = &[
     row("general.suggestWhileTyping", General, "Search", "Suggest while typing", Checklist(SUGGEST))
         .says("Searches and pages from your history.")
         .keys("autocomplete show search suggestions history visited pages browsing history command bar omnibox search suggestions history suggestions"),
+    row("general.bangs", General, "Search", "Bangs", Toggle("bangs"))
+        .says("Typing !w or !yt searches that site. Turn off to send them to your search engine.")
+        .keys("bang !bang duckduckgo bangs kagi bangs shortcuts exclamation mark let the search engine handle bangs"),
     row("general.showSelectionSearch", General, "Search", "Search button on selected text", Toggle("showSelectionSearch"))
         .says("Shows a Search button over text you select.")
         .keys("selection selected text popover popup highlight show search button when selecting text"),

@@ -1034,6 +1034,7 @@ impl CommandPanel {
             .and_then(|scope| scope.engine_id.as_ref())
             .and_then(|id| state.search_engines().into_iter().find(|e| &e.id == id));
         let bangs = Bangs::bundled_for(&self.typed)
+            .filter(|_| state.settings.bangs)
             .map(|bangs| bangs.with_custom(&state.settings.custom_search_engines));
         let active = state.shown_page(window.as_str());
         let current_tab: Option<&TabId> = active.map(|t| &t.id).filter(|_| self.new_tab.is_none());
@@ -1048,7 +1049,7 @@ impl CommandPanel {
         options.bangs = bangs.as_ref();
         options.switch_to_open_tab = true;
         options.scope = self.scope.as_ref();
-        let sections = self.provider_sections();
+        let sections = self.provider_sections(state.settings.bangs);
         options.providers = &sections;
         options.extensions = &self.extensions;
         if self.remote_fits_typed() && !self.in_custom_site_scope() {
@@ -1441,7 +1442,7 @@ impl CommandPanel {
         }
     }
 
-    fn provider_targets(&self) -> Vec<&ActiveProvider> {
+    fn provider_targets(&self, bangs: bool) -> Vec<&ActiveProvider> {
         let query = self.typed.trim();
         if let Some(scope) = &self.scope {
             return match &scope.provider_id {
@@ -1449,10 +1450,9 @@ impl CommandPanel {
                 None => Vec::new(),
             };
         }
-        if query.is_empty()
-            || query.starts_with('?')
-            || Bangs::bundled_for(query).is_some_and(|bangs| bangs.find(query).is_some())
-        {
+        let bang =
+            bangs && Bangs::bundled_for(query).is_some_and(|bangs| bangs.find(query).is_some());
+        if query.is_empty() || query.starts_with('?') || bang {
             return Vec::new();
         }
         self.providers
@@ -1461,9 +1461,9 @@ impl CommandPanel {
             .collect()
     }
 
-    fn provider_sections(&self) -> Vec<ProviderSection> {
+    fn provider_sections(&self, bangs: bool) -> Vec<ProviderSection> {
         let query = self.typed.trim();
-        self.provider_targets()
+        self.provider_targets(bangs)
             .into_iter()
             .map(|p| {
                 let mut rows = match &p.source {
@@ -1488,7 +1488,7 @@ impl CommandPanel {
             .collect()
     }
 
-    pub fn provider_requests(&self) -> Vec<(String, String, ProviderQuery)> {
+    pub fn provider_requests(&self, bangs: bool) -> Vec<(String, String, ProviderQuery)> {
         let query = self.typed.trim();
         let scoped = self.scope.as_ref().is_some_and(|s| s.provider_id.is_some());
         if self.waiting_for_keyword()
@@ -1497,7 +1497,7 @@ impl CommandPanel {
         {
             return Vec::new();
         }
-        self.provider_targets()
+        self.provider_targets(bangs)
             .into_iter()
             .filter_map(|p| match &p.source {
                 ProviderSource::Plugin => {
@@ -1643,7 +1643,8 @@ impl CommandPanel {
         {
             return None;
         }
-        if let Some(bangs) = Bangs::bundled_for(query)
+        if state.settings.bangs
+            && let Some(bangs) = Bangs::bundled_for(query)
             && bangs
                 .with_custom(&state.settings.custom_search_engines)
                 .find(query)
@@ -2197,6 +2198,84 @@ mod tests {
             view.panel().chosen(),
             Some(Suggestion::Action { id, .. }) if id == "newTab"
         )));
+    }
+
+    fn bang_world(bangs: bool) -> (BrowserState, WindowId) {
+        use ardia_state::ids::ProfileId;
+        use ardia_state::windows::BrowserWindow;
+        let mut state = BrowserState::default();
+        Arc::make_mut(&mut state.settings).bangs = bangs;
+        let window = WindowId::from("w");
+        let profile = ProfileId::from(ardia_state::ids::DEFAULT_PROFILE_ID);
+        Arc::make_mut(&mut state.windows).insert(
+            window.clone(),
+            Arc::new(BrowserWindow::new(
+                window.clone(),
+                ardia_state::windows::WindowKind::Main,
+                profile,
+                0,
+            )),
+        );
+        (state, window)
+    }
+
+    fn top_row(
+        panel: &mut CommandPanel,
+        state: &BrowserState,
+        window: &WindowId,
+        text: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> Suggestion {
+        panel.typed = text.into();
+        let indexed = cx
+            .update(|cx| panel.prepare_suggestions(state, window, cx))
+            .expect("an index");
+        panel
+            .suggest(state, window, false, 0, &indexed.index)
+            .items
+            .into_iter()
+            .next()
+            .expect("a row")
+    }
+
+    #[gpui::test]
+    fn with_bangs_off_a_bang_goes_to_the_search_engine_as_typed(cx: &mut gpui::TestAppContext) {
+        let typed = ["!gpt test", "test !gpt", "!w Ada Lovelace"];
+        let (state, window) = bang_world(true);
+        let engine = state.default_search_engine();
+        let mut panel = cx.update(CommandPanel::new);
+        for text in typed {
+            let Suggestion::Search { bang, url, .. } =
+                top_row(&mut panel, &state, &window, text, cx)
+            else {
+                panic!("{text} isn't a search")
+            };
+            assert!(bang, "{text}");
+            assert_ne!(url, engine.search_url(text), "{text}");
+        }
+        for text in ["!gpt test", "test !gpt"] {
+            let row = top_row(&mut panel, &state, &window, text, cx);
+            assert_eq!(row.url(), Some("https://www.google.pt/search?q=test"));
+        }
+        let Suggestion::Search { bang, query, .. } =
+            top_row(&mut panel, &state, &window, "?!gpt test", cx)
+        else {
+            panic!("?!gpt test isn't a search")
+        };
+        assert!(!bang && query == "!gpt test");
+        let (state, window) = bang_world(false);
+        let engine = state.default_search_engine();
+        for text in typed {
+            let Suggestion::Search {
+                bang, query, url, ..
+            } = top_row(&mut panel, &state, &window, text, cx)
+            else {
+                panic!("{text} isn't a search")
+            };
+            assert!(!bang, "{text}");
+            assert_eq!(query, text);
+            assert_eq!(url, engine.search_url(text));
+        }
     }
 
     #[gpui::test]
