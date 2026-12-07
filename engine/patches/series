@@ -19,6 +19,7 @@ chromium chromium-device-chooser-hook.patch
 chromium chromium-media-access-hook.patch
 chromium chromium-cast-dialog-hook.patch
 chromium chromium-side-panel-hook.patch
+chromium chromium-page-prompt-hooks.patch
 chromium chromium-ntp-promo-without-side-panel.patch
 chromium chromium-storage-pressure-bubble-without-browser-view.patch
 chromium chromium-remoting-dialog-without-browser-view.patch
@@ -38,7 +39,7 @@ chromium chromium-fullscreen-ignores-own-capture.patch
 chromium chromium-device-emulation-size-reset.patch
 chromium chromium-devtools-find-detach-keeps-selection.patch
 chromium chromium-extension-install-prompt-hook.patch
-chromium chromium-linux-action-popup-hook.patch linux,win
+chromium chromium-action-popup-hook.patch
 chromium chromium-linux-settings-overrides.patch linux,win
 chromium chromium-linux-native-messaging-hosts.patch linux
 chromium chromium-linux-extension-keybindings.patch linux,win

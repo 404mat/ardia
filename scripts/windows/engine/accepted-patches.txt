@@ -8,6 +8,7 @@ chromium-device-chooser-hook.patch
 chromium-media-access-hook.patch
 chromium-cast-dialog-hook.patch
 chromium-side-panel-hook.patch
+chromium-page-prompt-hooks.patch
 chromium-ntp-promo-without-side-panel.patch
 chromium-storage-pressure-bubble-without-browser-view.patch
 chromium-remoting-dialog-without-browser-view.patch
@@ -24,7 +25,7 @@ chromium-fullscreen-ignores-own-capture.patch
 chromium-device-emulation-size-reset.patch
 chromium-devtools-find-detach-keeps-selection.patch
 chromium-extension-install-prompt-hook.patch
-chromium-linux-action-popup-hook.patch
+chromium-action-popup-hook.patch
 chromium-linux-settings-overrides.patch
 chromium-linux-extension-keybindings.patch
 chromium-webstore-direct.patch
@@ -117,7 +118,6 @@ chromium-win-hosted-page-fills-window.patch
 chromium-win-hosted-no-browser-shortcuts.patch
 chromium-win-relaunch-to-app.patch
 chromium-win-reauth-app-window.patch
-chromium-win-external-protocol-dialog.patch
 chromium-win-hosted-popups-and-menus.patch
 chromium-win-strict-login-list.patch
 chromium-win-keep-every-login.patch
