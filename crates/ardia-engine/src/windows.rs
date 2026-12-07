@@ -1,6 +1,10 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, IsWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+
 use crate::desktop::{ApiTransport, ArdiaEngineApi, DesktopEngine};
 use crate::error::{EngineError, EngineResult};
 use crate::types::{EngineBackend, Rect};
@@ -12,31 +16,8 @@ pub unsafe fn from_api(api: *const ArdiaEngineApi) -> EngineResult<WindowsEngine
     DesktopEngine::new(unsafe { ApiTransport::new(api, EngineBackend::Windows) }?)
 }
 
-const WS_POPUP: u32 = 0x8000_0000;
-const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
-const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 const OFF_SCREEN: i32 = -32000;
 const LARGEST_SIDE: f64 = 16384.0;
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn CreateWindowExW(
-        ex_style: u32,
-        class_name: *const u16,
-        window_name: *const u16,
-        style: u32,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        parent: *mut c_void,
-        menu: *mut c_void,
-        instance: *mut c_void,
-        param: *const c_void,
-    ) -> *mut c_void;
-    fn DestroyWindow(window: *mut c_void) -> i32;
-    fn IsWindow(window: *mut c_void) -> i32;
-}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -92,21 +73,10 @@ pub(crate) fn destroy_hidden_window(window_handle: u64) -> EngineResult<()> {
 mod tests {
     use super::*;
 
-    #[repr(C)]
-    #[derive(Default)]
-    struct Bounds {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn IsWindowVisible(window: *mut c_void) -> i32;
-        fn GetWindowRect(window: *mut c_void, bounds: *mut Bounds) -> i32;
-        fn GetForegroundWindow() -> *mut c_void;
-    }
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowRect, IsWindowVisible,
+    };
 
     #[test]
     fn a_hidden_page_window_stays_invisible_off_screen_and_unfocused_until_destroyed() {
@@ -115,7 +85,7 @@ mod tests {
         let window = handle as usize as *mut c_void;
         assert_ne!(unsafe { IsWindow(window) }, 0);
         assert_eq!(unsafe { IsWindowVisible(window) }, 0);
-        let mut bounds = Bounds::default();
+        let mut bounds = RECT::default();
         assert_ne!(unsafe { GetWindowRect(window, &mut bounds) }, 0);
         assert_eq!((bounds.left, bounds.top), (OFF_SCREEN, OFF_SCREEN));
         assert_eq!(
