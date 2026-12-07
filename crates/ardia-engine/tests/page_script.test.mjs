@@ -1297,3 +1297,24 @@ test("a link clicked through a borrowed HTMLElement.prototype.click still report
     ["https://site.example/borrowed"],
   );
 });
+
+test("the peek handles its press and click ahead of the page's own window capture listeners", () => {
+  const env = loadPageScript();
+  env.receive("peekConfig", JSON.stringify({ modifier: "alt" }));
+  vm.runInContext(
+    `
+      globalThis.pageClicks = 0;
+      addEventListener("mouseup", (e) => e.stopImmediatePropagation(), true);
+      addEventListener("click", () => { globalThis.pageClicks += 1; }, true);
+    `,
+    env.context,
+  );
+  const link = env.createHtmlLink({ href: "/first" });
+  env.peekElement(link);
+  assert.deepEqual(
+    env.messages.filter((m) => m.kind === "peek").map((m) => m.data.url),
+    ["https://site.example/first"],
+  );
+  assert.equal(peekedLinkClick(env, link).defaultPrevented, true);
+  assert.equal(vm.runInContext("pageClicks", env.context), 0, "the page never sees the peeked click, so it can't navigate away");
+});

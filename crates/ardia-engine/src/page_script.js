@@ -1692,67 +1692,53 @@
       apply(setAttribute, a, ["download", ""]);
       apply(clickElement, a, []);
     };
-    let peekMouseUpListening = false;
-    let peekClickListening = false;
-    const stopPeekClick = () => {
-      if (!peekClickListening) return;
-      peekClickListening = false;
-      apply(unlisten, window, ["click", onPeekClick, true]);
-    };
-    const stopPeekMouseUp = () => {
-      if (!peekMouseUpListening) return;
-      peekMouseUpListening = false;
-      apply(unlisten, window, ["mouseup", onPeekMouseUp, true]);
-    };
-    const onPeekClick = guard((e) => {
-      const shown = peeked;
-      if (!shown || !e.isTrusted || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return;
-      peeked = null;
-      stopPeekClick();
-      apply(preventDefault, e, []);
-      apply(stopImmediatePropagation, e, []);
-    });
-    const onPeekMouseUp = guard((e) => {
-      const pressed = press;
-      press = null;
-      stopPeekMouseUp();
-      if (!pressed || !anyKey() || !e.isTrusted || button(e) !== 0) return;
-      const key = chosen(e) || siteKey(e);
-      if (!key) return trace("other keys", { url: pressed.url, ...keys(e) });
-      const hit = linkAt(e);
-      const moved = hypot(clientX(e) - pressed.x, clientY(e) - pressed.y);
-      if (!hit || hit.link !== pressed.link) return trace("released off the link", { url: pressed.url, moved });
-      if (!peekable(hit)) return trace("the link changed during the press", { url: hit.url, moved });
-      if (moved > PRESS_SLOP) return trace("moved too far", { url: hit.url, moved });
-      if (key === "site") {
-        if (selecting()) return trace("the click belongs to a selection", { url: hit.url });
-        siteClick = { link: hit.link, stamp: timeStamp(e) };
-        return;
-      }
-      peeked = { link: hit.link, stamp: timeStamp(e) };
-      if (!peekClickListening) {
-        peekClickListening = true;
-        apply(listen, window, ["click", onPeekClick, true]);
-      }
-      sent = { url: hit.url, at: now(), link: hit.link };
-      const scale = ratio(window);
-      send("peek", { url: hit.url, key, origin: pageOrigin, x: clientX(e) * scale, y: clientY(e) * scale, moved });
-    });
     addEventListener(
       "mousedown",
       guard((e) => {
         press = null;
         peeked = null;
         siteClick = null;
-        stopPeekMouseUp();
-        stopPeekClick();
         if (!e.isTrusted || button(e) !== 0) return;
         const hit = linkAt(e);
         if (!peekable(hit)) return;
         press = { link: hit.link, url: hit.url, x: clientX(e), y: clientY(e) };
-        peekMouseUpListening = true;
-        apply(listen, window, ["mouseup", onPeekMouseUp, true]);
         if (!anyKey()) trace("no key chosen yet", { url: hit.url, ...keys(e) });
+      }),
+      true,
+    );
+    addEventListener(
+      "mouseup",
+      guard((e) => {
+        const pressed = press;
+        press = null;
+        if (!pressed || !anyKey() || !e.isTrusted || button(e) !== 0) return;
+        const key = chosen(e) || siteKey(e);
+        if (!key) return trace("other keys", { url: pressed.url, ...keys(e) });
+        const hit = linkAt(e);
+        const moved = hypot(clientX(e) - pressed.x, clientY(e) - pressed.y);
+        if (!hit || hit.link !== pressed.link) return trace("released off the link", { url: pressed.url, moved });
+        if (!peekable(hit)) return trace("the link changed during the press", { url: hit.url, moved });
+        if (moved > PRESS_SLOP) return trace("moved too far", { url: hit.url, moved });
+        if (key === "site") {
+          if (selecting()) return trace("the click belongs to a selection", { url: hit.url });
+          siteClick = { link: hit.link, stamp: timeStamp(e) };
+          return;
+        }
+        peeked = { link: hit.link, stamp: timeStamp(e) };
+        sent = { url: hit.url, at: now(), link: hit.link };
+        const scale = ratio(window);
+        send("peek", { url: hit.url, key, origin: pageOrigin, x: clientX(e) * scale, y: clientY(e) * scale, moved });
+      }),
+      true,
+    );
+    addEventListener(
+      "click",
+      guard((e) => {
+        const shown = peeked;
+        if (!shown || !e.isTrusted || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return;
+        peeked = null;
+        apply(preventDefault, e, []);
+        apply(stopImmediatePropagation, e, []);
       }),
       true,
     );
