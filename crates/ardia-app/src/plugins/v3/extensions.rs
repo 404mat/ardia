@@ -328,7 +328,7 @@ pub fn remove_all(
         }
     }
     for entry in owned {
-        if round.hold_busy(&entry) {
+        if round.hold_busy(&entry, false) {
             continue;
         }
         if profiles.contains(&entry.profile) {

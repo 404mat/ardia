@@ -360,7 +360,7 @@ impl<'a> Round<'a> {
 
     pub fn refresh(&mut self, profile: &str, wanted: &Wanted, owned: Owned, list: &[Listed]) {
         let current = list.iter().find(|item| item.id == owned.id);
-        if current.is_some_and(|item| self.taken_over(wanted.crx, &wanted.name, item)) {
+        if current.is_some_and(|item| self.taken_over(owned.crx, &owned.name, item)) {
             let _ = self.journal.lock().forget(|known| *known != owned);
             return self.problem(profile, &wanted.name, ALREADY_HAD);
         }
@@ -461,7 +461,11 @@ impl<'a> Round<'a> {
             }
             if !entry.discard && self.journal.lock().flying_anywhere(&entry.path) {
                 self.held.insert((profile.to_owned(), entry.name.clone()));
-                self.wait_for(profile, &entry.name, entry.path.clone());
+                if wanted.iter().any(|known| known.name == entry.name) {
+                    self.wait_for(profile, &entry.name, entry.path.clone());
+                } else {
+                    self.out.waiting.insert(entry.path.clone());
+                }
                 continue;
             }
             let found = self
@@ -553,7 +557,7 @@ impl<'a> Round<'a> {
                 return;
             }
         };
-        let list = if self.reconcile_pending(profile, wanted, &list) {
+        let mut list = if self.reconcile_pending(profile, wanted, &list) {
             listed(self.host, profile).unwrap_or(list)
         } else {
             list
@@ -571,7 +575,9 @@ impl<'a> Round<'a> {
                 .cloned();
             match owned {
                 Some(owned) if list.iter().any(|listed| listed.id == owned.id) => {
-                    if owned.digest != item.digest {
+                    if owned.crx != item.crx {
+                        self.replace(profile, item, &owned, &mut list);
+                    } else if owned.digest != item.digest {
                         self.refresh(profile, item, owned, &list);
                     }
                 }

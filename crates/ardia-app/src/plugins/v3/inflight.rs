@@ -99,13 +99,43 @@ impl Round<'_> {
         self.out.waiting.insert(path);
     }
 
-    pub fn hold_busy(&mut self, owned: &Owned) -> bool {
+    pub fn hold_busy(&mut self, owned: &Owned, report: bool) -> bool {
         let path = path_text(&staged_path(self.owned_root, &owned.name, owned.crx));
         if !self.journal.lock().flying_anywhere(&path) {
             return false;
         }
-        self.wait_for(&owned.profile, &owned.name, path);
+        if report {
+            self.wait_for(&owned.profile, &owned.name, path);
+        } else {
+            self.out.waiting.insert(path);
+        }
         true
+    }
+
+    pub fn replace(&mut self, profile: &str, item: &Wanted, owned: &Owned, list: &mut Vec<Listed>) {
+        if self.hold_busy(owned, true) {
+            self.out.unsettled.insert(item.name.clone());
+            return;
+        }
+        self.remove(owned, list);
+        if self
+            .journal
+            .lock()
+            .find(self.plugin, &item.name, profile)
+            .is_some()
+        {
+            self.out.failed.push(item.name.clone());
+            return;
+        }
+        match listed(self.host, profile) {
+            Ok(fresh) => *list = fresh,
+            Err(problem) => {
+                self.out.unsettled.insert(item.name.clone());
+                self.problem(profile, &item.name, &problem);
+                return;
+            }
+        }
+        self.install(profile, item, list);
     }
 
     pub fn owe_rollback(&mut self, path: &str, loaded: &[Owned], why: &str) {
@@ -138,7 +168,7 @@ impl Round<'_> {
             .filter(|owned| wanted.iter().all(|item| item.name != owned.name))
             .collect();
         for owned in stale {
-            if !self.hold_busy(&owned) {
+            if !self.hold_busy(&owned, true) {
                 self.remove(&owned, list);
             }
         }

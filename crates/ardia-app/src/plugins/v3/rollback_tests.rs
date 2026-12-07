@@ -444,3 +444,135 @@ fn a_rollback_near_the_journal_cap_still_leaves_a_cleanup_record() {
     assert!(kept[0].discard && kept[0].expected_id.as_deref() == Some(stray.as_str()));
     assert_eq!(journal.pending().len(), fillers + 1);
 }
+
+#[test]
+fn late_same_id_crx_refresh_switches_cleanly_to_unpacked() {
+    let plugin = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    write(
+        &plugin.path().join("ext/manifest.json"),
+        r#"{"manifest_version":3,"name":"E","version":"2"}"#,
+    );
+    let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
+    staging::stage_prepared(plugin.path(), "ext", &target, |_| Ok(())).unwrap();
+    let same_id = crx::unpacked_id(&target, &target).unwrap();
+    let crx_slot = path_text(&target.with_extension("crx"));
+    let engine = FakeEngine::with_profiles(&["A"]);
+    let crx_store = format!("/profiles/A/Extensions/{same_id}/1.0");
+    engine
+        .installed
+        .lock()
+        .insert("A".into(), vec![(same_id.clone(), crx_store)]);
+    let journal = Mutex::new(Journal::load(data.path()));
+    let mut prior = owned("p", "companion", "A", &same_id);
+    prior.digest = "crx-v1".into();
+    prior.crx = true;
+    journal.lock().record(prior).unwrap();
+    journal
+        .lock()
+        .begin(Pending {
+            plugin: "p".into(),
+            name: "companion".into(),
+            profile: "A".into(),
+            expected_id: Some(same_id.clone()),
+            path: crx_slot.clone(),
+            crx: true,
+            discard: false,
+            since_ms: now_ms(),
+            digest: "crx-v2".into(),
+            landed: false,
+        })
+        .unwrap();
+    journal.lock().fly("A", &crx_slot);
+    let wanted = vec![Wanted {
+        name: "companion".into(),
+        digest: staging::digest(&target),
+        path: target.clone(),
+        crx: false,
+    }];
+
+    let deferred = extensions::sync(
+        engine.as_ref(),
+        &journal,
+        data.path(),
+        "p",
+        &wanted,
+        &BTreeSet::new(),
+    );
+    assert!(deferred.waiting.contains(&crx_slot), "{deferred:?}");
+    assert!(
+        engine
+            .calls
+            .lock()
+            .iter()
+            .all(|(_, svc)| svc == extensions::LIST)
+    );
+
+    extensions::settle_late(&journal, "A", &crx_slot, Some(&same_id)).unwrap();
+    let after = extensions::sync(
+        engine.as_ref(),
+        &journal,
+        data.path(),
+        "p",
+        &wanted,
+        &BTreeSet::new(),
+    );
+    assert!(after.problems.is_empty(), "{after:?}");
+    assert_eq!(
+        engine.installed.lock().get("A"),
+        Some(&vec![(same_id.clone(), path_text(&target))])
+    );
+    let owned_now = journal.lock().of("p");
+    assert_eq!(owned_now.len(), 1);
+    assert_eq!(owned_now[0].id, same_id);
+    assert!(!owned_now[0].crx);
+    assert!(journal.lock().pending_of("p").is_empty());
+}
+
+#[test]
+fn remove_all_defers_silently_while_an_owned_crx_refresh_is_in_flight() {
+    let data = tempfile::tempdir().unwrap();
+    let target = staging::staged_dir(data.path(), "p", "companion")
+        .unwrap()
+        .with_extension("crx");
+    let crx_slot = path_text(&target);
+    let id = fake_id("owned crx");
+    let engine = FakeEngine::with_profiles(&["A"]);
+    engine.installed.lock().insert(
+        "A".into(),
+        vec![(id.clone(), format!("/profiles/A/Extensions/{id}/1.0"))],
+    );
+    let journal = Mutex::new(Journal::load(data.path()));
+    let mut prior = owned("p", "companion", "A", &id);
+    prior.digest = "crx-v1".into();
+    prior.crx = true;
+    journal.lock().record(prior).unwrap();
+    journal
+        .lock()
+        .begin(Pending {
+            plugin: "p".into(),
+            name: "companion".into(),
+            profile: "A".into(),
+            expected_id: Some(id.clone()),
+            path: crx_slot.clone(),
+            crx: true,
+            discard: false,
+            since_ms: now_ms(),
+            digest: "crx-v2".into(),
+            landed: false,
+        })
+        .unwrap();
+    journal.lock().fly("A", &crx_slot);
+
+    let early = extensions::remove_all(engine.as_ref(), &journal, data.path(), "p");
+    assert!(early.problems.is_empty(), "{:?}", early.problems);
+    assert!(early.waiting.contains(&crx_slot), "{early:?}");
+    assert_eq!(engine.ids("A"), vec![id.clone()]);
+    assert!(journal.lock().holds("p"));
+
+    extensions::settle_late(&journal, "A", &crx_slot, Some(&id)).unwrap();
+    let done = extensions::remove_all(engine.as_ref(), &journal, data.path(), "p");
+    assert!(done.problems.is_empty(), "{:?}", done.problems);
+    assert!(engine.ids("A").is_empty());
+    assert!(!journal.lock().holds("p"));
+}
