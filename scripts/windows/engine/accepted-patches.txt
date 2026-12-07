@@ -72,6 +72,7 @@ chromium-video-super-resolution.patch
 chromium-windowless-page-screen-rects.patch
 chromium-freeze-spares-live-connections.patch
 chromium-memory-saver-pinned-tabs.patch
+chromium-embedder-discard-veto.patch
 chromium-temporary-tab-restore-hook.patch
 chromium-hosted-browsers-no-session-service.patch
 chromium-favicon-peek-without-recovery.patch
@@ -106,7 +107,6 @@ chromium-linux-unhandled-key.patch
 chromium-linux-window-minimum-size.patch
 chromium-linux-geolocation.patch
 chromium-win-rtl-unittest-domsub.patch
-chromium-win-ardia-layer-calls-mac-only.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
 chromium-win-app-message-pump.patch
 chromium-win-hosted-browser-windows.patch
@@ -121,7 +121,6 @@ chromium-win-external-protocol-dialog.patch
 chromium-win-hosted-popups-and-menus.patch
 chromium-win-strict-login-list.patch
 chromium-win-keep-every-login.patch
-chromium-win-discard-asks-the-host.patch
 chromium-win-devtools-other-clients.patch
 chromium-win-autoplay-policy.patch
 chromium-win-hosted-theme-change.patch

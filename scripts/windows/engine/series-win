@@ -1,5 +1,4 @@
 chromium chromium-win-rtl-unittest-domsub.patch
-chromium chromium-win-ardia-layer-calls-mac-only.patch
 chromium chromium-win-mac-host-sdk-any-toolchain.patch
 chromium chromium-win-app-message-pump.patch
 chromium chromium-win-hosted-browser-windows.patch
@@ -14,7 +13,6 @@ chromium chromium-win-external-protocol-dialog.patch
 chromium chromium-win-hosted-popups-and-menus.patch
 chromium chromium-win-strict-login-list.patch
 chromium chromium-win-keep-every-login.patch
-chromium chromium-win-discard-asks-the-host.patch
 chromium chromium-win-devtools-other-clients.patch
 chromium chromium-win-autoplay-policy.patch
 chromium chromium-win-hosted-theme-change.patch

@@ -100,7 +100,7 @@ chromium chromium-windowless-page-screen-rects.patch mac,win
 chromium chromium-mac-soft-navigation-time-origin.patch mac
 chromium chromium-freeze-spares-live-connections.patch
 chromium chromium-memory-saver-pinned-tabs.patch
-chromium chromium-embedder-discard-veto.patch mac
+chromium chromium-embedder-discard-veto.patch mac,win
 chromium chromium-mac-discard-keeps-pagehide.patch mac
 chromium chromium-profile-acquired-hook.patch mac
 chromium chromium-temporary-tab-restore-hook.patch

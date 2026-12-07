@@ -1,6 +1,6 @@
 --- a/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
 +++ b/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
-@@ -260,6 +260,17 @@
+@@ -282,6 +282,17 @@
  
  }  // namespace
  
@@ -18,7 +18,7 @@
  bool ShouldShowPermissionPromptEvenIfOmniboxEditedOrEmpty(
      content::WebContents* web_contents) {
    if (!web_contents) {
-@@ -292,6 +303,17 @@
+@@ -314,6 +325,17 @@
  std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPrompt(
      content::WebContents* web_contents,
      permissions::PermissionPrompt::Delegate* delegate) {
@@ -98,7 +98,7 @@
    }
 --- a/chrome/browser/ui/views/file_system_access/file_system_access_restore_permission_bubble_view.cc
 +++ b/chrome/browser/ui/views/file_system_access/file_system_access_restore_permission_bubble_view.cc
-@@ -225,10 +225,23 @@
+@@ -241,10 +241,23 @@
    std::move(callback_).Run(permissions::PermissionAction::DISMISSED);
  }
  
@@ -379,7 +379,7 @@
        kPageActionWalletReminderNoticeElementId, is_user_gesture, web_contents,
 --- a/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
 +++ b/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
-@@ -1588,8 +1588,14 @@
+@@ -1592,8 +1592,14 @@
    }
  }
  
