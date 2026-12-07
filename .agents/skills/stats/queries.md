@@ -163,8 +163,9 @@ SELECT if(APP, 'app', 'site') AS where, properties['$exception_types'] AS type,
 FROM telemetry.events WHERE event = '$exception' AND (SITE OR APP) AND timestamp > now() - INTERVAL 24 HOUR
 GROUP BY where, type, message, app_version ORDER BY 5 DESC LIMIT 30;
 -- The stack is in properties['$exception_list'] (JSON). Plain warnings/errors (not events): telemetry.logs.
--- A native crash is sent by the next launch, so $app_version is the reporting build; crashed_version and crashed_build name the build that crashed.
 ```
+
+A native crash is sent by the next launch, so `$app_version` names the build that reported it; `crashed_version` and `crashed_build` name the build that crashed, which is why the recipe prefers `crashed_version`.
 
 ## Replays
 
