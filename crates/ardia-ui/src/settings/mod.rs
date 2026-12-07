@@ -897,7 +897,7 @@ impl SettingsWindowView {
         }
         let answer = self
             .host
-            .confirm_attached(window, delete_profile_question(&name));
+            .confirm_attached(window, cx, delete_profile_question(&name));
         let host = self.host.clone();
         cx.spawn(async move |_, _| {
             if answer.await.unwrap_or(false) {

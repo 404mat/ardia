@@ -541,6 +541,43 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
 }
 
 #[test]
+fn a_toolbar_click_opens_the_popup_page_as_a_tab_when_the_engine_cannot_host_extension_views() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        extensions_engine(engine);
+        engine.set_extension_popup("alpha", Some("chrome-extension://alpha/popup.html"));
+        engine.set_extension_views_unsupported(true);
+    });
+    let window = h.window();
+    let tab = h.active();
+    h.app.extensions(&window);
+    h.app.pump();
+    let tabs_before = h
+        .app
+        .store()
+        .snapshot()
+        .view_tabs(window.as_str(), None)
+        .len();
+    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app.pump();
+    assert!(
+        h.app.extension_popup(&window).is_none(),
+        "no popover waits on a page the engine never made"
+    );
+    let state = h.app.store().snapshot();
+    let shown = state.window(window.as_str()).expect("window");
+    assert_eq!(
+        state.view_tabs(window.as_str(), None).len(),
+        tabs_before + 1,
+        "the click opens the extension's popup page instead of doing nothing"
+    );
+    let opened = state
+        .tab(shown.active_tab().expect("an active tab").as_str())
+        .expect("the opened tab");
+    assert_eq!(opened.url, "chrome-extension://alpha/popup.html");
+    assert_ne!(opened.id, tab);
+}
+
+#[test]
 fn a_toolbar_click_toggles_the_side_panel_of_an_extension_that_opens_it_on_action_click() {
     let h = Harness::new(CoordinatorConfig::default(), |engine| {
         extensions_engine(engine);

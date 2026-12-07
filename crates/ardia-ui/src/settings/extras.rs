@@ -1643,7 +1643,7 @@ fn remove_plugin(
         .and_then(|plugins| plugins.removal_identity(&name));
     let answer = view
         .host
-        .confirm_attached(window, removal_question(&detail));
+        .confirm_attached(window, cx, removal_question(&detail));
     cx.spawn(async move |this, cx| {
         if !answer.await.unwrap_or(false) {
             ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_removals_cancelled", 1);

@@ -2292,6 +2292,16 @@ impl UiHost for MockUiHost {
         receiver
     }
 
+    fn confirm_attached(
+        &self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+        question: Confirmation,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        let _ = (window, cx);
+        self.confirm_in_window(WindowId::new(crate::host::SETTINGS_WINDOW_ID), question)
+    }
+
     fn confirm_in_window(
         &self,
         window_id: WindowId,

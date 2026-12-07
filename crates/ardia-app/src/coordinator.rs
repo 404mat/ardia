@@ -5347,13 +5347,13 @@ impl UiHost for AppCoordinator {
         self.ask_in_window(&window_id, question)
     }
 
-    #[cfg(target_os = "macos")]
     fn confirm_attached(
         &self,
         window: &mut gpui::Window,
+        cx: &mut gpui::App,
         question: ardia_ui::Confirmation,
     ) -> futures::channel::oneshot::Receiver<bool> {
-        self.ask_attached(window, question)
+        self.ask_attached(window, cx, question)
     }
 
     fn clear_browsing_data(

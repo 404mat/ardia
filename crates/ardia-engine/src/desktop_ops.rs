@@ -594,6 +594,21 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         typed(&name, self.now("tab.op", self.tab_target(tab, payload))?)
     }
 
+    pub(super) fn extension_tab_query<R: DeserializeOwned>(
+        &self,
+        tab: EngineTabId,
+        method: &str,
+        mut args: Value,
+    ) -> EngineResult<R> {
+        if self.transport.speaks_v2() {
+            args["op"] = json!(method);
+            return self.tab_query(tab, args);
+        }
+        self.require_host("run an extension's toolbar action")?;
+        let (args, native) = self.tab_call(tab, method, args)?;
+        field(method, &self.sync("tab.call", args, native)?, "result")
+    }
+
     pub(super) fn prompt_op<R: DeserializeOwned>(
         &self,
         tab: EngineTabId,

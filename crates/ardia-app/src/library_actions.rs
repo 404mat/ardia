@@ -739,16 +739,24 @@ impl AppCoordinator {
         Some(reply)
     }
 
-    #[cfg(target_os = "macos")]
     pub fn ask_attached(
         &self,
         window: &mut gpui::Window,
+        cx: &mut gpui::App,
         question: Confirmation,
     ) -> oneshot::Receiver<bool> {
         if let Some(reply) = self.test_confirm(&question) {
             return reply;
         }
-        self.ask_with_parent(sheet_parent(window), question)
+        #[cfg(target_os = "macos")]
+        {
+            let _ = cx;
+            self.ask_with_parent(sheet_parent(window), question)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            ardia_ui::prompt_confirmation(window, cx, &question)
+        }
     }
 
     #[cfg(target_os = "macos")]
