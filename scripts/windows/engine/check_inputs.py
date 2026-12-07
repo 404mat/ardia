@@ -4,7 +4,6 @@ series_win.py takes them, and lists every problem with the file and line it come
 
 - the patch lists (engine/patches/series, scripts/windows/engine/series-win) parse, each patch Windows applies exists,
   and the patches Windows applies, in order, are accepted-patches.txt;
-- ardia-layer-win.patch applies to engine/chromium/src/chrome/browser/ardia without fuzz;
 - the layer's BUILD.gn has what the Windows build file is made from, the sources Windows compiles from it are
   accepted-layer-sources.txt and all exist, and every engine call in the Windows call table is defined in one of them;
 - engine/ardiacore's ac_launch_switches.cc still has what launch_switches_source() turns into the Windows copy;
@@ -85,7 +84,7 @@ def layer_sources(problems):
     text = attempt(problems, build.ardia_build_file)
     sources = attempt(problems, lambda: build.windows_sources(text)) if text is not None else None
     with tempfile.TemporaryDirectory() as scratch:
-        work = attempt(problems, lambda: build.patched_layer(os.path.join(scratch, 'ardia')))
+        work = attempt(problems, lambda: build.overlaid_layer(os.path.join(scratch, 'ardia')))
         if work is None or sources is None:
             return sources
         for rel in sources:

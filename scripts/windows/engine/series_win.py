@@ -11,14 +11,13 @@ patch on the same lines would hide it from a reverse check. Before patching, app
 the plan at the same place and with the same content, and refuses a tree an earlier plan patched (rewind reverses the
 recorded copies back to where the plans part). Of the layers, engine/chromium runs as is (its
 chrome/browser/ardia gets a Windows BUILD.gn made from the shared one (its shared sources less .mm and pip/, plus the
-portable files of its Mac block named in WINDOWS_FROM_MAC_BLOCK), the fixes in
-ardia-layer-win.patch that make its sources build on Windows, and the files under src/chrome/browser/ardia in place of
-the ones that are POSIX only), engine/ardiacore
+portable files of its Mac block named in WINDOWS_FROM_MAC_BLOCK), and the files under src/chrome/browser/ardia in place
+of the ones that are POSIX only), engine/ardiacore
 gives the hook headers the patches include and ac_launch_switches (its Mac signature check answers no),
 engine/ardiacore-desktop/src/ardia/desktop, the host layer Linux and Windows share, is copied to //ardia/desktop as is,
 the files //ardia/win's BUILD.gn and linux-hooks.gn name from engine/ardiacore-linux are copied to //ardia/linux (the
 WebUI shell of --ardia-shell=webui compiles the first as they are; linux-hooks.gn becomes //ardia/linux's BUILD.gn,
-the hook targets the taken patches depend on; with ARDIA_LINUX_COMPILE_PROBE=1 the whole Linux layer is copied and
+the hook targets the `linux,win` patches depend on; with ARDIA_LINUX_COMPILE_PROBE=1 the whole Linux layer is copied and
 linux-probe.gn's targets follow the hook targets for a compile probe, loaded only with the GN arg
 ardia_linux_compile_probe=true), and
 scripts/windows/engine/src/ardia/win (the app in the browser process, with the app's EngineApi.h and a generated table
@@ -43,7 +42,6 @@ WIN_PATCHES = os.path.join(HERE, 'patches')
 HOOK_HEADERS = ['ardia/core/ac_hooks.h', 'ardia/core/ac_content_hooks.h', 'ardia/core/ac_host_visibility.h']
 ARDIA_LAYER = os.path.join(REPO, 'engine/chromium/src/chrome/browser/ardia')
 LAUNCH_SWITCHES = 'ardia/core/ac_launch_switches'
-LAYER_PATCH = os.path.join(HERE, 'ardia-layer-win.patch')
 LAYER_OVERLAY = os.path.join(HERE, 'src', 'chrome', 'browser', 'ardia')
 LINUX_LAYER = os.path.join(REPO, 'engine', 'ardiacore-linux', 'src', 'ardia', 'linux')
 DESKTOP_LAYER = os.path.join(REPO, 'engine', 'ardiacore-desktop', 'src', 'ardia', 'desktop')
@@ -315,17 +313,13 @@ def write_if_changed(path, text):
 
 
 def prepare_layer(work):
-    patched_layer(work)
+    overlaid_layer(work)
     with open(os.path.join(work, 'BUILD.gn'), 'w', encoding='utf-8') as f:
         f.write(ardia_build_file())
 
 
-def patched_layer(work):
+def overlaid_layer(work):
     shutil.copytree(ARDIA_LAYER, work)
-    p = run(['patch', '-p1', '-F0', '-s', '--no-backup-if-mismatch', '-i', LAYER_PATCH], work)
-    if p.returncode:
-        raise InputError(f'{os.path.relpath(LAYER_PATCH, REPO)} does not apply to engine/chromium/src/chrome/browser/ardia '
-                         f'without fuzz: {(p.stdout + p.stderr).strip()[:600]}')
     for rel, path in files_under(LAYER_OVERLAY).items():
         shutil.copyfile(path, os.path.join(work, rel))
     return work

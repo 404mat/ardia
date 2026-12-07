@@ -3,7 +3,7 @@ BrowserView::Show maps a hidden window inactive (maximizing it afterwards when i
 Widget::ShowInactive would otherwise drop) and leaves an already visible one alone, and BrowserView::Activate keeps
 the active-browser bookkeeping but skips the platform activation. On X11 an inactive map sets _NET_WM_USER_TIME to 0
 so the window manager doesn't focus it; Wayland compositors decide focus on map themselves. The switch is read only on
-Linux, so the code is inert where Windows applies this patch (series-win takes it).
+Linux, so the code is inert where Windows applies this patch (a `linux,win` line).
 
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc

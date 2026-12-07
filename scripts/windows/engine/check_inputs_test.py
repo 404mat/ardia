@@ -117,7 +117,7 @@ class AcceptTest(unittest.TestCase):
         before = self.accepted()
         self.declare(lambda declared: declared.update(
             trees=[tree for tree in declared['trees'] if tree != 'scripts/windows/engine'] + ['scripts/windows/engine/src'],
-            files=declared['files'] + ['scripts/windows/engine/ardia-layer-win.patch'],
+            files=declared['files'] + ['scripts/windows/engine/accepted-patches.txt'],
             excluded=['engine/patches/build/tests'], excluded_patterns=[]))
         result = self.accept()
         self.assertNotEqual(result.returncode, 0)
