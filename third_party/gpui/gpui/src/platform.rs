@@ -1494,6 +1494,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         true
     }
     #[allow(missing_docs)]
+    fn shades_foreign_windows(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn set_foreign_window_shades(&self, _shades: &[crate::ForeignWindowShade]) {}
+    #[allow(missing_docs)]
     fn wake_native_view_behind(
         &self,
         _id: crate::NativeViewId,

@@ -744,6 +744,11 @@ impl TestAppContext {
             .set_native_view_placements_shown(shown);
     }
 
+    #[allow(missing_docs)]
+    pub fn set_shades_foreign_windows(&self, window: AnyWindowHandle, shades: bool) {
+        self.test_window(window).set_shades_foreign_windows(shades);
+    }
+
     /// Returns a stream of notifications whenever the Entity is updated.
     pub fn notifications<T: 'static>(
         &mut self,

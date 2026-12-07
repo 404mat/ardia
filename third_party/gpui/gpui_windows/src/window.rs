@@ -117,6 +117,7 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) platform_window_handle: HWND,
     pub(crate) parent_hwnd: Option<HWND>,
     pub(crate) native_views: NativeViews,
+    pub(crate) foreign_shades: crate::foreign_window_shade::ForeignShades,
 }
 
 impl WindowsWindowState {
@@ -320,6 +321,7 @@ impl WindowsWindowInner {
             system_settings: WindowsSystemSettings::new(),
             parent_hwnd: context.parent_hwnd,
             native_views: NativeViews::default(),
+            foreign_shades: Default::default(),
         }))
     }
 
@@ -645,6 +647,7 @@ impl Drop for WindowsWindow {
     fn drop(&mut self) {
         self.0.dialog_owner.close();
         self.0.native_views.detach_all(self.0.hwnd);
+        self.0.foreign_shades.clear();
         crate::fast::teardown::hide_window(&self.0.state.fast_teardown, self.0.hwnd);
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
         // resulting visibility report has nothing to notify.
@@ -1231,6 +1234,14 @@ impl PlatformWindow for WindowsWindow {
         callback: Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>,
     ) {
         self.native_views.set_hit_test_callback(callback);
+    }
+
+    fn shades_foreign_windows(&self) -> bool {
+        true
+    }
+
+    fn set_foreign_window_shades(&self, shades: &[gpui::ForeignWindowShade]) {
+        self.foreign_shades.set(self.hwnd, shades);
     }
 
     fn on_native_view_focused(&self, callback: Box<dyn FnMut(NativeViewId)>) {

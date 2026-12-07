@@ -5603,6 +5603,10 @@ impl BrowserWindowView {
         }
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
         let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
+        let peek_scrim = crate::content::peek_overlay::PeekScrim::over_pages(
+            page_slots.is_some(),
+            window.shades_foreign_windows(),
+        );
         let peek_tab = state
             .shown_peek(self.window_id.as_str())
             .filter(|_| !page_full)
@@ -6150,7 +6154,13 @@ impl BrowserWindowView {
                         let rect = Rect::new(0.0, 0.0, stage_page.w, stage_page.h);
                         this.child(self.find_bar_on(&chrome, tab, rect, live))
                     });
-                this.child(peek_overlay(&chrome, tab, body.into_any_element(), shown))
+                this.child(peek_overlay(
+                    &chrome,
+                    tab,
+                    body.into_any_element(),
+                    shown,
+                    peek_scrim,
+                ))
             })
             .children(sidebar_edge.filter(|_| !root_replaced))
             .when_some(layout.peek.filter(|_| !root_replaced), |this, rect| {

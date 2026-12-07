@@ -82,7 +82,7 @@ mod visual_effect;
 pub use a11y::A11ySubtreeBuilder;
 pub use liquid_glass::PaintLiquidGlass;
 use native_view::NativeViewState;
-pub use native_view::{NativeView, NativeViewId, NativeViewInputStep};
+pub use native_view::{ForeignWindowShade, NativeView, NativeViewId, NativeViewInputStep};
 pub use visual_effect::PaintVisualEffect;
 
 use self::a11y::A11y;
@@ -1627,6 +1627,7 @@ pub struct Window {
     pub(crate) fast_layers: crate::fast::layers::WindowLayers,
     pub(crate) fast_composition: crate::fast::composition::WindowCompositionHandle,
     pub(crate) fast_popups: crate::fast::beyond_window::WindowPopups,
+    foreign_window_shades: Vec<ForeignWindowShade>,
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
@@ -2956,6 +2957,7 @@ impl Window {
             },
             fast_composition: crate::fast::composition::WindowCompositionHandle::default(),
             fast_popups: Default::default(),
+            foreign_window_shades: Vec::new(),
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
@@ -3740,6 +3742,25 @@ impl Window {
     #[allow(missing_docs)]
     pub fn native_view_placements_shown(&self) -> bool {
         self.platform_window.native_view_placements_shown()
+    }
+
+    #[allow(missing_docs)]
+    pub fn shades_foreign_windows(&self) -> bool {
+        self.platform_window.shades_foreign_windows()
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_foreign_window_shades(&mut self, shades: Vec<ForeignWindowShade>) {
+        if self.foreign_window_shades == shades {
+            return;
+        }
+        self.platform_window.set_foreign_window_shades(&shades);
+        self.foreign_window_shades = shades;
+    }
+
+    #[allow(missing_docs)]
+    pub fn foreign_window_shades(&self) -> &[ForeignWindowShade] {
+        &self.foreign_window_shades
     }
 
     #[allow(missing_docs)]

@@ -9,8 +9,8 @@ use ardia_state::omnibox::url::display_url;
 use ardia_state::tabs::Tab;
 use ardia_state::{TabId, WindowId};
 use gpui::{
-    AnyElement, App, Bounds, FontWeight, IntoElement, NativeView, ParentElement, Pixels,
-    SharedString, Styled, Window, canvas, div, prelude::*, relative,
+    AnyElement, App, Bounds, DevicePixels, FontWeight, ForeignWindowShade, IntoElement, NativeView,
+    ParentElement, Pixels, SharedString, Styled, Window, canvas, div, prelude::*, relative,
 };
 
 use crate::look::Palette;
@@ -22,6 +22,7 @@ use crate::window::chrome::{Chrome, tab_title};
 struct Measured {
     frames: Vec<(TabId, Rect)>,
     holes: Vec<(usize, PageHole)>,
+    shades: Vec<(usize, f32)>,
 }
 
 type Shared = Rc<RefCell<Measured>>;
@@ -49,7 +50,7 @@ impl PageSlots {
         OPEN_SLOTS.with_borrow_mut(|open| open.insert(window_id, Rc::clone(&slots.0)));
         let host = Arc::clone(host);
         let id = id.clone();
-        window.defer(cx, move |_, _| {
+        window.defer(cx, move |window, _| {
             OPEN_SLOTS.with_borrow_mut(|open| {
                 if open
                     .get(&window_id)
@@ -60,6 +61,9 @@ impl PageSlots {
             });
             let measured = taken.0.take();
             let holes = holes_by_tab(&measured.frames, &measured.holes);
+            if window.shades_foreign_windows() {
+                window.set_foreign_window_shades(page_shades(&measured));
+            }
             host.page_slots(id, measured.frames, holes);
         });
         Some(slots)
@@ -97,6 +101,61 @@ fn holes_by_tab(frames: &[(TabId, Rect)], holes: &[(usize, PageHole)]) -> Vec<(T
                 .map(move |(tab, _)| (tab.clone(), *hole))
         })
         .collect()
+}
+
+fn page_shades(measured: &Measured) -> Vec<ForeignWindowShade> {
+    let device = |value: f64| DevicePixels(value.round() as i32);
+    let mut shades: Vec<ForeignWindowShade> = Vec::new();
+    for (below, opacity) in &measured.shades {
+        for (tab, frame) in measured.frames.iter().take(*below) {
+            let id = shade_id(tab);
+            let bounds = Bounds {
+                origin: gpui::point(device(frame.x), device(frame.y)),
+                size: gpui::size(device(frame.width), device(frame.height)),
+            };
+            match shades.iter_mut().find(|shade| shade.id == id) {
+                Some(shade) => shade.opacity = shade.opacity.max(*opacity),
+                None => shades.push(ForeignWindowShade {
+                    id,
+                    bounds,
+                    opacity: *opacity,
+                }),
+            }
+        }
+    }
+    shades
+}
+
+fn shade_id(tab: &TabId) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    tab.hash(&mut hasher);
+    hasher.finish()
+}
+
+pub fn page_shade(opacity: f32) -> impl IntoElement {
+    let pane = crate::window::panes::drawing_pane();
+    let parts = crate::window::parts::enclosing_parts();
+    canvas(
+        move |_, window, _| {
+            if opacity.is_nan() || opacity <= 0.0 {
+                return;
+            }
+            let window_id = window.window_handle().window_id();
+            let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned())
+            else {
+                return;
+            };
+            let mut shaded = measured.borrow_mut();
+            let below = shaded.frames.len();
+            shaded.shades.push((below, opacity.min(1.0)));
+            crate::window::panes::note_hole_in(pane);
+            crate::window::parts::note_hole_in(&parts);
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 pub fn page_cover() -> impl IntoElement {
@@ -981,6 +1040,49 @@ mod tests {
         assert_eq!(covering_frame(fractional_height, 1.5), None);
         assert!(!has_area(fractional_width));
         assert_eq!(covering_frame(bounds, f32::NAN), None);
+    }
+
+    #[test]
+    fn a_shade_darkens_only_the_pages_drawn_beneath_it() {
+        let measured = Measured {
+            frames: vec![
+                (TabId::new("main"), Rect::new(0.0, 0.0, 400.0, 600.0)),
+                (TabId::new("side"), Rect::new(400.4, 0.0, 400.0, 600.0)),
+                (TabId::new("peek"), Rect::new(100.0, 120.0, 600.0, 400.0)),
+            ],
+            shades: vec![(2, 0.25), (1, 0.45)],
+            ..Default::default()
+        };
+        let shades = page_shades(&measured);
+        let shaded = shades
+            .iter()
+            .map(|shade| {
+                (
+                    shade.bounds.origin.x.0,
+                    shade.bounds.size.width.0,
+                    shade.opacity,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shaded,
+            vec![(0, 400, 0.45), (400, 400, 0.25)],
+            "the pages beneath the scrim are shaded at its opacity, the darker of two wins, and the Peek's own page never is"
+        );
+        assert_eq!(shades[0].id, shade_id(&TabId::new("main")));
+        assert_ne!(
+            shades[0].id, shades[1].id,
+            "each page keeps its own shade while its slot moves"
+        );
+    }
+
+    #[test]
+    fn nothing_is_shaded_without_a_scrim() {
+        let measured = Measured {
+            frames: vec![(TabId::new("main"), Rect::new(0.0, 0.0, 400.0, 600.0))],
+            ..Default::default()
+        };
+        assert!(page_shades(&measured).is_empty());
     }
 
     #[test]

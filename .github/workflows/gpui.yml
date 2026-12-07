@@ -412,6 +412,11 @@ jobs:
         run: |
           cargo test --locked -p gpui_windows --lib window_icon:: 2>&1 | tee "$RUNNER_TEMP/window-icon.log"
           grep -q "test result: ok. 7 passed" "$RUNNER_TEMP/window-icon.log"
+      - name: Windows foreign window shade
+        if: needs.plan.outputs.full == 'true'
+        run: |
+          cargo test --locked -p gpui_windows --lib foreign_window_shade:: -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/foreign-window-shade.log"
+          grep -q "test result: ok. 11 passed" "$RUNNER_TEMP/foreign-window-shade.log"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
