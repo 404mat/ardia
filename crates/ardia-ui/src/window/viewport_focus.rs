@@ -1,4 +1,5 @@
 use ardia_state::TabId;
+use gpui::{App, InteractiveElement, MouseButton, MouseDownEvent, Window};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewportFocus {
@@ -17,6 +18,22 @@ pub fn clicked_viewport(tab: &TabId, active: Option<&TabId>, root_replaced: bool
         focused: (tab.clone(), Some(tab.clone())),
         activate: Some(tab.clone()),
     }
+}
+
+pub fn activates_on_press<E: InteractiveElement>(shell: E, tab: &TabId) -> E {
+    let tab = tab.clone();
+    shell.capture_any_mouse_down(
+        move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+            if event.button != MouseButton::Left {
+                return;
+            }
+            if let Some(Some(root)) =
+                window.root::<crate::window::browser_window::BrowserWindowView>()
+            {
+                root.update(cx, |view, cx| view.pane_focused(tab.clone(), window, cx));
+            }
+        },
+    )
 }
 
 #[cfg(test)]

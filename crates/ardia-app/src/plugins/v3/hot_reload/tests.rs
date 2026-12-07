@@ -45,6 +45,19 @@ pub(super) fn started(manager: &Arc<Manager>, id: &str) {
     assert!(manager.settle_extensions(WAIT));
 }
 
+pub(super) fn apply(manager: &Arc<Manager>, id: &str, plan: &Plan) -> Applied {
+    let (done, finished) = std::sync::mpsc::channel();
+    apply_then(
+        manager,
+        id,
+        plan,
+        Box::new(move |applied| {
+            let _ = done.send(applied);
+        }),
+    );
+    finished.recv_timeout(WAIT).expect("the reload finishes")
+}
+
 pub(super) fn tracked(manager: &Arc<Manager>, id: &str) -> Tracked {
     let ctx = manager.running(id).expect("it runs");
     Tracked {
@@ -71,6 +84,7 @@ fn an_edit_settles_after_the_quiet_window_into_one_runtime_reload() {
     started(&manager, PLUGIN);
     let hot = HotReloader::new(&manager);
     hot.track(vec![tracked(&manager, PLUGIN)]);
+    assert!(hot.idle(WAIT));
     assert_eq!(hot.tracked(), vec![PLUGIN.to_owned()]);
     let dir = manager.running(PLUGIN).unwrap().dir.clone();
     let root = shown(&dir);
@@ -112,6 +126,7 @@ fn a_view_edit_restarts_only_that_plugin_and_records_how_long_it_took() {
     started(&manager, STYLED);
     let hot = HotReloader::new(&manager);
     hot.track(vec![tracked(&manager, PLUGIN), tracked(&manager, STYLED)]);
+    assert!(hot.idle(WAIT));
     let before = manager.running(PLUGIN).unwrap();
     let neighbour = manager.running(STYLED).unwrap();
 
@@ -143,6 +158,7 @@ fn a_css_edit_reapplies_page_styles_without_restarting_the_plugin() {
     started(&manager, STYLED);
     let hot = HotReloader::new(&manager);
     hot.track(vec![tracked(&manager, STYLED)]);
+    assert!(hot.idle(WAIT));
     let before = manager.running(STYLED).unwrap();
     let css = |manager: &Arc<Manager>| {
         manager
@@ -183,6 +199,7 @@ fn a_bundled_extension_edit_restages_it_and_reloads_it_in_the_engine() {
     assert_eq!(engine.total(), 1);
     let hot = HotReloader::new(&manager);
     hot.track(vec![tracked(&manager, PLUGIN)]);
+    assert!(hot.idle(WAIT));
     let before = manager.running(PLUGIN).unwrap();
     let reloaded = reloads(&engine);
 
@@ -216,6 +233,7 @@ fn a_manifest_edit_plans_a_full_reload_and_untracked_plugins_are_ignored() {
     started(&manager, PLUGIN);
     let hot = HotReloader::new(&manager);
     hot.track(vec![tracked(&manager, PLUGIN)]);
+    assert!(hot.idle(WAIT));
     let dir = manager.running(PLUGIN).unwrap().dir.clone();
     let text = std::fs::read_to_string(dir.join("plugin.json")).unwrap();
     let mut parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -226,6 +244,7 @@ fn a_manifest_edit_plans_a_full_reload_and_untracked_plugins_are_ignored() {
     assert!(plan.manifest && plan.restarts_runtime());
     assert!(hot.rescan("nobody").is_none());
     hot.track(Vec::new());
+    assert!(hot.idle(WAIT));
     assert!(hot.tracked().is_empty());
     hot.noticed(&[shown(&dir)], Instant::now());
     assert!(
@@ -246,6 +265,7 @@ fn a_save_that_breaks_the_plugin_keeps_it_watched_so_saving_the_fix_brings_it_ba
     started(&manager, PLUGIN);
     let hot = HotReloader::new(&manager);
     hot.track(manager.hot_targets());
+    assert!(hot.idle(WAIT));
     let dir = manager.running(PLUGIN).unwrap().dir.clone();
 
     std::fs::write(dir.join("main.ts"), "throw new Error('typo');\n").unwrap();
@@ -261,6 +281,7 @@ fn a_save_that_breaks_the_plugin_keeps_it_watched_so_saving_the_fix_brings_it_ba
     );
     assert!(!manager.is_running(PLUGIN));
     hot.track(manager.hot_targets());
+    assert!(hot.idle(WAIT));
     assert_eq!(
         hot.tracked(),
         vec![PLUGIN.to_owned()],

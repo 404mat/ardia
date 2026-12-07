@@ -17,6 +17,14 @@ use crate::chrome_slots::{self, Composition, Contribution, SlotContext, SlotHand
 struct Fake {
     actions: RefCell<Vec<InspectorAction>>,
     paused: RefCell<bool>,
+    stamps: std::cell::Cell<u64>,
+}
+
+impl Fake {
+    fn stamp(&self) -> u64 {
+        self.stamps.set(self.stamps.get() + 1);
+        self.stamps.get()
+    }
 }
 
 impl InspectorSource for Fake {
@@ -66,6 +74,16 @@ impl InspectorSource for Fake {
                 ..PluginReport::default()
             }],
         }
+    }
+
+    fn request_safe_mode(&self, on: bool, cx: &mut App) -> Option<u64> {
+        let action = if on {
+            InspectorAction::EnterSafeMode
+        } else {
+            InspectorAction::ExitSafeMode
+        };
+        self.act(action, cx);
+        Some(self.stamp())
     }
 
     fn act(&self, action: InspectorAction, _cx: &mut App) {
@@ -211,6 +229,39 @@ fn safe_mode_from_the_inspector_latches_chrome_and_the_banner_offers_a_way_out(
         Vec::<InspectorAction>::new(),
         "the chrome latch hands Safe Mode to the manager through its own observer"
     );
+    cx.update(|cx| assert!(handle.dispose(cx)));
+}
+
+#[gpui::test]
+fn exiting_from_the_banner_before_chrome_latched_ignores_the_older_enter_acknowledgement(
+    cx: &mut TestAppContext,
+) {
+    let (fake, view, mut visual, handle) = open(cx);
+    let queued_enter = fake.stamp();
+    *fake.paused.borrow_mut() = true;
+    view.update(&mut visual, |view, cx| view.refresh(cx));
+    visual.run_until_parked();
+    assert!(
+        !cx.read(chrome_slots::is_latched),
+        "chrome hasn't latched yet"
+    );
+    click(&mut visual, "inspector-exit-safe-mode");
+    assert_eq!(
+        *fake.actions.borrow(),
+        vec![InspectorAction::ExitSafeMode],
+        "with nothing latched the exit goes to the manager"
+    );
+    let exit = fake.stamps.get();
+    assert!(queued_enter < exit);
+    assert_eq!(cx.read(chrome_slots::latest_safe_mode_request), exit);
+    assert!(
+        !cx.update(|cx| chrome_slots::acknowledge_safe_mode(true, queued_enter, cx)),
+        "the Enter acknowledgement queued before the click is stale"
+    );
+    assert!(!cx.read(chrome_slots::is_latched));
+    assert!(cx.read(|_| chrome_slots::contributed(SlotId::ContentOverlay)));
+    assert!(!cx.update(|cx| chrome_slots::acknowledge_safe_mode(false, exit, cx)));
+    assert!(!cx.read(chrome_slots::is_latched));
     cx.update(|cx| assert!(handle.dispose(cx)));
 }
 

@@ -3082,7 +3082,7 @@
         "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#pub const MAX_ENTRIES",
         "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#symlink_metadata",
         "crates/ardia-app/src/plugins/v3/hot_reload/plan.rs#pub fn classify(",
-        "crates/ardia-app/src/plugins/v3/hot_reload/mod.rs#pub fn apply(",
+        "crates/ardia-app/src/plugins/v3/hot_reload/apply.rs#pub fn apply_then(",
         "crates/ardia-app/src/plugins/v3/pillars.rs#pub fn reread_page_assets(",
         "crates/ardia-app/src/plugins/v3/manager.rs#SAFE_MODE_ON"
       ],
@@ -3106,13 +3106,14 @@
     {
       "id": "programmable-plugin:safe-mode-chord",
       "source": "page",
-      "guard": "A focused page can never swallow Safe Mode: on macOS the Cmd+Option+Shift+R chord is in the engine's reserved key set and AppPolicy::pre_handle_key takes it before the page sees it, on Linux the engine's preHandleKey question hands Ctrl+Alt+Shift+R to Ardia while plugin chrome is active, and a plugin keymap can never bind or shadow the chord. Safe Mode latches all 35 chrome slots, every dock and every plugin shortcut and pauses every manifest 3 plugin, and enable and reload refuse until the user leaves Safe Mode",
+      "guard": "A focused page can never swallow Safe Mode: on macOS the Cmd+Option+Shift+R chord is in the engine's reserved key set and AppPolicy::pre_handle_key takes it before the page sees it, on Linux the engine's preHandleKey question hands Ctrl+Alt+Shift+R to Ardia while plugin chrome is active, and a plugin keymap can never bind or shadow the chord. Safe Mode latches all 35 chrome slots, every dock and every plugin shortcut and pauses every manifest 3 plugin, turning off (never uninstalling) only the extensions the plugin journal owns and recording which it turned off so leaving Safe Mode turns back on just those, and enable and reload refuse until the user leaves Safe Mode",
       "checks": [
         "crates/ardia-app/src/policy.rs#pub fn mac_safe_mode_chord(",
         "crates/ardia-app/src/policy.rs#pub fn take_mac_safe_mode_key(",
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn safe_mode_stroke(",
         "crates/ardia-ui/src/chrome_slots.rs#pub fn enter_safe_mode(",
-        "crates/ardia-app/src/plugins/v3/manager_safe.rs#pub fn enter_safe_mode("
+        "crates/ardia-app/src/plugins/v3/manager_safe.rs#pub fn enter_safe_mode(",
+        "crates/ardia-app/src/plugins/v3/suspension.rs#pub fn suspend("
       ],
       "detected": false
     }

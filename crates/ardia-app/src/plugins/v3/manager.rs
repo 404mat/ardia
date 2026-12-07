@@ -136,18 +136,16 @@ impl Manager {
         let started = Instant::now();
         self.discover();
         telemetry::took(Timing::Discovery, started.elapsed());
-        let paused = self.refuses_in_safe_mode();
         let keep: BTreeSet<String> = self
             .ids()
             .into_iter()
             .filter(|id| {
-                !paused
-                    && self
-                        .effective(id)
-                        .is_some_and(|effective| effective.enabled)
+                self.effective(id)
+                    .is_some_and(|effective| effective.enabled)
             })
             .collect();
         self.pillar_shared.reconcile_orphans(keep);
+        self.pillar_shared.set_safe(self.refuses_in_safe_mode());
         for id in self.ids() {
             if !self.refuses_in_safe_mode()
                 && self

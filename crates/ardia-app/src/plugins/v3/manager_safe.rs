@@ -52,8 +52,9 @@ impl Manager {
         let paused = self
             .ids()
             .iter()
-            .filter(|id| self.disable_locked(id))
+            .filter(|id| self.stop_locked(id, false))
             .count();
+        self.pillar_shared.set_safe(true);
         self.refresh_hot();
         ardia_telemetry::counts::count(counted(reason));
         ardia_telemetry::counts::add("plugins_v3_safe_mode_paused", paused as u64);
@@ -74,6 +75,7 @@ impl Manager {
             return Ok(0);
         }
         self.ui.send(UiOp::SafeMode { on: false, seq });
+        self.pillar_shared.set_safe(false);
         let mut started = 0;
         let mut problems = Vec::new();
         for id in self.ids() {
@@ -212,8 +214,15 @@ impl Manager {
         self.reload_times.lock().get(id).copied()
     }
 
-    pub fn any_enabled(&self) -> bool {
-        self.book.lock().any_enabled()
+    pub fn plugins_would_run(&self) -> bool {
+        let found = super::super::discovery::discover(&self.roots());
+        let book = self.book.lock();
+        found.iter().any(|found| {
+            found.manifest.as_ref().is_ok_and(|manifest| {
+                book.get(&found.id)
+                    .is_some_and(|grants| super::super::grants::effective(manifest, grants).enabled)
+            })
+        })
     }
 
     pub fn inspected(&self) -> Vec<Inspected> {

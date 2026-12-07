@@ -133,10 +133,6 @@ impl GrantBook {
         self.plugins.get(id)
     }
 
-    pub fn any_enabled(&self) -> bool {
-        self.plugins.values().any(|grants| grants.enabled)
-    }
-
     pub fn set(
         &mut self,
         manifest: &ManifestV3,

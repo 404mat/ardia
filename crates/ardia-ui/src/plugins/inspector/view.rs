@@ -78,17 +78,13 @@ impl PluginInspectorView {
     pub fn act(&mut self, action: InspectorAction, cx: &mut Context<Self>) {
         match action {
             InspectorAction::ExitSafeMode => {
-                if !crate::chrome_slots::exit_safe_mode(cx)
-                    && let Some(source) = source(cx)
-                {
-                    source.act(InspectorAction::ExitSafeMode, cx);
+                if !crate::chrome_slots::exit_safe_mode(cx) {
+                    request_from_source(false, cx);
                 }
             }
             InspectorAction::EnterSafeMode => {
-                if !crate::chrome_slots::enter_safe_mode(cx)
-                    && let Some(source) = source(cx)
-                {
-                    source.act(InspectorAction::EnterSafeMode, cx);
+                if !crate::chrome_slots::enter_safe_mode(cx) {
+                    request_from_source(true, cx);
                 }
             }
             other => {
@@ -99,6 +95,13 @@ impl PluginInspectorView {
         }
         self.refresh(cx);
     }
+}
+
+fn request_from_source(on: bool, cx: &mut App) {
+    let Some(seq) = source(cx).and_then(|source| source.request_safe_mode(on, cx)) else {
+        return;
+    };
+    crate::chrome_slots::acknowledge_safe_mode(on, seq, cx);
 }
 
 fn collect(cx: &App) -> InspectorSnapshot {

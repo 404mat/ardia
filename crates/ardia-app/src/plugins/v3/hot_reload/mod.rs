@@ -1,3 +1,4 @@
+pub mod apply;
 pub mod fingerprint;
 pub mod plan;
 pub mod settle;
@@ -6,6 +7,8 @@ pub mod settle;
 mod recover_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timing_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 use super::manager::Manager;
 use super::manifest::ManifestV3;
@@ -22,11 +25,12 @@ use fingerprint::Fingerprint;
 use plan::Plan;
 use settle::Settle;
 
+pub use apply::{Applied, AppliedDone, apply_then};
+
 pub const QUIET: Duration = Duration::from_millis(20);
 pub const LONGEST_WAIT: Duration = Duration::from_millis(250);
 pub const WATCH_LATENCY: Duration = Duration::from_millis(5);
 pub const BUDGET: Duration = Duration::from_millis(50);
-pub const EXTENSION_WAIT: Duration = Duration::from_secs(30);
 pub const WORKER: &str = "ardia-plugins-v3-hot-reload";
 pub const NOT_RUNNING: &str = "it has no page scripts, styles or extensions running";
 
@@ -41,17 +45,10 @@ pub struct Tracked {
 
 struct Watched {
     dir: PathBuf,
-    shown: String,
+    shown: Option<String>,
     manifest: Option<ManifestV3>,
-    prints: Fingerprint,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Applied {
-    pub id: String,
-    pub plan: Plan,
-    pub took: Duration,
-    pub outcome: Result<(), String>,
+    prints: Option<Fingerprint>,
+    epoch: u64,
 }
 
 struct State {
@@ -59,14 +56,28 @@ struct State {
     settle: Settle,
     armed: bool,
     queue: BTreeSet<String>,
+    baselines: BTreeSet<String>,
+    rewatch: bool,
+    sent: Option<Vec<String>>,
+    epochs: u64,
     working: bool,
+}
+
+enum Job {
+    Baseline {
+        id: String,
+        dir: PathBuf,
+        epoch: u64,
+    },
+    Rewatch,
+    Rescan(String),
 }
 
 pub struct HotReloader {
     manager: Weak<Manager>,
     watcher: Mutex<Option<Arc<FolderWatcher>>>,
     state: Mutex<State>,
-    tracking: Mutex<()>,
+    idle: Condvar,
     stopped: AtomicBool,
     auto: bool,
     scanner: Scanner,
@@ -74,73 +85,6 @@ pub struct HotReloader {
 
 fn shown(dir: &Path) -> String {
     crate::folder_watch::resolved(&dir.to_string_lossy())
-}
-
-fn reload_extensions(
-    manager: &Arc<Manager>,
-    id: &str,
-    names: &BTreeSet<String>,
-) -> Result<(), String> {
-    let Some(pillars) = manager.pillars(id) else {
-        return Err(format!("{id}: {NOT_RUNNING}"));
-    };
-    let (done, finished) = std::sync::mpsc::channel();
-    pillars.reload_extensions(
-        names.clone(),
-        Box::new(move |outcome| {
-            let _ = done.send(outcome);
-        }),
-    );
-    finished
-        .recv_timeout(EXTENSION_WAIT)
-        .unwrap_or_else(|_| Err(format!("{id}: the engine didn't reload its extensions")))
-}
-
-fn run_plan(manager: &Arc<Manager>, id: &str, plan: &Plan) -> Result<(), String> {
-    if plan.restarts_runtime() {
-        return manager.reload(id);
-    }
-    let Some(pillars) = manager.pillars(id) else {
-        return if plan.is_empty() {
-            Ok(())
-        } else if manager.is_running(id) {
-            Err(format!("{id}: {NOT_RUNNING}"))
-        } else {
-            manager.reload(id)
-        };
-    };
-    let assets = if plan.page_assets {
-        pillars.reread_page_assets()
-    } else {
-        Ok(())
-    };
-    let extensions = if plan.extensions.is_empty() {
-        Ok(())
-    } else {
-        reload_extensions(manager, id, &plan.extensions)
-    };
-    assets.and(extensions)
-}
-
-pub fn apply(manager: &Arc<Manager>, id: &str, plan: &Plan) -> Applied {
-    let started = Instant::now();
-    let outcome = run_plan(manager, id, plan);
-    let took = started.elapsed();
-    manager.note_reload(id, took);
-    ardia_telemetry::counts::count(if outcome.is_ok() {
-        "plugins_v3_hot_reloads"
-    } else {
-        "plugins_v3_hot_reload_failures"
-    });
-    if took > BUDGET {
-        ardia_telemetry::counts::count("plugins_v3_hot_reloads_over_budget");
-    }
-    Applied {
-        id: id.to_owned(),
-        plan: plan.clone(),
-        took,
-        outcome,
-    }
 }
 
 impl HotReloader {
@@ -161,9 +105,13 @@ impl HotReloader {
                 settle: Settle::new(QUIET, LONGEST_WAIT),
                 armed: false,
                 queue: BTreeSet::new(),
+                baselines: BTreeSet::new(),
+                rewatch: false,
+                sent: None,
+                epochs: 0,
                 working: false,
             }),
-            tracking: Mutex::new(()),
+            idle: Condvar::new(),
             stopped: AtomicBool::new(false),
             auto,
             scanner,
@@ -190,76 +138,71 @@ impl HotReloader {
         self.stopped.load(Ordering::Acquire)
     }
 
-    pub fn track(&self, running: Vec<Tracked>) {
+    pub fn track(self: &Arc<Self>, running: Vec<Tracked>) {
         if self.stopped() {
             return;
         }
-        let _one_at_a_time = self.tracking.lock();
-        let wanted: Vec<(Tracked, bool)> = {
-            let state = self.state.lock();
-            running
-                .into_iter()
-                .map(|tracked| {
-                    let reusable = state.watched.get(&tracked.id).is_some_and(|known| {
-                        known.dir == tracked.dir && known.manifest == tracked.manifest
-                    });
-                    (tracked, !reusable)
-                })
-                .collect()
-        };
-        let fresh: Vec<(Tracked, Option<Fingerprint>)> = wanted
-            .into_iter()
-            .map(|(tracked, scan)| {
-                let prints = scan.then(|| (self.scanner)(tracked.dir.as_path()));
-                (tracked, prints)
-            })
-            .collect();
-        if self.stopped() {
-            return;
-        }
-        let paths = {
+        let work = {
             let mut state = self.state.lock();
+            let before: Vec<String> = state.watched.keys().cloned().collect();
             let mut next = BTreeMap::new();
-            for (tracked, scanned) in fresh {
+            for tracked in running {
                 let known = state
                     .watched
                     .remove(&tracked.id)
                     .filter(|known| known.dir == tracked.dir);
-                let prints = match (scanned, known) {
-                    (Some(prints), _) => prints,
-                    (None, Some(known)) => known.prints,
-                    (None, None) => continue,
-                };
-                next.insert(
-                    tracked.id,
-                    Watched {
-                        shown: shown(&tracked.dir),
-                        dir: tracked.dir,
+                let watched = match known {
+                    Some(known) => Watched {
                         manifest: tracked.manifest,
-                        prints,
+                        ..known
                     },
-                );
+                    None => {
+                        state.epochs += 1;
+                        state.baselines.insert(tracked.id.clone());
+                        Watched {
+                            shown: None,
+                            dir: tracked.dir,
+                            manifest: tracked.manifest,
+                            prints: None,
+                            epoch: state.epochs,
+                        }
+                    }
+                };
+                next.insert(tracked.id, watched);
             }
             let State {
                 watched,
                 settle,
                 queue,
+                baselines,
                 ..
             } = &mut *state;
             for gone in watched.keys() {
                 settle.forget(gone);
                 queue.remove(gone);
+                baselines.remove(gone);
             }
+            let reshaped = !before.iter().eq(next.keys());
             state.watched = next;
-            state
-                .watched
-                .values()
-                .map(|watched| watched.shown.clone())
-                .collect::<Vec<_>>()
+            state.rewatch |= reshaped;
+            let wanted = state.rewatch || !state.baselines.is_empty();
+            wanted && !std::mem::replace(&mut state.working, true)
         };
-        if let Some(watcher) = self.watcher.lock().clone() {
-            watcher.watch(paths);
+        if work {
+            self.spawn_worker();
         }
+    }
+
+    #[cfg(test)]
+    pub fn idle(&self, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        let mut state = self.state.lock();
+        while state.working {
+            if self.idle.wait_until(&mut state, deadline).timed_out() {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn tracked(&self) -> Vec<String> {
@@ -271,7 +214,12 @@ impl HotReloader {
             .lock()
             .watched
             .iter()
-            .find(|(_, watched)| crate::folder_watch::touches(root, &watched.shown))
+            .find(|(_, watched)| {
+                watched
+                    .shown
+                    .as_deref()
+                    .is_some_and(|shown| crate::folder_watch::touches(root, shown))
+            })
             .map(|(id, _)| id.clone())
     }
 
@@ -285,9 +233,11 @@ impl HotReloader {
                 .watched
                 .iter()
                 .filter(|(_, watched)| {
-                    roots
-                        .iter()
-                        .any(|root| crate::folder_watch::touches(root, &watched.shown))
+                    watched.shown.as_deref().is_some_and(|shown| {
+                        roots
+                            .iter()
+                            .any(|root| crate::folder_watch::touches(root, shown))
+                    })
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
@@ -324,13 +274,47 @@ impl HotReloader {
             .watched
             .get_mut(id)
             .filter(|watched| watched.dir == dir)?;
-        let changed = fresh.changed_since(&watched.prints);
-        watched.prints = fresh;
+        let older = watched.prints.replace(fresh)?;
+        let changed = watched.prints.as_ref()?.changed_since(&older);
         let plan = match &watched.manifest {
             Some(manifest) => plan::plan(manifest, &changed),
             None => plan::unparsed(&changed),
         };
         (!plan.is_empty()).then_some(plan)
+    }
+
+    fn baseline(&self, id: &str, dir: &Path, epoch: u64) {
+        let seen = shown(dir);
+        let prints = (self.scanner)(dir);
+        let mut state = self.state.lock();
+        if let Some(watched) = state
+            .watched
+            .get_mut(id)
+            .filter(|watched| watched.epoch == epoch)
+        {
+            watched.shown = Some(seen);
+            watched.prints = Some(prints);
+            state.rewatch = true;
+        }
+    }
+
+    fn rewatch(&self) {
+        let paths: Vec<String> = {
+            let mut state = self.state.lock();
+            let paths: Vec<String> = state
+                .watched
+                .values()
+                .filter_map(|watched| watched.shown.clone())
+                .collect();
+            if state.sent.as_ref() == Some(&paths) {
+                return;
+            }
+            state.sent = Some(paths.clone());
+            paths
+        };
+        if let Some(watcher) = self.watcher.lock().clone() {
+            watcher.watch(paths);
+        }
     }
 
     pub fn settle(self: &Arc<Self>, now: Instant) -> Vec<(String, Plan)> {
@@ -370,23 +354,42 @@ impl HotReloader {
         });
         if spawned.is_err() {
             self.state.lock().working = false;
+            self.idle.notify_all();
             log::warn!(target: "ardia_app::plugins::v3", "couldn't start a hot reload");
         }
     }
 
-    fn next_due(&self) -> Option<String> {
+    fn next_job(&self) -> Option<Job> {
         let mut state = self.state.lock();
-        let next = state.queue.pop_first().filter(|_| !self.stopped());
-        if next.is_none() {
-            state.working = false;
+        if !self.stopped() {
+            while let Some(id) = state.baselines.pop_first() {
+                if let Some(watched) = state.watched.get(&id) {
+                    let (dir, epoch) = (watched.dir.clone(), watched.epoch);
+                    return Some(Job::Baseline { id, dir, epoch });
+                }
+            }
+            if std::mem::take(&mut state.rewatch) {
+                return Some(Job::Rewatch);
+            }
+            if let Some(id) = state.queue.pop_first() {
+                return Some(Job::Rescan(id));
+            }
         }
-        next
+        state.working = false;
+        self.idle.notify_all();
+        None
     }
 
     fn drain(&self) {
-        while let Some(id) = self.next_due() {
-            if let Some(plan) = self.rescan(&id) {
-                self.dispatch(&id, &plan);
+        while let Some(job) = self.next_job() {
+            match job {
+                Job::Baseline { id, dir, epoch } => self.baseline(&id, &dir, epoch),
+                Job::Rewatch => self.rewatch(),
+                Job::Rescan(id) => {
+                    if let Some(plan) = self.rescan(&id) {
+                        self.dispatch(&id, &plan);
+                    }
+                }
             }
         }
     }
@@ -395,15 +398,20 @@ impl HotReloader {
         let Some(manager) = self.manager.upgrade().filter(|_| !self.stopped()) else {
             return;
         };
-        let applied = apply(&manager, id, plan);
-        match &applied.outcome {
-            Ok(()) => {
-                log::info!(target: "ardia_app::plugins::v3", "{id} hot-reloaded {} file(s) in {:.1} ms", plan.files.len(), applied.took.as_secs_f64() * 1000.0)
-            }
-            Err(problem) => {
-                log::warn!(target: "ardia_app::plugins::v3", "{id} didn't hot-reload: {problem}")
-            }
-        }
+        let files = plan.files.len();
+        apply_then(
+            &manager,
+            id,
+            plan,
+            Box::new(move |applied| match &applied.outcome {
+                Ok(()) => {
+                    log::info!(target: "ardia_app::plugins::v3", "{} hot-reloaded {files} file(s) in {:.1} ms", applied.id, applied.took.as_secs_f64() * 1000.0)
+                }
+                Err(problem) => {
+                    log::warn!(target: "ardia_app::plugins::v3", "{} didn't hot-reload: {problem}", applied.id)
+                }
+            }),
+        );
     }
 
     pub fn working(&self) -> bool {
@@ -418,6 +426,7 @@ impl HotReloader {
         let mut state = self.state.lock();
         state.watched.clear();
         state.queue.clear();
+        state.baselines.clear();
         state.settle = Settle::new(QUIET, LONGEST_WAIT);
         state.armed = false;
     }

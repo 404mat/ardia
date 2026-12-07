@@ -24,6 +24,7 @@ pub mod safe_mode;
 pub mod scripts;
 pub mod staging;
 pub mod style_shim;
+pub mod suspension;
 pub mod themes;
 pub mod ui;
 pub mod url_match;
@@ -39,6 +40,8 @@ mod cleanup_tests;
 mod confine_tests;
 #[cfg(test)]
 mod defer_tests;
+#[cfg(test)]
+mod fake_engine;
 #[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]
@@ -61,6 +64,8 @@ mod rollback_tests;
 mod safe_mode_tests;
 #[cfg(test)]
 mod settle_tests;
+#[cfg(test)]
+mod suspension_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -105,7 +110,7 @@ pub fn launch_safe_mode(
         data_dir,
         config.safe_mode,
         config.background,
-        manager.any_enabled(),
+        manager.plugins_would_run(),
         started_ms,
     );
     let marker = crash_guard::path(data_dir);

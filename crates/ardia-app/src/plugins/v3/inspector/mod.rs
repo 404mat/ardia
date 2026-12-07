@@ -81,7 +81,13 @@ impl InspectorSource for ManagerSource {
         }
     }
 
-    fn act(&self, action: InspectorAction, _cx: &mut App) {
+    fn request_safe_mode(&self, on: bool, _cx: &mut App) -> Option<u64> {
+        let manager = self.manager()?;
+        ardia_telemetry::counts::count("plugins_v3_inspector_actions");
+        Some(manager.request_safe_mode(on.then_some(SafeModeReason::Inspector)))
+    }
+
+    fn act(&self, action: InspectorAction, cx: &mut App) {
         let Some(manager) = self.manager() else {
             return;
         };
@@ -97,10 +103,7 @@ impl InspectorSource for ManagerSource {
                 return;
             }
             InspectorAction::EnterSafeMode | InspectorAction::ExitSafeMode => {
-                ardia_telemetry::counts::count("plugins_v3_inspector_actions");
-                let wish =
-                    (action == InspectorAction::EnterSafeMode).then_some(SafeModeReason::Inspector);
-                manager.request_safe_mode(wish);
+                self.request_safe_mode(action == InspectorAction::EnterSafeMode, cx);
                 return;
             }
             InspectorAction::Reload(_) | InspectorAction::Disable(_) => {}

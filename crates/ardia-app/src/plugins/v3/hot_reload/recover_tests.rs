@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::super::cleanup_tests::{PLUGIN, WAIT, manager, plugin};
 use super::super::pillars_tests::FakeEngine;
-use super::tests::{STYLED, reloads, started, styled_plugin, tracked};
+use super::tests::{STYLED, apply, reloads, started, styled_plugin, tracked};
 use super::*;
 
 fn approved(manager: &Arc<Manager>, id: &str) {
@@ -20,6 +20,7 @@ fn approved(manager: &Arc<Manager>, id: &str) {
 fn watched(manager: &Arc<Manager>) -> Arc<HotReloader> {
     let hot = HotReloader::new(manager);
     hot.track(manager.hot_targets());
+    assert!(hot.idle(WAIT));
     hot
 }
 
@@ -62,6 +63,7 @@ fn a_manifest_that_stops_parsing_stays_watched_until_it_parses_again() {
     assert!(apply(&manager, PLUGIN, &plan).outcome.is_err());
     assert!(!manager.is_running(PLUGIN));
     hot.track(manager.hot_targets());
+    assert!(hot.idle(WAIT));
     assert_eq!(
         hot.tracked(),
         vec![PLUGIN.to_owned()],
@@ -73,6 +75,63 @@ fn a_manifest_that_stops_parsing_stays_watched_until_it_parses_again() {
     assert!(plan.restarts_runtime());
     assert_eq!(apply(&manager, PLUGIN, &plan).outcome, Ok(()));
     assert!(manager.is_running(PLUGIN));
+    assert!(manager.settle_extensions(WAIT));
+    manager.shutdown();
+}
+
+#[test]
+fn an_invalid_schema_or_a_missing_manifest_keeps_the_watch_and_the_fix_restarts_it() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    started(&manager, PLUGIN);
+    let hot = HotReloader::new(&manager);
+    manager.install_hot(Arc::clone(&hot));
+    hot.track(manager.hot_targets());
+    assert!(hot.idle(WAIT));
+    let dir = manager.running(PLUGIN).unwrap().dir.clone();
+    let manifest = dir.join("plugin.json");
+    let good = std::fs::read_to_string(&manifest).unwrap();
+
+    std::fs::write(&manifest, "{}").unwrap();
+    let plan = hot.rescan(PLUGIN).expect("the empty manifest is seen");
+    assert!(apply(&manager, PLUGIN, &plan).outcome.is_err());
+    manager.rediscover();
+    assert!(hot.idle(WAIT));
+    assert!(!manager.is_running(PLUGIN));
+    assert_eq!(
+        hot.tracked(),
+        vec![PLUGIN.to_owned()],
+        "{{}} keeps the watch"
+    );
+    assert_eq!(hot.owner_of(&shown(&dir)).as_deref(), Some(PLUGIN));
+    std::fs::write(&manifest, &good).unwrap();
+    let plan = hot.rescan(PLUGIN).expect("the fix is seen");
+    assert!(plan.restarts_runtime());
+    assert_eq!(apply(&manager, PLUGIN, &plan).outcome, Ok(()));
+    assert!(manager.is_running(PLUGIN), "saving the fix restarts it");
+
+    std::fs::remove_file(&manifest).unwrap();
+    manager
+        .reload(PLUGIN)
+        .expect_err("there's no manifest to start from");
+    manager.rediscover();
+    assert!(hot.idle(WAIT));
+    assert_eq!(
+        hot.tracked(),
+        vec![PLUGIN.to_owned()],
+        "a briefly missing plugin.json keeps the watch"
+    );
+    std::fs::write(&manifest, &good).unwrap();
+    manager.rediscover();
+    assert!(
+        manager.is_running(PLUGIN),
+        "the folder watcher starts it once plugin.json is back"
+    );
+    assert!(hot.idle(WAIT));
+    assert_eq!(hot.tracked(), vec![PLUGIN.to_owned()]);
     assert!(manager.settle_extensions(WAIT));
     manager.shutdown();
 }
@@ -135,6 +194,7 @@ fn an_extension_edit_reloads_only_that_extension_and_times_the_finished_reload()
     assert_eq!(engine.total(), 2);
     let hot = HotReloader::new(&manager);
     hot.track(vec![tracked(&manager, PLUGIN)]);
+    assert!(hot.idle(WAIT));
     let owned = manager.pillars(PLUGIN).unwrap().owned();
     let id_of = |name: &str| {
         owned
@@ -159,15 +219,15 @@ fn an_extension_edit_reloads_only_that_extension_and_times_the_finished_reload()
     manager.shutdown();
 }
 
-struct Gate {
-    closed: Mutex<bool>,
-    opened: Condvar,
-    blocking: Mutex<bool>,
-    entered: Mutex<Option<Sender<String>>>,
+pub(super) struct Gate {
+    pub closed: Mutex<bool>,
+    pub opened: Condvar,
+    pub blocking: Mutex<bool>,
+    pub entered: Mutex<Option<Sender<String>>>,
 }
 
 impl Gate {
-    fn scanner(self: &Arc<Self>) -> Scanner {
+    pub(super) fn scanner(self: &Arc<Self>) -> Scanner {
         let gate = Arc::clone(self);
         Arc::new(move |dir: &Path| {
             if *gate.blocking.lock() {
@@ -184,7 +244,7 @@ impl Gate {
         })
     }
 
-    fn open(&self) {
+    pub(super) fn open(&self) {
         *self.closed.lock() = false;
         self.opened.notify_all();
     }
@@ -207,6 +267,7 @@ fn scans_run_on_the_worker_and_stopping_never_waits_for_one() {
     });
     let hot = HotReloader::build(&manager, true, gate.scanner());
     hot.track(vec![tracked(&manager, PLUGIN)]);
+    assert!(hot.idle(WAIT));
     manager.install_hot(Arc::clone(&hot));
     *gate.blocking.lock() = true;
     let dir = manager.running(PLUGIN).unwrap().dir.clone();

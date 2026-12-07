@@ -13,7 +13,17 @@ pub const SKIPPED: &[&str] = &[".git", "node_modules", ".DS_Store", "target"];
 pub struct Stamp {
     pub len: u64,
     pub modified_ns: u128,
-    pub digest: u64,
+    pub digest: Option<u64>,
+}
+
+impl Stamp {
+    fn same_as(&self, older: &Stamp) -> bool {
+        let same_content = match (self.digest, older.digest) {
+            (Some(now), Some(then)) => now == then,
+            _ => true,
+        };
+        self.len == older.len && self.modified_ns == older.modified_ns && same_content
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -31,23 +41,27 @@ fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
-fn digest_within(path: &Path, out: &mut Fingerprint) -> u64 {
+fn digest_reader(reader: impl Read, out: &mut Fingerprint) -> Option<u64> {
     let remaining = out.budget.saturating_sub(out.read);
     let limit = remaining.min(HASHED_BYTES + 1);
     if limit == 0 {
-        return 0;
+        return None;
     }
-    let Ok(file) = std::fs::File::open(path) else {
-        return 0;
-    };
     let mut bytes = Vec::new();
-    let read = file.take(limit).read_to_end(&mut bytes).unwrap_or(0) as u64;
+    let finished = reader.take(limit).read_to_end(&mut bytes);
+    let read = bytes.len() as u64;
     out.read += read;
-    if read > HASHED_BYTES || (read == limit && limit <= HASHED_BYTES) {
-        0
-    } else {
-        fnv(&bytes)
+    finished.ok()?;
+    let unread_tail = read == limit && limit <= HASHED_BYTES;
+    (read <= HASHED_BYTES && !unread_tail).then(|| fnv(&bytes))
+}
+
+fn digest_within(path: &Path, out: &mut Fingerprint) -> Option<u64> {
+    if out.budget <= out.read {
+        return None;
     }
+    let file = std::fs::File::open(path).ok()?;
+    digest_reader(file, out)
 }
 
 fn stamp(path: &Path, meta: &std::fs::Metadata, out: &mut Fingerprint) -> Stamp {
@@ -59,7 +73,7 @@ fn stamp(path: &Path, meta: &std::fs::Metadata, out: &mut Fingerprint) -> Stamp 
     let digest = if meta.len() <= HASHED_BYTES {
         digest_within(path, out)
     } else {
-        0
+        None
     };
     Stamp {
         len: meta.len(),
@@ -151,7 +165,12 @@ impl Fingerprint {
         let mut changed: Vec<String> = self
             .files
             .iter()
-            .filter(|(path, stamp)| older.files.get(*path) != Some(*stamp))
+            .filter(|(path, stamp)| {
+                older
+                    .files
+                    .get(*path)
+                    .is_none_or(|then| !stamp.same_as(then))
+            })
             .map(|(path, _)| path.clone())
             .collect();
         changed.extend(
@@ -255,12 +274,70 @@ mod tests {
         let hashed = prints
             .files
             .values()
-            .filter(|stamp| stamp.digest != 0)
+            .filter(|stamp| stamp.digest.is_some())
             .count();
         assert_eq!(hashed, 2, "only whole files inside the budget are hashed");
         let full = Fingerprint::scan(dir.path());
         assert_eq!(full.read_bytes(), 10_000);
-        assert!(full.files.values().all(|stamp| stamp.digest != 0));
+        assert!(full.files.values().all(|stamp| stamp.digest.is_some()));
+    }
+
+    struct Breaks {
+        given: usize,
+        sent: usize,
+    }
+
+    impl Read for Breaks {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.sent >= self.given {
+                return Err(std::io::Error::other("the disk went away"));
+            }
+            let now = buf.len().min(self.given - self.sent).min(7);
+            buf[..now].fill(b'x');
+            self.sent += now;
+            Ok(now)
+        }
+    }
+
+    #[test]
+    fn a_read_that_fails_partway_is_charged_for_what_it_took_and_never_hashed() {
+        let mut out = Fingerprint {
+            budget: 1_000,
+            ..Fingerprint::default()
+        };
+        let digest = digest_reader(Breaks { given: 40, sent: 0 }, &mut out);
+        assert_eq!(digest, None, "a partial buffer is never hashed");
+        assert_eq!(out.read_bytes(), 40, "every byte read counts");
+        let mut spent = Fingerprint {
+            budget: 1_000,
+            read: 990,
+            ..Fingerprint::default()
+        };
+        assert_eq!(
+            digest_reader(
+                Breaks {
+                    given: 500,
+                    sent: 0
+                },
+                &mut spent
+            ),
+            None
+        );
+        assert_eq!(spent.read_bytes(), 1_000, "the budget caps a failing read");
+    }
+
+    #[test]
+    fn a_style_edit_that_spends_the_budget_leaves_unread_code_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.css", &"a".repeat(100));
+        write(dir.path(), "src/main.ts", &"t".repeat(200));
+        let before = Fingerprint::scan_within(dir.path(), 1_000);
+        assert!(before.files.values().all(|stamp| stamp.digest.is_some()));
+        write(dir.path(), "a.css", &"b".repeat(900));
+        let after = Fingerprint::scan_within(dir.path(), 1_000);
+        assert_eq!(after.files["src/main.ts"].digest, None);
+        assert_eq!(after.changed_since(&before), vec!["a.css"]);
+        assert_eq!(before.changed_since(&after), vec!["a.css"]);
     }
 
     #[test]

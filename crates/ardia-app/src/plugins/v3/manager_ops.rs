@@ -60,7 +60,7 @@ impl Manager {
                     && !manager.closing()
                 {
                     telemetry.run(|| {
-                        manager.discover();
+                        manager.rediscover();
                         manager.env.changed();
                         let current = manager.folder_watch.lock().clone();
                         if let Some(watcher) = current {
@@ -83,6 +83,32 @@ impl Manager {
         if let Some(previous) = previous {
             previous.stop();
         }
+    }
+
+    pub fn rediscover(self: &Arc<Self>) {
+        let _serial = self.lifecycle.lock();
+        let broken: Vec<String> = self
+            .plugins
+            .lock()
+            .iter()
+            .filter(|(_, entry)| entry.found.manifest.is_err() && entry.running.is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.discover_locked();
+        for id in broken {
+            let fixed = self
+                .effective(&id)
+                .is_some_and(|effective| effective.enabled);
+            if fixed
+                && !self.is_running(&id)
+                && !self.refuses_in_safe_mode()
+                && !self.closing()
+                && let Err(problem) = self.enable_locked(&id)
+            {
+                log::warn!(target: "ardia_app::plugins::v3", "{id} didn't start after its plugin.json was fixed: {problem}");
+            }
+        }
+        self.refresh_hot();
     }
 
     pub fn install_from(self: &Arc<Self>, source: &Path) -> Result<String, String> {

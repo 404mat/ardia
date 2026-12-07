@@ -220,6 +220,7 @@ pub enum InspectorAction {
 pub trait InspectorSource {
     fn report(&self, cx: &App) -> AppReport;
     fn act(&self, action: InspectorAction, cx: &mut App);
+    fn request_safe_mode(&self, on: bool, cx: &mut App) -> Option<u64>;
 }
 
 #[derive(Clone, Default)]

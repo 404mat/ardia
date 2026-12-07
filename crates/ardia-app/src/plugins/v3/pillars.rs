@@ -30,6 +30,7 @@ pub const OVERRIDES: &str = "overrides";
 pub const PROFILE_RETRY: Duration = Duration::from_secs(2);
 pub const PROFILE_RETRIES: u32 = 30;
 pub const RETIRED: &str = "the plugin stopped before its extensions synced";
+pub const NO_PROFILE: &str = "no browser profile loaded to reload its extensions in";
 
 pub type SyncDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
@@ -414,12 +415,20 @@ impl Pillars {
             let waiting = std::mem::take(&mut *self.waiting.lock());
             return self.finish_waiting(waiting, &Ok(()));
         }
+        if self.shared.is_safe() {
+            self.forced.lock().clear();
+            let waiting = std::mem::take(&mut *self.waiting.lock());
+            return self.finish_waiting(waiting, &Err(super::safe_mode::SAFE_MODE_ON.into()));
+        }
         if self.shared.env.extension_profiles().is_empty() {
             if self.waits.fetch_add(1, Ordering::AcqRel) < PROFILE_RETRIES {
                 let me = Arc::clone(self);
                 crate::counted::schedule_under("ardia-plugins-v3-sync", PROFILE_RETRY, move || {
                     me.schedule_sync()
                 });
+            } else {
+                let waiting = std::mem::take(&mut *self.waiting.lock());
+                self.finish_waiting(waiting, &Err(NO_PROFILE.into()));
             }
             return;
         }
