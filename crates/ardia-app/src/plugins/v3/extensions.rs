@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::crx;
-use super::extensions_round::{Round, under};
+use super::extensions_round::{Round, now_ms, under};
 use super::staging::{self, Journal, Owned, valid_extension_id};
 
 pub const LIST: &str = "ac_extensions_list";
@@ -22,6 +24,20 @@ pub trait ExtensionHost: Send + Sync {
 
     fn install(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
         self.call(profile, service, args)
+    }
+
+    fn install_at(
+        &self,
+        profile: &str,
+        service: &str,
+        _slot: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        self.install(profile, service, args)
+    }
+
+    fn reload(&self, profile: &str, id: &str, _path: &str) -> Result<Value, String> {
+        self.call(profile, RELOAD, json!({ "id": id }))
     }
 }
 
@@ -105,6 +121,7 @@ pub fn sync(
             ..Synced::default()
         };
     };
+    sweep_attempts(&owned_root, journal);
     let profiles = host.profiles();
     let mut round = Round::new(host, journal, plugin, &owned_root);
     for profile in &profiles {
@@ -116,6 +133,84 @@ pub fn sync(
 
 pub const ROLLED_BACK: &str =
     "another profile couldn't take the update, so this profile went back to the last copy";
+pub const ROLLBACK_WAITS: &str = "the engine reloads it once its earlier reload finishes";
+pub const STILL_RELOADING: &str = "the engine is still reloading it, so Ardia waits for that";
+pub const ATTEMPTS: &str = ".attempts";
+
+static ATTEMPT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn snapshot_crx(owned_root: &Path, name: &str, target: &Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(target).map_err(|error| error.to_string())?;
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let dir = owned_root.join(ATTEMPTS);
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let seq = ATTEMPT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file = dir.join(format!("{name}-{digest}-{}-{seq}.crx", now_ms()));
+    super::bridge_shim::write_new(&file, &bytes).map_err(|error| error.to_string())?;
+    Ok(file)
+}
+
+pub fn drop_attempt(file: &Path) {
+    let ours = file
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == ATTEMPTS);
+    if ours {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+pub fn sweep_attempts(owned_root: &Path, journal: &Mutex<Journal>) {
+    if owned_root.as_os_str().is_empty() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(owned_root.join(ATTEMPTS)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.path();
+        if !journal.lock().holds_attempt(&file) {
+            drop_attempt(&file);
+        }
+    }
+}
+
+pub fn settle_late(
+    journal: &Mutex<Journal>,
+    profile: &str,
+    path: &str,
+    id: Option<&str>,
+) -> Result<(), String> {
+    let mut journal = journal.lock();
+    let attempt = journal.take_attempt(profile, path);
+    let landed = journal.landed_late(profile, path, id);
+    drop(journal);
+    if let Some(attempt) = attempt {
+        drop_attempt(&attempt);
+    }
+    landed
+}
+
+pub fn reload_settled(
+    host: &dyn ExtensionHost,
+    journal: &Mutex<Journal>,
+    profile: &str,
+    path: &str,
+) -> Option<String> {
+    let id = journal.lock().reload_settled(profile, path)?;
+    let reply = host.reload(profile, &id, path);
+    if !matches!(&reply, Err(problem) if timed_out(problem)) {
+        journal.lock().reload_end(profile, path);
+    }
+    Some(match reply {
+        Ok(_) => ROLLED_BACK.to_owned(),
+        Err(error) => format!("{ROLLED_BACK}, but reloading it failed ({error})"),
+    })
+}
 
 impl Round<'_> {
     fn finish(&mut self, wanted: &[Wanted]) {
@@ -133,12 +228,16 @@ impl Round<'_> {
                         .map(|commit| &commit.owned)
                         .chain(unanswered.iter().filter(|owned| owned.name == item.name));
                     for owned in loaded.filter(|owned| !owned.crx) {
-                        self.reload_back(owned);
+                        self.reload_back(owned, &item.path);
                     }
                 }
                 continue;
             }
-            staging::confirm(&item.path);
+            if let Err(problem) = staging::confirm(&item.path) {
+                self.out.failed.push(item.name.clone());
+                self.out.problems.push(format!("{}: {problem}", item.name));
+                continue;
+            }
             for commit in mine {
                 match self.journal.lock().record(commit.owned.clone()) {
                     Ok(()) if commit.refreshed => self.out.reloaded.push(commit.owned.clone()),
@@ -149,10 +248,13 @@ impl Round<'_> {
         }
     }
 
-    fn reload_back(&mut self, owned: &Owned) {
-        let reply = self
-            .host
-            .call(&owned.profile, RELOAD, json!({ "id": owned.id }));
+    fn reload_back(&mut self, owned: &Owned, path: &Path) {
+        let path = super::extensions_round::path_text(path);
+        if self.journal.lock().reload_defer(&owned.profile, &path) {
+            let waits = format!("{ROLLED_BACK}; {ROLLBACK_WAITS}");
+            return self.problem(&owned.profile, &owned.name, &waits);
+        }
+        let reply = self.reload_call(&owned.profile, &owned.id, &path);
         let problem = match reply {
             Ok(_) => ROLLED_BACK.to_owned(),
             Err(error) => format!("{ROLLED_BACK}, but reloading it failed ({error})"),
@@ -180,6 +282,7 @@ pub fn remove_all(
         .map(|pending| pending.profile)
         .collect();
     let owned_root = staging::plugin_dir(data_dir, plugin).unwrap_or_default();
+    sweep_attempts(&owned_root, journal);
     let mut round = Round::new(host, journal, plugin, &owned_root);
     let mut lists: BTreeMap<String, Result<Vec<Listed>, String>> = BTreeMap::new();
     let mut list_of = |profile: &str| {
@@ -317,12 +420,14 @@ pub fn vet(
     Ok(())
 }
 
-pub fn finish_staging(wanted: &[Wanted], synced: &Synced) {
+pub fn finish_staging(wanted: &[Wanted], synced: &Synced) -> Vec<String> {
+    let mut problems = Vec::new();
     for item in wanted {
         if synced.unsettled.contains(&item.name) || synced.failed.contains(&item.name) {
             staging::restore(&item.path);
-        } else {
-            staging::confirm(&item.path);
+        } else if let Err(problem) = staging::confirm(&item.path) {
+            problems.push(format!("{}: {problem}", item.name));
         }
     }
+    problems
 }

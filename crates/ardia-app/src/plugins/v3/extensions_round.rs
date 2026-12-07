@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use super::crx;
 use super::extensions::{
-    ALREADY_HAD, ExtensionHost, INSTALL, INSTALL_CRX, Listed, NOT_INSTALLED, OTHER_ID, RELOAD,
-    Synced, UNINSTALL, Wanted, listed, timed_out,
+    ALREADY_HAD, ExtensionHost, INSTALL, INSTALL_CRX, Listed, NOT_INSTALLED, OTHER_ID,
+    STILL_RELOADING, Synced, UNINSTALL, Wanted, drop_attempt, listed, snapshot_crx, timed_out,
 };
 use super::staging::{Journal, Owned, Pending, valid_extension_id};
 
@@ -182,13 +182,40 @@ impl<'a> Round<'a> {
         if self.journal.lock().flying(profile, &path) {
             return Err(STILL_INSTALLING.into());
         }
-        let slot = self.pending(profile, wanted, expected);
-        self.journal.lock().begin(slot.clone())?;
+        let attempt = match wanted.crx {
+            true => Some(snapshot_crx(self.owned_root, &wanted.name, &wanted.path)?),
+            false => None,
+        };
+        let mut slot = self.pending(profile, wanted, expected);
+        if let Some(attempt) = &attempt {
+            slot.digest = super::staging::digest(attempt);
+        }
+        if let Err(problem) = self.journal.lock().begin(slot.clone()) {
+            if let Some(attempt) = &attempt {
+                drop_attempt(attempt);
+            }
+            return Err(problem);
+        }
         let service = if wanted.crx { INSTALL_CRX } else { INSTALL };
-        self.journal.lock().fly(profile, &path);
-        let reply = self.host.install(profile, service, json!({ "path": path }));
+        let source = attempt.as_deref().map_or_else(|| path.clone(), path_text);
+        match &attempt {
+            Some(attempt) => self
+                .journal
+                .lock()
+                .fly_from(profile, &path, attempt.clone()),
+            None => self.journal.lock().fly(profile, &path),
+        }
+        let reply = self
+            .host
+            .install_at(profile, service, &path, json!({ "path": source }));
         if !matches!(&reply, Err(problem) if timed_out(problem)) {
-            self.journal.lock().land(profile, &path);
+            let mut journal = self.journal.lock();
+            journal.land(profile, &path);
+            let held = journal.take_attempt(profile, &path);
+            drop(journal);
+            if let Some(held) = held {
+                drop_attempt(&held);
+            }
         }
         match reply.and_then(|reply| installed_id(&reply)) {
             Ok(id) => Ok((slot, id)),
@@ -303,8 +330,7 @@ impl<'a> Round<'a> {
             Err(problem) => Err(problem),
             Ok(Some(expected)) if expected != owned.id => Err(OTHER_ID.to_owned()),
             Ok(_) => self
-                .host
-                .call(profile, RELOAD, json!({ "id": owned.id }))
+                .reload_call(profile, &owned.id, &path_text(&wanted.path))
                 .map(|_| ()),
         };
         match reply {
@@ -317,6 +343,17 @@ impl<'a> Round<'a> {
                 false
             }
         }
+    }
+
+    pub fn reload_call(&mut self, profile: &str, id: &str, path: &str) -> Result<Value, String> {
+        if !self.journal.lock().reload_begin(profile, path, id) {
+            return Err(STILL_RELOADING.into());
+        }
+        let reply = self.host.reload(profile, id, path);
+        if !matches!(&reply, Err(problem) if timed_out(problem)) {
+            self.journal.lock().reload_end(profile, path);
+        }
+        reply
     }
 
     pub fn refresh(&mut self, profile: &str, wanted: &Wanted, owned: Owned, list: &[Listed]) {

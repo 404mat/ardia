@@ -87,7 +87,7 @@ fn a_profile_that_reloaded_goes_back_when_another_profile_fails_or_times_out() {
         write(&plugin.path().join("ext/c.js"), b"old");
         let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
         staging::stage_prepared(plugin.path(), "ext", &target, ok).unwrap();
-        staging::confirm(&target);
+        staging::confirm(&target).unwrap();
         let id = fake_id("loaded");
         let engine = FakeEngine::with_profiles(&["A", "B"]);
         let journal = Mutex::new(Journal::in_memory());
@@ -133,7 +133,19 @@ fn a_profile_that_reloaded_goes_back_when_another_profile_fails_or_times_out() {
             ],
             "A reloads the candidate, then reloads the restored tree"
         );
-        assert_eq!(reloads(&engine, "B"), 1 + usize::from(timed_out));
+        assert_eq!(reloads(&engine, "B"), 1);
+        if timed_out {
+            let slot = path_text(&target);
+            assert!(journal.lock().flying("B", &slot), "B's rollback waits");
+            assert!(extensions::reload_settled(&host, &journal, "B", &slot).is_some());
+            assert_eq!(
+                reloads(&engine, "B"),
+                2,
+                "the rollback follows the late reply"
+            );
+            assert!(extensions::reload_settled(&host, &journal, "B", &slot).is_none());
+            assert!(!journal.lock().flying("B", &slot));
+        }
         for record in journal.lock().of("p") {
             assert_eq!(
                 record.digest, "old",
@@ -166,7 +178,7 @@ fn a_crash_before_confirmation_brings_back_the_confirmed_tree() {
     let prev = prev_of(&target);
     write(&plugin.path().join("ext/c.js"), b"confirmed");
     staging::stage_prepared(plugin.path(), "ext", &target, ok).unwrap();
-    staging::confirm(&target);
+    staging::confirm(&target).unwrap();
     write(&plugin.path().join("ext/c.js"), b"unconfirmed");
     staging::stage_prepared(plugin.path(), "ext", &target, ok).unwrap();
     assert!(prev.is_dir(), "the app stops with both trees on disk");
@@ -235,7 +247,7 @@ fn a_sync_during_an_unanswered_crx_refresh_waits_and_the_late_reply_is_adopted()
     let path = path_text(&target);
     write(&plugin.path().join("tool.crx"), &crx::package(&raw, b"v1"));
     staging::stage_prepared(plugin.path(), "tool.crx", &target, ok).unwrap();
-    staging::confirm(&target);
+    staging::confirm(&target).unwrap();
     let engine = FakeEngine::with_profiles(&["Default"]);
     engine
         .installed

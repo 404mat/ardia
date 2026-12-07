@@ -238,6 +238,20 @@ pub fn worker_file(original: Option<&str>) -> String {
     }
 }
 
+pub fn worker_inside(path: &str) -> Result<String, String> {
+    let inner = path
+        .strip_prefix("./")
+        .or_else(|| path.strip_prefix('/'))
+        .unwrap_or(path);
+    if super::contributions::valid_relative(inner) {
+        Ok(inner.to_owned())
+    } else {
+        Err(format!(
+            "background.service_worker {path:?} isn't a path inside the extension"
+        ))
+    }
+}
+
 fn prepend(entry: &mut Map<String, Value>, file: &str) {
     let mut js = vec![Value::String(file.to_owned())];
     js.extend(
@@ -269,15 +283,11 @@ pub fn patch_manifest(
         .cloned()
         .unwrap_or_default();
     let module = background.get("type").and_then(Value::as_str) == Some("module");
-    let original = background
-        .get("service_worker")
-        .and_then(Value::as_str)
-        .map(|path| {
-            path.trim_start_matches("./")
-                .trim_start_matches('/')
-                .to_owned()
-        })
-        .filter(|path| !path.is_empty());
+    let original = match background.get("service_worker") {
+        None => None,
+        Some(Value::String(path)) => Some(worker_inside(path)?),
+        Some(_) => return Err("background.service_worker must be a path".into()),
+    };
     let wrapper = worker_file(original.as_deref());
     let imports: Vec<String> = std::iter::once(format!("/{BACKGROUND_FILE}"))
         .chain(original.map(|path| format!("/{path}")))
@@ -321,23 +331,33 @@ pub fn inject(dir: &Path, config: &BridgeConfig, scope: &str) -> Result<(), Stri
     let _ = std::fs::remove_dir_all(&shim);
     std::fs::create_dir_all(&shim).map_err(|error| error.to_string())?;
     for (relative, body) in files {
-        let path = dir.join(&relative);
-        if !relative.starts_with(SHIM_DIR) && std::fs::symlink_metadata(&path).is_ok() {
-            return Err(format!("the extension already has its own {relative}"));
+        if !super::contributions::valid_relative(&relative) {
+            return Err(format!("{relative:?} isn't a path inside the extension"));
         }
+        let path = dir.join(&relative);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        write_private(&path, body.as_bytes())?;
+        write_new(&path, body.as_bytes()).map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                format!("the extension already has its own {relative}")
+            }
+            _ => error.to_string(),
+        })?;
     }
     let patched =
         serde_json::to_vec_pretty(&Value::Object(manifest)).map_err(|error| error.to_string())?;
     super::staging::write_atomic(&path, &patched).map_err(|error| error.to_string())
 }
 
-pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_with(path: &Path, bytes: &[u8], fresh: bool) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true);
+    if fresh {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(true);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -347,5 +367,12 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     options
         .open(path)
         .and_then(|mut file| file.write_all(bytes))
-        .map_err(|error| error.to_string())
+}
+
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_with(path, bytes, false).map_err(|error| error.to_string())
+}
+
+pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_with(path, bytes, true)
 }

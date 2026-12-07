@@ -68,6 +68,7 @@ struct Owner {
     allow_private: bool,
     inbound: Option<Inbound>,
     frames: bool,
+    bridge_frames: Vec<crate::plugins::v3::scripts::Rule>,
 }
 
 #[derive(Default)]
@@ -283,13 +284,15 @@ fn evaluate(
 fn live_frames(
     registry: &mut Registry,
     owner: &str,
+    bridged: bool,
 ) -> Vec<(Retained<WKWebView>, Retained<WKFrameInfo>)> {
-    registry
-        .frames
-        .live(owner, alive)
-        .into_iter()
-        .filter_map(|frame| Some((frame.web.load()?, frame.info)))
-        .collect()
+    match bridged {
+        true => registry.frames.bridged(owner, alive),
+        false => registry.frames.live(owner, alive),
+    }
+    .into_iter()
+    .filter_map(|frame| Some((frame.web.load()?, frame.info)))
+    .collect()
 }
 
 fn note_frame(message: &WKScriptMessage, owner: &str) {
@@ -300,16 +303,27 @@ fn note_frame(message: &WKScriptMessage, owner: &str) {
     let Some(web) = (unsafe { info.webView() }) else {
         return;
     };
+    let href = unsafe { info.request() }
+        .URL()
+        .and_then(|url| url.absoluteString())
+        .map(|href| href.to_string())
+        .unwrap_or_default();
     REGISTRY.with(|registry| {
         let mut registry = registry.borrow_mut();
-        if !registry.owners.get(owner).is_some_and(wants_frames) {
+        let Some(entry) = registry
+            .owners
+            .get(owner)
+            .filter(|entry| wants_frames(entry))
+        else {
             return;
-        }
+        };
+        let bridged =
+            entry.inbound.is_some() && webkit_bridge::frame_matches(&entry.bridge_frames, &href);
         let frame = Frame {
             web: Weak::from(&*web),
             info,
         };
-        registry.frames.note(owner, frame, alive);
+        registry.frames.note(owner, frame, bridged, alive);
     });
 }
 
@@ -352,6 +366,7 @@ pub fn set(owner: &str, plan: WebKitPlan) {
                     allow_private: plan.allow_private,
                     inbound: plan.inbound.clone(),
                     frames: framing,
+                    bridge_frames: plan.bridge_frames.clone(),
                 },
             )
         };
@@ -422,7 +437,7 @@ pub fn set(owner: &str, plan: WebKitPlan) {
             Vec::new()
         };
         let subframes = if restyling {
-            live_frames(&mut registry, owner)
+            live_frames(&mut registry, owner, false)
         } else {
             Vec::new()
         };
@@ -572,7 +587,7 @@ pub fn bridge_frame(owner: &str, frame: &Value) {
             _ => return Vec::new(),
         };
         let views = live_views(&registry, allow_private);
-        let frames = live_frames(&mut registry, owner);
+        let frames = live_frames(&mut registry, owner, true);
         webkit_bridge::message_targets(&views, &frames)
     });
     let js = webkit_bridge::deliver_js(frame);

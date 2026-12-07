@@ -106,9 +106,30 @@ impl Shared {
                 shared.late_install(profile, path, reply);
             }
         });
+        let weak = Arc::downgrade(self);
+        let reloaded: LateInstall = Arc::new(move |profile: &str, path: &str, _| {
+            if let Some(shared) = weak.upgrade() {
+                shared.late_reload(profile, path);
+            }
+        });
         EnvHost {
             env: Arc::clone(&self.env),
             late: Some(late),
+            reloaded: Some(reloaded),
+        }
+    }
+
+    pub fn late_reload(self: &Arc<Self>, profile: &str, path: &str) {
+        let me = Arc::clone(self);
+        let (who, slot) = (profile.to_owned(), path.to_owned());
+        let pushed = self.lane.push(Box::new(move || {
+            let host = me.host();
+            if let Some(problem) = extensions::reload_settled(&host, &me.journal, &who, &slot) {
+                log::warn!(target: "ardia_app::plugins::v3", "{who}: {problem}");
+            }
+        }));
+        if !pushed {
+            self.journal.lock().reload_end(profile, path);
         }
     }
 
@@ -126,18 +147,16 @@ impl Shared {
                 .filter(|id| !canceled && super::staging::valid_extension_id(id))
                 .map(str::to_owned)
         });
-        let plugin = {
-            let mut journal = self.journal.lock();
-            let plugin = journal
-                .pending()
-                .iter()
-                .find(|entry| !entry.discard && entry.profile == profile && entry.path == path)
-                .map(|entry| entry.plugin.clone());
-            if let Err(problem) = journal.landed_late(profile, path, id.as_deref()) {
-                log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
-            }
-            plugin
-        };
+        let plugin = self
+            .journal
+            .lock()
+            .pending()
+            .iter()
+            .find(|entry| !entry.discard && entry.profile == profile && entry.path == path)
+            .map(|entry| entry.plugin.clone());
+        if let Err(problem) = extensions::settle_late(&self.journal, profile, path, id.as_deref()) {
+            log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
+        }
         let Some(plugin) = plugin else {
             return;
         };

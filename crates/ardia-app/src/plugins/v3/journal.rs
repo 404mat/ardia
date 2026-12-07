@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -93,11 +93,24 @@ struct Stored {
     pending: Vec<Pending>,
 }
 
+struct Reloading {
+    id: String,
+    back: bool,
+}
+
+type Slot = (String, String);
+
+fn slot(profile: &str, path: &str) -> Slot {
+    (profile.to_owned(), path.to_owned())
+}
+
 pub struct Journal {
     path: Option<PathBuf>,
     owned: Vec<Owned>,
     pending: Vec<Pending>,
-    flying: BTreeSet<(String, String)>,
+    flying: BTreeSet<Slot>,
+    attempts: BTreeMap<Slot, PathBuf>,
+    reloads: BTreeMap<Slot, Reloading>,
 }
 
 pub fn encoded(owned: &[Owned], pending: &[Pending]) -> Result<Vec<u8>, String> {
@@ -121,6 +134,8 @@ impl Journal {
             owned: Vec::new(),
             pending: Vec::new(),
             flying: BTreeSet::new(),
+            attempts: BTreeMap::new(),
+            reloads: BTreeMap::new(),
         }
     }
 
@@ -145,6 +160,8 @@ impl Journal {
                 .take(MAX_JOURNAL_ENTRIES)
                 .collect(),
             flying: BTreeSet::new(),
+            attempts: BTreeMap::new(),
+            reloads: BTreeMap::new(),
         }
     }
 
@@ -220,19 +237,74 @@ impl Journal {
     }
 
     pub fn fly(&mut self, profile: &str, path: &str) {
-        self.flying.insert((profile.to_owned(), path.to_owned()));
+        self.flying.insert(slot(profile, path));
+    }
+
+    pub fn fly_from(&mut self, profile: &str, path: &str, attempt: PathBuf) {
+        self.fly(profile, path);
+        self.attempts.insert(slot(profile, path), attempt);
     }
 
     pub fn land(&mut self, profile: &str, path: &str) {
-        self.flying.remove(&(profile.to_owned(), path.to_owned()));
+        self.flying.remove(&slot(profile, path));
+    }
+
+    pub fn take_attempt(&mut self, profile: &str, path: &str) -> Option<PathBuf> {
+        self.attempts.remove(&slot(profile, path))
+    }
+
+    pub fn holds_attempt(&self, file: &Path) -> bool {
+        self.attempts.values().any(|known| known == file)
     }
 
     pub fn flying(&self, profile: &str, path: &str) -> bool {
-        self.flying.contains(&(profile.to_owned(), path.to_owned()))
+        let key = slot(profile, path);
+        self.flying.contains(&key) || self.reloads.contains_key(&key)
     }
 
     pub fn flying_anywhere(&self, path: &str) -> bool {
-        self.flying.iter().any(|(_, known)| known == path)
+        self.flying
+            .iter()
+            .chain(self.reloads.keys())
+            .any(|(_, known)| known == path)
+    }
+
+    pub fn reload_begin(&mut self, profile: &str, path: &str, id: &str) -> bool {
+        let key = slot(profile, path);
+        if self.reloads.contains_key(&key) {
+            return false;
+        }
+        let id = id.to_owned();
+        self.reloads.insert(key, Reloading { id, back: false });
+        true
+    }
+
+    pub fn reload_end(&mut self, profile: &str, path: &str) {
+        self.reloads.remove(&slot(profile, path));
+    }
+
+    pub fn reload_defer(&mut self, profile: &str, path: &str) -> bool {
+        match self.reloads.get_mut(&slot(profile, path)) {
+            Some(reloading) => {
+                reloading.back = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn reload_settled(&mut self, profile: &str, path: &str) -> Option<String> {
+        let key = slot(profile, path);
+        match self.reloads.get_mut(&key) {
+            Some(reloading) if reloading.back => {
+                reloading.back = false;
+                Some(reloading.id.clone())
+            }
+            _ => {
+                self.reloads.remove(&key);
+                None
+            }
+        }
     }
 
     pub fn landed_late(
@@ -242,6 +314,7 @@ impl Journal {
         id: Option<&str>,
     ) -> Result<(), String> {
         self.land(profile, path);
+        self.attempts.remove(&slot(profile, path));
         let mut next = self.pending.clone();
         let mut stray = None;
         for entry in next.iter_mut().filter(|entry| entry.attempt(profile, path)) {

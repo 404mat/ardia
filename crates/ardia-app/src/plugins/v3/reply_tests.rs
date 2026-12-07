@@ -130,6 +130,7 @@ fn every_install_reply_is_returned_or_handed_on_exactly_once() {
     let host = EnvHost {
         env: at_once,
         late: Some(Arc::clone(&late)),
+        reloaded: None,
     };
     assert!(host.install("Default", extensions::INSTALL, args()).is_ok());
     assert_eq!(late_count.load(Ordering::Acquire), 0);
@@ -138,6 +139,7 @@ fn every_install_reply_is_returned_or_handed_on_exactly_once() {
     let host = EnvHost {
         env: Arc::clone(&held) as Arc<dyn V3Env>,
         late: Some(Arc::clone(&late)),
+        reloaded: None,
     };
     let waited = host.install("Default", extensions::INSTALL, args());
     assert!(matches!(&waited, Err(problem) if extensions::timed_out(problem)));
@@ -159,6 +161,7 @@ fn every_install_reply_is_returned_or_handed_on_exactly_once() {
         let host = EnvHost {
             env: Arc::clone(&racing) as Arc<dyn V3Env>,
             late: Some(late),
+            reloaded: None,
         };
         let returned = host.install("Default", extensions::INSTALL, args()).is_ok();
         racing.join();
@@ -208,6 +211,7 @@ fn a_crx_refresh_that_answers_late_is_tracked_and_adopted() {
     let host = EnvHost {
         env: Arc::clone(&held) as Arc<dyn V3Env>,
         late: Some(late),
+        reloaded: None,
     };
     let wanted = vec![Wanted {
         name: "tool".into(),

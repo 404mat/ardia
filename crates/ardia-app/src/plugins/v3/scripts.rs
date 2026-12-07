@@ -430,6 +430,14 @@ impl ScriptSet {
         files
     }
 
+    pub fn bridge_frame_rules(&self) -> Vec<Rule> {
+        self.scripts
+            .iter()
+            .filter(|script| script.world == World::Isolated && script.rule.all_frames)
+            .map(|script| script.rule.clone())
+            .collect()
+    }
+
     pub fn webkit(&self, owner: &str, bridge_plugin: Option<&str>) -> Vec<WebKitScript> {
         self.webkit_tracking(owner, bridge_plugin, false)
     }

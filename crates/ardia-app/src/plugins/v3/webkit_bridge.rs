@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::bridge::{MAX_MESSAGE_BYTES, MAX_TOPIC_BYTES};
-use super::scripts::{WEBKIT_STYLE_MARK, WebKitScript};
+use super::scripts::{Rule, WEBKIT_STYLE_MARK, WebKitScript};
 
 pub const HANDLER_NAME: &str = "ardiaPluginBridge";
 pub const DELIVER: &str = "__ardiaPluginBridgeDeliver";
@@ -19,6 +19,7 @@ pub struct WebKitPlan {
     pub allow_private: bool,
     pub inbound: Option<Inbound>,
     pub generation: u64,
+    pub bridge_frames: Vec<Rule>,
 }
 
 impl WebKitPlan {
@@ -255,8 +256,36 @@ pub fn message_targets<W: Clone + PartialEq, F: Clone>(
         .collect()
 }
 
+pub fn frame_matches(rules: &[Rule], href: &str) -> bool {
+    rules
+        .iter()
+        .any(|rule| super::url_match::matches_url(&rule.matches, &rule.exclude_matches, href))
+}
+
+struct Frames<T> {
+    styled: Vec<T>,
+    bridged: Vec<T>,
+}
+
+impl<T> Default for Frames<T> {
+    fn default() -> Self {
+        Frames {
+            styled: Vec::new(),
+            bridged: Vec::new(),
+        }
+    }
+}
+
+fn add_capped<T>(frames: &mut Vec<T>, frame: T, alive: &impl Fn(&T) -> bool) {
+    frames.retain(|known| alive(known));
+    if frames.len() >= MAX_FRAMES {
+        frames.remove(0);
+    }
+    frames.push(frame);
+}
+
 pub struct FrameBook<T> {
-    owners: std::collections::BTreeMap<String, Vec<T>>,
+    owners: std::collections::BTreeMap<String, Frames<T>>,
 }
 
 impl<T> Default for FrameBook<T> {
@@ -268,21 +297,28 @@ impl<T> Default for FrameBook<T> {
 }
 
 impl<T: Clone> FrameBook<T> {
-    pub fn note(&mut self, owner: &str, frame: T, alive: impl Fn(&T) -> bool) {
+    pub fn note(&mut self, owner: &str, frame: T, bridged: bool, alive: impl Fn(&T) -> bool) {
         let frames = self.owners.entry(owner.to_owned()).or_default();
-        frames.retain(|known| alive(known));
-        if frames.len() >= MAX_FRAMES {
-            frames.remove(0);
+        if bridged {
+            add_capped(&mut frames.bridged, frame.clone(), &alive);
         }
-        frames.push(frame);
+        add_capped(&mut frames.styled, frame, &alive);
     }
 
     pub fn live(&mut self, owner: &str, alive: impl Fn(&T) -> bool) -> Vec<T> {
         let Some(frames) = self.owners.get_mut(owner) else {
             return Vec::new();
         };
-        frames.retain(|known| alive(known));
-        frames.clone()
+        frames.styled.retain(|known| alive(known));
+        frames.styled.clone()
+    }
+
+    pub fn bridged(&mut self, owner: &str, alive: impl Fn(&T) -> bool) -> Vec<T> {
+        let Some(frames) = self.owners.get_mut(owner) else {
+            return Vec::new();
+        };
+        frames.bridged.retain(|known| alive(known));
+        frames.bridged.clone()
     }
 
     pub fn keep(&mut self, owner: &str, tracking: bool) {
@@ -427,5 +463,62 @@ mod tests {
         .unwrap();
         assert!(tracks_frames(&set.webkit("plugin:p", Some("p"))));
         assert!(!tracks_frames(&set.webkit("plugin:p", None)));
+    }
+
+    #[test]
+    fn unmatched_iframes_never_push_a_bridged_frame_out_of_the_book() {
+        let widget = vec!["https://widget.example.com/*".to_owned()];
+        let top = vec!["https://*.example.org/*".to_owned()];
+        let mut set = ScriptSet::default();
+        set.put_script(
+            parse_script(
+                &json!({ "matches": widget, "code": "1", "allFrames": true }),
+                Some(widget.as_slice()),
+                "widget".into(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        set.put_script(
+            parse_script(
+                &json!({ "matches": top, "code": "2" }),
+                Some(top.as_slice()),
+                "top".into(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let rules = set.bridge_frame_rules();
+        assert_eq!(rules.len(), 1, "top-frame-only scripts get no iframes");
+        let alive = |_: &String| true;
+        let mut book: FrameBook<String> = FrameBook::default();
+        let mut note = |frame: String, href: &str| {
+            let bridged = frame_matches(&rules, href);
+            book.note("plugin:p", frame, bridged, alive);
+        };
+        note("widget".into(), "https://widget.example.com/embed?x=1#top");
+        for index in 0..MAX_FRAMES + 44 {
+            note(
+                format!("ad-{index}"),
+                &format!("https://ads.example.net/slot/{index}"),
+            );
+        }
+        note("sub".into(), "https://a.example.org/inner");
+        let bridged = book.bridged("plugin:p", alive);
+        assert_eq!(bridged, vec!["widget".to_owned()]);
+        assert_eq!(book.live("plugin:p", alive).len(), MAX_FRAMES);
+        let views = [("tab".to_owned(), true)];
+        let frames: Vec<(String, String)> = bridged
+            .into_iter()
+            .map(|frame| ("tab".to_owned(), frame))
+            .collect();
+        assert_eq!(
+            message_targets(&views, &frames),
+            vec![
+                ("tab".to_owned(), None),
+                ("tab".to_owned(), Some("widget".to_owned()))
+            ],
+            "plugin messages still reach the matching iframe"
+        );
     }
 }

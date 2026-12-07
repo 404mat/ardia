@@ -25,9 +25,13 @@ pub mod url_match;
 pub mod webkit_bridge;
 
 #[cfg(test)]
+mod attempt_tests;
+#[cfg(test)]
 mod bridge_tests;
 #[cfg(test)]
 mod cleanup_tests;
+#[cfg(test)]
+mod confine_tests;
 #[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]

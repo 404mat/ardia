@@ -71,6 +71,82 @@ pub fn compiled(patterns: &[String]) -> Value {
     )
 }
 
+fn glob(parts: &[&str], text: &str) -> bool {
+    let [first, middle @ .., last] = parts else {
+        return parts.first().is_some_and(|only| text == *only);
+    };
+    if !text.starts_with(first) || !text.ends_with(last) {
+        return false;
+    }
+    let end = text.len() - last.len();
+    let mut at = first.len();
+    if end < at {
+        return false;
+    }
+    for part in middle {
+        match text[at..].find(part) {
+            Some(found) if at + found + part.len() <= end => at += found + part.len(),
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn one(pattern: &str, url: &url::Url) -> bool {
+    if !valid_match(pattern) {
+        return false;
+    }
+    let Some((scheme, rest)) = pattern.split_once("://") else {
+        return false;
+    };
+    let Some(slash) = rest.find('/') else {
+        return false;
+    };
+    let (authority, path) = rest.split_at(slash);
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, "*")) => (host, None),
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let found = url.scheme();
+    let scheme_ok = match scheme {
+        "*" => found == "http" || found == "https",
+        _ => found == scheme,
+    };
+    let seen = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host = host.to_ascii_lowercase();
+    let host_ok = match host.strip_prefix("*.") {
+        _ if host == "*" => true,
+        Some(domain) => seen == domain || seen.ends_with(&format!(".{domain}")),
+        None => seen == host,
+    };
+    let default_port = match found {
+        "https" => "443",
+        "http" => "80",
+        _ => "",
+    };
+    let seen_port = url
+        .port()
+        .map_or_else(|| default_port.to_owned(), |port| port.to_string());
+    let port_ok = port.is_none_or(|port| port == seen_port);
+    let query = url.query().filter(|query| !query.is_empty());
+    let text = format!(
+        "{}{}",
+        url.path(),
+        query.map(|q| format!("?{q}")).unwrap_or_default()
+    );
+    let parts: Vec<&str> = path.split('*').collect();
+    scheme_ok && host_ok && port_ok && glob(&parts, &text)
+}
+
+pub fn matches_url(include: &[String], exclude: &[String], href: &str) -> bool {
+    let Ok(url) = url::Url::parse(href.split('#').next().unwrap_or_default()) else {
+        return false;
+    };
+    include.iter().any(|pattern| one(pattern, &url))
+        && !exclude.iter().any(|pattern| one(pattern, &url))
+}
+
 fn literal(value: &Value) -> String {
     serde_json::to_string(value)
         .unwrap_or_else(|_| "[]".into())
@@ -105,6 +181,69 @@ mod tests {
         assert!(compile("file:///*").is_none());
         let heavy = format!("https://example.com/{}", "*a".repeat(MAX_MATCH_STARS + 1));
         assert!(compile(&heavy).is_none(), "star-heavy patterns are refused");
+    }
+
+    #[test]
+    fn the_rust_matcher_agrees_with_the_page_guard() {
+        let all = |patterns: &[&str]| -> Vec<String> {
+            patterns
+                .iter()
+                .map(|pattern| (*pattern).to_owned())
+                .collect()
+        };
+        let cases = [
+            (
+                &["https://*.example.com/*"][..],
+                "https://a.b.example.com/x",
+                true,
+            ),
+            (
+                &["https://*.example.com/*"][..],
+                "https://example.com/",
+                true,
+            ),
+            (
+                &["https://*.example.com/*"][..],
+                "https://badexample.com/",
+                false,
+            ),
+            (
+                &["https://example.com:8443/*"][..],
+                "https://example.com:8443/a",
+                true,
+            ),
+            (
+                &["https://example.com:8443/*"][..],
+                "https://example.com/a",
+                false,
+            ),
+            (
+                &["https://example.com/a/*/b"][..],
+                "https://example.com/a/x/y/b",
+                true,
+            ),
+            (
+                &["https://example.com/a/*/b"][..],
+                "https://example.com/a/b",
+                false,
+            ),
+            (&["*://*/*"][..], "http://anything.test/?q=1", true),
+            (&["*://*/*"][..], "file:///etc/hosts", false),
+            (
+                &["https://example.com/p?x=*"][..],
+                "https://example.com/p?x=1#frag",
+                true,
+            ),
+            (&["https://example.com/*"][..], "not a url", false),
+        ];
+        for (include, href, expected) in cases {
+            assert_eq!(matches_url(&all(include), &[], href), expected, "{href}");
+        }
+        assert!(!matches_url(
+            &all(&["https://*.example.com/*"]),
+            &all(&["https://ads.example.com/*"]),
+            "https://ads.example.com/slot",
+        ));
     }
 
     #[test]

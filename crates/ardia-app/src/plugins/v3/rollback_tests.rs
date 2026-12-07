@@ -52,7 +52,7 @@ fn the_last_tree_waits_until_every_profile_confirms_and_comes_back_otherwise() {
     let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
     let ok = |_: &Path| Ok(());
     staging::stage_prepared(plugin.path(), "ext", &target, ok).unwrap();
-    staging::confirm(&target);
+    staging::confirm(&target).unwrap();
     let prev = target.with_file_name(format!("companion{}", staging::PREV_SUFFIX));
     let id = fake_id("loaded");
     let keep = BTreeSet::new();
@@ -150,7 +150,7 @@ fn dropping_the_manifest_key_is_caught_by_the_path_derived_id() {
     let none = Foreign::new();
     let vet = |next: &Path| extensions::vet(next, &target, false, &journaled, &none);
     staging::stage_prepared(plugin.path(), "ext", &target, vet).unwrap();
-    staging::confirm(&target);
+    staging::confirm(&target).unwrap();
 
     let unkeyed = json!({ "manifest_version": 3, "name": "E", "version": "2" });
     write(

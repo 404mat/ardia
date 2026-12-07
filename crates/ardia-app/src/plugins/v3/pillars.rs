@@ -264,10 +264,12 @@ impl Pillars {
         let inbound = self.webkit_inbound();
         let plugin = inbound.as_ref().map(|_| self.id.as_str());
         let tracking = self.manifest.capabilities.scripts.is_some();
-        let scripts = self
-            .scripts
-            .lock()
-            .webkit_tracking(&owner, plugin, tracking);
+        let set = self.scripts.lock().clone();
+        let scripts = set.webkit_tracking(&owner, plugin, tracking);
+        let bridge_frames = match inbound {
+            Some(_) => set.bridge_frame_rules(),
+            None => Vec::new(),
+        };
         self.shared.env.webkit_scripts(
             &owner,
             WebKitPlan {
@@ -275,6 +277,7 @@ impl Pillars {
                 allow_private: self.allow_private,
                 inbound,
                 generation: self.generation,
+                bridge_frames,
             },
         );
     }

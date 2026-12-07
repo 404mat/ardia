@@ -19,12 +19,12 @@ def body(signature):
 
 
 class ExtensionsReloadTests(unittest.TestCase):
-    def test_the_reload_id_is_checked_off_the_ui_thread_before_anything_loads(self):
+    def test_the_reload_parses_on_the_extension_file_runner_before_anything_registers(self):
         call = body("AC_PROFILE_CALL(ac_extensions_reload)")
-        self.assertNotIn("UnpackedInstaller", call)
-        self.assertIn("base::ThreadPool::PostTaskAndReplyWithResult", call)
-        self.assertIn("base::MayBlock()", call)
-        self.assertLess(call.index("&ardia::ReloadIdProblem"), call.index("&ardia::ReloadChecked"))
+        self.assertNotIn("UnpackedInstaller", SOURCE)
+        self.assertIn("extensions::GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult", call)
+        self.assertIn("scoped_refptr<const extensions::Extension> previous(extension)", call)
+        self.assertLess(call.index("&ardia::ParseForReload"), call.index("&ardia::ReloadParsed"))
 
     def test_the_id_check_matches_how_chromium_derives_unpacked_ids(self):
         check = body("std::string ReloadIdProblem(")
@@ -37,22 +37,45 @@ class ExtensionsReloadTests(unittest.TestCase):
             check.index("crx_file::id_util::GenerateIdForPath"),
         )
 
-    def test_loading_waits_for_a_passing_check_on_the_same_folder(self):
-        checked = body("void ReloadChecked(")
-        refusal = checked.index("if (!problem.empty())")
-        self.assertLess(refusal, checked.index("installer->Load(load_path)"))
-        self.assertIn("extension->path() != load_path", checked)
-        self.assertLess(checked.index("GetIDs()"), checked.index("installer->Load(load_path)"))
+    def test_the_parsed_extension_is_checked_before_chromium_sees_it(self):
+        parse = body("ParsedReload ParseForReload(")
+        hook = parse.index("g_ardia_unpacked_path_allowed(load_path, resolved")
+        self.assertLess(parse.index("resolved != load_path"), hook)
+        self.assertLess(hook, parse.index("ReloadIdProblem(load_path, expected_id)"))
+        loaded = parse.index("file_util::LoadExtension(")
+        self.assertLess(parse.index("CheckForIllegalFilenames"), loaded)
+        self.assertLess(loaded, parse.index("extension->id() != expected_id"))
+        self.assertLess(loaded, parse.index("extension->path() != load_path"))
+        self.assertLess(
+            parse.index("extension->id() != expected_id"),
+            parse.index("IndexAndPersistRulesOnInstall"),
+        )
+        self.assertIn("ValidateExtensionLocales", parse)
 
-    def test_a_mismatched_registration_is_undone_and_success_needs_the_replacement(self):
-        loaded = body("void ReloadLoaded(")
-        mismatch = loaded.index("loaded->id() != id")
-        uninstall = loaded.index("UninstallExtension")
-        self.assertLess(mismatch, uninstall)
-        self.assertIn("installed_before.contains(loaded->id())", loaded)
-        verified = loaded.index("GetInstalledExtension(id)")
-        self.assertLess(verified, loaded.index("reply.Send"))
-        self.assertRegex(loaded, re.compile(r"installed->path\(\) != loaded->path\(\)"))
+    def test_registration_needs_the_unchanged_prior_object_and_proves_the_replacement(self):
+        parsed = body("void ReloadParsed(")
+        self.assertIn("Find(profile.get(), previous->id()) != previous.get()", parsed)
+        self.assertIn("BlocklistedByDefault()", parsed)
+        self.assertLess(parsed.index("BeginScriptsInstall"), parsed.index("->Start()"))
+        checked = body("void Checked(")
+        registered = checked.index("OnExtensionInstalled(parsed_.get()")
+        self.assertLess(checked.index("!errors.empty()"), registered)
+        self.assertLess(
+            checked.index("registry->GetInstalledExtension(id) != previous_.get()"),
+            registered,
+        )
+        self.assertLess(checked.index("GrantActivePermissions"), registered)
+        proof = checked[registered:]
+        self.assertIn("installed != parsed_.get()", proof)
+        self.assertIn("installed == previous_.get()", proof)
+        self.assertRegex(proof, re.compile(r"installed->id\(\) != previous_->id\(\)"))
+        self.assertRegex(proof, re.compile(r"installed->path\(\) != previous_->path\(\)"))
+        start = body("void Start(")
+        self.assertIn("extensions::PolicyCheck", start)
+        self.assertIn("extensions::RequirementsChecker", start)
+        self.assertIn("set_stop_on_first_error(true)", start)
+        finish = body("void Finish(")
+        self.assertLess(finish.index("scripts_install_.RunAndReset()"), finish.index("reply_.Send"))
 
 
 if __name__ == "__main__":

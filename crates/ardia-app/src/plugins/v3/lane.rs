@@ -174,11 +174,24 @@ impl Drop for Reply {
 pub struct EnvHost {
     pub env: Arc<dyn V3Env>,
     pub late: Option<LateInstall>,
+    pub reloaded: Option<LateInstall>,
+}
+
+fn sink(sink: Option<&LateInstall>, profile: &str, path: &str) -> Option<Late> {
+    sink.cloned().map(|sink| {
+        let profile = profile.to_owned();
+        let path = path.to_owned();
+        Box::new(move |outcome: Result<Value, String>| sink(&profile, &path, outcome)) as Late
+    })
 }
 
 impl EnvHost {
     pub fn new(env: Arc<dyn V3Env>) -> EnvHost {
-        EnvHost { env, late: None }
+        EnvHost {
+            env,
+            late: None,
+            reloaded: None,
+        }
     }
 
     fn ask(
@@ -216,11 +229,24 @@ impl ExtensionHost for EnvHost {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let late = self.late.clone().map(|sink| {
-            let profile = profile.to_owned();
-            Box::new(move |outcome: Result<Value, String>| sink(&profile, &path, outcome)) as Late
-        });
+        self.install_at(profile, service, &path, args)
+    }
+
+    fn install_at(
+        &self,
+        profile: &str,
+        service: &str,
+        slot: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        let late = sink(self.late.as_ref(), profile, slot);
         self.ask(profile, service, args, late)
+    }
+
+    fn reload(&self, profile: &str, id: &str, path: &str) -> Result<Value, String> {
+        let late = sink(self.reloaded.as_ref(), profile, path);
+        let args = json!({ "id": id });
+        self.ask(profile, super::extensions::RELOAD, args, late)
     }
 }
 

@@ -174,9 +174,17 @@ pub fn promote(next: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn confirm(target: &Path) {
-    remove_any(&sibling(target, PREV_SUFFIX));
+pub fn confirm(target: &Path) -> Result<(), String> {
+    let prev = sibling(target, PREV_SUFFIX);
+    let removed = match std::fs::symlink_metadata(&prev) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&prev),
+        Ok(_) => std::fs::remove_file(&prev),
+        Err(_) => Ok(()),
+    };
+    removed.map_err(|error| format!("{CONFIRM_FAILED} ({error})"))
 }
+
+pub const CONFIRM_FAILED: &str = "the last copy couldn't be cleared, so the update isn't recorded";
 
 pub fn restore(target: &Path) -> bool {
     let prev = sibling(target, PREV_SUFFIX);

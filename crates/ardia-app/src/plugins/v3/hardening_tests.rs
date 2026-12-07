@@ -216,7 +216,7 @@ fn a_candidate_with_another_identity_never_replaces_the_active_tree() {
         vet(&target, &journaled, &none),
     )
     .unwrap();
-    staging::confirm(&target);
+    staging::confirm(&target).unwrap();
     let working = std::fs::read_to_string(target.join("manifest.json")).unwrap();
 
     let mut keyed = manifest;
@@ -305,7 +305,7 @@ fn a_reload_chromium_refuses_puts_the_last_working_tree_back() {
     let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
     let ok = |_: &Path| Ok(());
     staging::stage_prepared(plugin.path(), "ext", &target, ok).unwrap();
-    staging::confirm(&target);
+    staging::confirm(&target).unwrap();
     let id = fake_id("loaded");
     let engine = FakeEngine::with_profiles(&["Default"]);
     engine.installed.lock().insert(
@@ -442,7 +442,7 @@ fn webkit_tracks_frames_before_the_first_style_and_after_the_last() {
     let alive: Arc<Mutex<BTreeSet<&str>>> = Arc::new(Mutex::new(BTreeSet::from(["iframe"])));
     let living = |frame: &&str| alive.lock().contains(frame);
     let mut book: FrameBook<&str> = FrameBook::default();
-    book.note("plugin:p", "iframe", living);
+    book.note("plugin:p", "iframe", false, living);
     book.keep("plugin:p", tracks_frames(&tracked));
     assert_eq!(
         book.live("plugin:p", living),
@@ -462,7 +462,7 @@ fn webkit_tracks_frames_before_the_first_style_and_after_the_last() {
         "closed frames drop out"
     );
     alive.lock().insert("iframe");
-    book.note("plugin:p", "iframe", living);
+    book.note("plugin:p", "iframe", false, living);
     book.keep("plugin:p", false);
     assert!(
         book.live("plugin:p", living).is_empty(),
