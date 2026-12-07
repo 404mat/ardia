@@ -532,7 +532,7 @@ pub fn menu_popup(
                 gpui::deferred(
                     popover(
                         SharedString::from(format!("popup-menu:{id}")),
-                        false,
+                        p.glass,
                         width,
                         &p,
                     )

@@ -15,7 +15,6 @@ use gpui::{
 };
 
 use crate::msg::{Emit, Msg};
-use crate::primitives::controls::shadow;
 use crate::primitives::icons::{Icon, icon};
 use crate::window::chrome::Chrome;
 
@@ -1537,19 +1536,14 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
         .when(!list, |this| this.flex_row().gap(px(GAP)))
         .children(items);
     Some(
-        div()
-            .id("tab-switcher")
+        crate::primitives::controls::glass_panel("tab-switcher", c.p.glass, PANEL_RADIUS, c.p)
             .debug_selector(|| "tab-switcher".into())
             .absolute()
             .left(px((width - size.width) / 2.0))
             .top(px((height - size.height) / 2.0))
             .w(px(size.width))
             .h(px(size.height))
-            .rounded(px(PANEL_RADIUS))
-            .bg(rgba(colors.fill))
-            .border(px(0.5))
-            .border_color(c.p.popover_border)
-            .shadow(vec![shadow(gpui::black().opacity(0.45), 14.0, 32.0)])
+            .when(!c.p.glass, |this| this.bg(rgba(colors.fill)))
             .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
             .occlude()
             .on_mouse_down_out({

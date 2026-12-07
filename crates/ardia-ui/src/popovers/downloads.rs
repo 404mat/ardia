@@ -867,7 +867,7 @@ fn arrow(glass: bool, p: &crate::look::Palette, up: bool, x: f32) -> impl IntoEl
         })
 }
 
-pub const SHRUNK: f32 = 0.94;
+pub const SHRUNK: f32 = crate::primitives::appear::SHRUNK;
 
 pub fn appear_scale(appear: f32) -> f32 {
     SHRUNK + (1.0 - SHRUNK) * appear.clamp(0.0, 1.0)
@@ -1431,12 +1431,12 @@ mod tests {
 
     #[test]
     fn the_popover_grows_from_its_arrow_tip() {
-        assert_eq!(appear_scale(0.0), 0.94);
+        assert_eq!(appear_scale(0.0), SHRUNK);
         assert_eq!(appear_scale(1.0), 1.0);
         assert_eq!(scale_about(1.0, (150.0, -9.0), (300.0, 200.0)), (0.0, 0.0));
-        let (dx, dy) = scale_about(0.94, (150.0, -9.0), (300.0, 200.0));
+        let (dx, dy) = scale_about(SHRUNK, (150.0, -9.0), (300.0, 200.0));
         assert!(dx.abs() < 1e-4);
-        assert!((dy - 0.06 * (-109.0)).abs() < 1e-4);
+        assert!((dy - (1.0 - SHRUNK) * (-109.0)).abs() < 1e-4);
     }
 
     #[test]

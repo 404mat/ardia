@@ -2058,6 +2058,9 @@ impl DropContext {
                         &tables.3,
                     );
                 }
+                crate::sidebar::tab_badge_motion::retain_tabs(c.window.id.as_str(), |id| {
+                    c.state.tab(id.as_str()).is_some()
+                });
                 drag_motion::note_order(
                     &key.4,
                     &tables.3,

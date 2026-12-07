@@ -48,6 +48,8 @@ pub fn forget_window(window: &WindowId, cx: &mut App) {
     crate::sidebar::tab_row::forget_window(key);
     crate::sidebar::strip_hover::forget_window(key);
     crate::sidebar::list_motion::forget_window(key);
+    crate::sidebar::active_indicator::forget_window(key);
+    crate::sidebar::tab_badge_motion::forget_window(key);
     crate::sidebar::group_list::forget_window(key);
     crate::sidebar::forget_window(key);
     crate::sidebar::tab_switcher::forget_window(key);
@@ -103,6 +105,8 @@ pub(crate) fn kept_for(window: &WindowId, cx: &App) -> Vec<(&'static str, usize)
         crate::sidebar::tab_row::kept_for(key),
         crate::sidebar::strip_hover::kept_for(key),
         crate::sidebar::list_motion::kept_for(key),
+        crate::sidebar::active_indicator::kept_for(key),
+        crate::sidebar::tab_badge_motion::kept_for(key),
         crate::sidebar::group_list::kept_for(key),
         crate::sidebar::kept_for(key),
         crate::sidebar::tab_switcher::kept_for(key),

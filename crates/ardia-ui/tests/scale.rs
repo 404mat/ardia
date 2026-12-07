@@ -510,6 +510,7 @@ mod mac {
             gpui::take_frame_request_sites();
             gpui::take_animation_frame_requests();
             self.cx.take_presents(self.handle);
+            let before = self.demand().layout_nodes_last_frame;
             let started = Instant::now();
             self.cx.simulate_display_frame(self.handle);
             let took = started.elapsed();
@@ -518,7 +519,7 @@ mod mac {
             if frames.same_turn_presents > 0 {
                 frames.drawn = 1;
                 frames.times.push(took);
-                frames.max_layout_nodes = self.demand().layout_nodes_last_frame;
+                frames.max_layout_nodes = before.max(self.demand().layout_nodes_last_frame);
             }
             frames.note_sites();
             frames

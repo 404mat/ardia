@@ -1046,7 +1046,7 @@ pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyE
                 },
             )),
         );
-    let panel = glass_panel("site-zoom-panel", false, panel::RADIUS, p)
+    let panel = glass_panel("site-zoom-panel", p.glass, panel::RADIUS, p)
         .debug_selector(|| "site-zoom-panel".into())
         .w(px(ZOOM_WIDTH))
         .text_color(p.text)
