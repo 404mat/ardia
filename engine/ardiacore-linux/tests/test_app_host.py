@@ -388,13 +388,16 @@ Log("stop_fn_(now)", 'x', 1'000);
             '  if (g_ardia_linux_hosts_normal_windows && GetIsNormalType() &&\n'
             '      multi_contents_view_) {\n'
             '    multi_contents_view_->SetShouldShowTopSeparator(false);\n'
+            '    if (multi_contents_view_->needs_layout()) {\n'
+            '      multi_contents_view_->DeprecatedLayoutImmediately();\n'
+            '    }\n'
             '  }',
             added,
         )
         self.assertLess(
             hunk.index(' LayoutSuperclass<views::View>(this);'),
             hunk.index('+    multi_contents_view_->SetShouldShowTopSeparator(false);'),
-            'the separator is turned off after the layout manager has set it for this pass',
+            'the separator is turned off after View::Layout has laid out the children for this pass',
         )
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):

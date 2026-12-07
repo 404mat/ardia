@@ -95,7 +95,7 @@
  namespace {
  
  bool ArdiaLinuxBackgroundInstance() {
-@@ -5825,6 +5829,13 @@
+@@ -5825,6 +5829,16 @@
  
    LayoutSuperclass<views::View>(this);
  
@@ -103,6 +103,9 @@
 +  if (g_ardia_linux_hosts_normal_windows && GetIsNormalType() &&
 +      multi_contents_view_) {
 +    multi_contents_view_->SetShouldShowTopSeparator(false);
++    if (multi_contents_view_->needs_layout()) {
++      multi_contents_view_->DeprecatedLayoutImmediately();
++    }
 +  }
 +#endif
 +
