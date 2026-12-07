@@ -8,9 +8,19 @@ pub struct ProtectedRoots<'a> {
     pub config_dir: &'a Path,
 }
 
+#[cfg(windows)]
+fn strip_verbatim(path: &Path) -> &Path {
+    path.to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .map(Path::new)
+        .unwrap_or(path)
+}
+
 fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     #[cfg(any(target_os = "macos", windows))]
     {
+        #[cfg(windows)]
+        let (path, prefix) = (strip_verbatim(path), strip_verbatim(prefix));
         let mut p = path.components();
         for want in prefix.components() {
             let Some(have) = p.next() else {

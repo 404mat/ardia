@@ -180,21 +180,44 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .param("body", "string")
                 .returns("void"),
             move |args, responder| {
-                let title = match text_arg(&args, 0, "title") {
+                let raw_title = match text_arg(&args, 0, "title") {
                     Ok(title) if !title.is_empty() && title.len() <= 200 => title,
                     _ => return responder.reject("title must be 1 to 200 bytes"),
                 };
-                let body: String = args
-                    .get(1)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .chars()
-                    .take(1000)
-                    .collect();
-                let heading = format!("{}: {title}", notify_ctx.manifest.name);
+                let (title, body) = sanitize_toast(
+                    &raw_title,
+                    args.get(1).and_then(Value::as_str).unwrap_or_default(),
+                );
+                if title.is_empty() {
+                    return responder.reject("title must hold visible text");
+                }
+                let heading = format!(
+                    "{}: {title}",
+                    crate::control_doorbell::prompt_text(&notify_ctx.manifest.name, 100)
+                );
                 notify_ctx.env.toast(&heading, &body);
                 responder.resolve(Value::Null);
             },
         )
         .event(COMMAND, "{ command: string }")
+}
+
+fn sanitize_toast(title: &str, body: &str) -> (String, String) {
+    (
+        crate::control_doorbell::prompt_text(title, 200),
+        crate::control_doorbell::prompt_text(body, 1000),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toast_sanitizer_strips_control_and_bidi_characters() {
+        let (title, body) =
+            sanitize_toast("Alert\n\u{202e}spoof", "line1\r\nline2\u{200f}\u{0000}");
+        assert_eq!(title, "Alertspoof");
+        assert_eq!(body, "line1line2");
+    }
 }

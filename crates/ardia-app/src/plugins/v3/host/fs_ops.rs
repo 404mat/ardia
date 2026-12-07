@@ -1,17 +1,24 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::SystemTime;
 #[cfg(unix)]
 use std::time::{Duration, UNIX_EPOCH};
 
-use serde_json::Value;
 #[cfg(unix)]
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[cfg(unix)]
-use super::fs::MAX_LISTED;
-use super::fs::MAX_WATCHED_ENTRIES;
+use super::fs::{MAX_LISTED, MAX_WATCHED_ENTRIES};
+#[cfg(unix)]
 use super::fs_guard::{self, ProtectedRoots};
+
+#[cfg(windows)]
+pub use super::fs_ops_windows::{
+    WatchHandle, exists_validated, list_validated, mkdir_validated, open_watch, snapshot_handle,
+    stat_validated,
+};
 
 pub type Snapshot = BTreeMap<PathBuf, (u64, Option<SystemTime>)>;
 
@@ -22,8 +29,32 @@ fn unix_stat_time(secs: i128, nsecs: i128) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::new(secs, nsecs))
 }
 
+#[cfg(target_os = "linux")]
+fn linux_created_ms(dir_fd: std::os::fd::RawFd, name: &std::ffi::CStr) -> Value {
+    let mut stx: libc::statx = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::statx(
+            dir_fd,
+            name.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+            libc::STATX_BTIME,
+            &raw mut stx,
+        )
+    };
+    if rc == 0 && (stx.stx_mask & libc::STATX_BTIME) != 0 {
+        unix_stat_time(
+            i128::from(stx.stx_btime.tv_sec),
+            i128::from(stx.stx_btime.tv_nsec),
+        )
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(Value::Null, |d| json!(d.as_millis() as u64))
+    } else {
+        Value::Null
+    }
+}
+
 #[cfg(unix)]
-fn stat_json(st: &libc::stat) -> Value {
+fn stat_json(st: &libc::stat, created: Value) -> Value {
     let kind = match st.st_mode & libc::S_IFMT {
         libc::S_IFLNK => "symlink",
         libc::S_IFDIR => "directory",
@@ -34,15 +65,6 @@ fn stat_json(st: &libc::stat) -> Value {
     let modified = unix_stat_time(i128::from(st.st_mtime), i128::from(st.st_mtime_nsec))
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(Value::Null, |d| json!(d.as_millis() as u64));
-    #[cfg(target_os = "macos")]
-    let created = unix_stat_time(
-        i128::from(st.st_birthtime),
-        i128::from(st.st_birthtime_nsec),
-    )
-    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-    .map_or(Value::Null, |d| json!(d.as_millis() as u64));
-    #[cfg(not(target_os = "macos"))]
-    let created = Value::Null;
     let readonly = (st.st_mode & 0o222) == 0;
     json!({
         "kind": kind,
@@ -54,9 +76,49 @@ fn stat_json(st: &libc::stat) -> Value {
 }
 
 #[cfg(unix)]
+fn created_ms(
+    st: &libc::stat,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] dir_fd: std::os::fd::RawFd,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] name: &std::ffi::CStr,
+) -> Value {
+    #[cfg(target_os = "macos")]
+    {
+        unix_stat_time(
+            i128::from(st.st_birthtime),
+            i128::from(st.st_birthtime_nsec),
+        )
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(Value::Null, |d| json!(d.as_millis() as u64))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = st;
+        linux_created_ms(dir_fd, name)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = st;
+        Value::Null
+    }
+}
+
+#[cfg(unix)]
 pub fn stat_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<Value, String> {
     use std::os::fd::AsRawFd as _;
     let entry = fs_guard::entry_refusal(entry, roots, false)?;
+    if entry.parent().is_none() {
+        let (dir, _) = fs_guard::open_validated_dir(&entry, roots, false)?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(dir.as_raw_fd(), &raw mut st) } < 0 {
+            return Err(format!(
+                "{}: {}",
+                entry.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        let created = created_ms(&st, dir.as_raw_fd(), c".");
+        return Ok(stat_json(&st, created));
+    }
     let parent = fs_guard::open_validated_parent(&entry, roots, false)?;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe {
@@ -74,19 +136,17 @@ pub fn stat_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<Value,
             std::io::Error::last_os_error()
         ));
     }
-    Ok(stat_json(&st))
-}
-
-#[cfg(not(unix))]
-pub fn stat_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<Value, String> {
-    let entry = fs_guard::entry_refusal(entry, roots, false)?;
-    super::fs::stat(&entry)
+    let created = created_ms(&st, parent.dir.as_raw_fd(), &parent.name);
+    Ok(stat_json(&st, created))
 }
 
 #[cfg(unix)]
 pub fn exists_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<bool, String> {
     use std::os::fd::AsRawFd as _;
     let entry = fs_guard::entry_refusal(entry, roots, false)?;
+    if entry.parent().is_none() {
+        return Ok(fs_guard::open_validated_dir(&entry, roots, false).is_ok());
+    }
     let parent = match fs_guard::open_validated_parent(&entry, roots, false) {
         Ok(parent) => parent,
         Err(_) if entry.parent().is_some_and(|p| !p.exists()) => return Ok(false),
@@ -111,10 +171,27 @@ pub fn exists_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<bool
     Ok(true)
 }
 
-#[cfg(not(unix))]
-pub fn exists_validated(entry: &Path, roots: &ProtectedRoots<'_>) -> Result<bool, String> {
-    let entry = fs_guard::entry_refusal(entry, roots, false)?;
-    Ok(std::fs::symlink_metadata(&entry).is_ok())
+#[cfg(unix)]
+fn open_dir_stream(dir_fd: std::os::fd::RawFd) -> std::io::Result<*mut libc::DIR> {
+    let fresh = unsafe {
+        libc::openat(
+            dir_fd,
+            c".".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if fresh < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let dirp = unsafe { libc::fdopendir(fresh) };
+    if dirp.is_null() {
+        let err = std::io::Error::last_os_error();
+        unsafe {
+            libc::close(fresh);
+        }
+        return Err(err);
+    }
+    Ok(dirp)
 }
 
 #[cfg(unix)]
@@ -124,25 +201,8 @@ pub fn list_validated(target: &Path, roots: &ProtectedRoots<'_>) -> Result<Value
 
     let target = fs_guard::path_refusal(target, roots)?;
     let (dir, _) = fs_guard::open_validated_dir(&target, roots, false)?;
-    let dup_fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-    if dup_fd < 0 {
-        return Err(format!(
-            "{}: {}",
-            target.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
-    let dirp = unsafe { libc::fdopendir(dup_fd) };
-    if dirp.is_null() {
-        unsafe {
-            libc::close(dup_fd);
-        }
-        return Err(format!(
-            "{}: {}",
-            target.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
+    let dirp = open_dir_stream(dir.as_raw_fd())
+        .map_err(|error| format!("{}: {error}", target.display()))?;
     let mut out = Vec::new();
     while out.len() < MAX_LISTED {
         let entry = unsafe { libc::readdir(dirp) };
@@ -180,12 +240,6 @@ pub fn list_validated(target: &Path, roots: &ProtectedRoots<'_>) -> Result<Value
     }
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     Ok(Value::Array(out))
-}
-
-#[cfg(not(unix))]
-pub fn list_validated(target: &Path, roots: &ProtectedRoots<'_>) -> Result<Value, String> {
-    let target = fs_guard::path_refusal(target, roots)?;
-    super::fs::list(&target)
 }
 
 #[cfg(unix)]
@@ -253,21 +307,6 @@ pub fn mkdir_validated(
     Ok(())
 }
 
-#[cfg(not(unix))]
-pub fn mkdir_validated(
-    target: &Path,
-    recursive: bool,
-    roots: &ProtectedRoots<'_>,
-) -> Result<(), String> {
-    let target = fs_guard::path_refusal(target, roots)?;
-    let made = if recursive {
-        std::fs::create_dir_all(&target)
-    } else {
-        std::fs::create_dir(&target)
-    };
-    made.map_err(|error| format!("{}: {error}", target.display()))
-}
-
 #[cfg(unix)]
 pub enum WatchHandle {
     Dir {
@@ -279,11 +318,6 @@ pub enum WatchHandle {
         name: std::ffi::CString,
         path: PathBuf,
     },
-}
-
-#[cfg(not(unix))]
-pub struct WatchHandle {
-    path: PathBuf,
 }
 
 #[cfg(unix)]
@@ -298,12 +332,6 @@ pub fn open_watch(target: &Path, roots: &ProtectedRoots<'_>) -> Result<WatchHand
         name: parent.name,
         path: real,
     })
-}
-
-#[cfg(not(unix))]
-pub fn open_watch(target: &Path, roots: &ProtectedRoots<'_>) -> Result<WatchHandle, String> {
-    let path = fs_guard::path_refusal(target, roots)?;
-    Ok(WatchHandle { path })
 }
 
 #[cfg(unix)]
@@ -338,17 +366,9 @@ pub fn snapshot_handle(handle: &WatchHandle) -> Snapshot {
             if let Ok(meta) = dir.metadata() {
                 seen.insert(base.clone(), (meta.len(), meta.modified().ok()));
             }
-            let dup_fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-            if dup_fd < 0 {
+            let Ok(dirp) = open_dir_stream(dir.as_raw_fd()) else {
                 return seen;
-            }
-            let dirp = unsafe { libc::fdopendir(dup_fd) };
-            if dirp.is_null() {
-                unsafe {
-                    libc::close(dup_fd);
-                }
-                return seen;
-            }
+            };
             let mut count = 0usize;
             while count < MAX_WATCHED_ENTRIES {
                 let entry = unsafe { libc::readdir(dirp) };
@@ -382,19 +402,54 @@ pub fn snapshot_handle(handle: &WatchHandle) -> Snapshot {
     seen
 }
 
-#[cfg(not(unix))]
-pub fn snapshot_handle(handle: &WatchHandle) -> Snapshot {
-    let mut seen = Snapshot::new();
-    let mut note = |path: PathBuf| {
-        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-            seen.insert(path, (meta.len(), meta.modified().ok()));
+#[cfg(test)]
+mod tests {
+    use super::super::fs_guard::ProtectedRoots;
+    use super::*;
+    #[cfg(unix)]
+    use std::path::Path;
+
+    #[test]
+    fn watch_handle_returns_stable_consecutive_snapshots_and_detects_new_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let storage = data.join("PluginStorage").join("mine");
+        let plugin = data.join("Plugins").join("mine");
+        let config = dir.path().join("config");
+        let watched = dir.path().join("watched");
+        for path in [&storage, &plugin, &config, &watched] {
+            std::fs::create_dir_all(path).unwrap();
         }
-    };
-    note(handle.path.clone());
-    if let Ok(entries) = std::fs::read_dir(&handle.path) {
-        for entry in entries.flatten().take(MAX_WATCHED_ENTRIES) {
-            note(entry.path());
+        std::fs::write(watched.join("a.txt"), "one").unwrap();
+        let roots = ProtectedRoots {
+            storage_dir: &storage,
+            plugin_dir: &plugin,
+            config_dir: &config,
+        };
+        let handle = open_watch(&watched, &roots).unwrap();
+        let s1 = snapshot_handle(&handle);
+        let s2 = snapshot_handle(&handle);
+        let s3 = snapshot_handle(&handle);
+        assert!(s1.keys().any(|p| p.ends_with("a.txt")));
+        assert_eq!(s1, s2, "second watch poll must not lose directory entries");
+        assert_eq!(s2, s3, "third watch poll must stay identical");
+        assert!(super::super::fs::changes(&s1, &s2).is_empty());
+
+        std::fs::write(watched.join("b.txt"), "two").unwrap();
+        let s4 = snapshot_handle(&handle);
+        assert!(
+            super::super::fs::changes(&s3, &s4)
+                .iter()
+                .any(|(path, kind)| path.ends_with("b.txt") && *kind == "created")
+        );
+
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                stat_validated(Path::new("/"), &roots).unwrap()["kind"],
+                "directory"
+            );
+            assert_eq!(exists_validated(Path::new("/"), &roots), Ok(true));
         }
     }
-    seen
 }
