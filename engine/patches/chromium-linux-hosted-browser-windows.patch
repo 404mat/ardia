@@ -82,11 +82,11 @@
    return host_->SupportsClientFrameShadow() && UseCustomFrame();
  }
  
---- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-+++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-@@ -69,6 +69,10 @@
- #include "chrome/browser/ui/fullscreen_util_mac.h"
- #endif
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -477,6 +477,10 @@
+   return browser && g_ardia_linux_borderless_frame(browser);
+ }
  
 +#if BUILDFLAG(IS_LINUX)
 +extern bool g_ardia_linux_hosts_normal_windows;
@@ -94,19 +94,18 @@
 +
  namespace {
  
- // Minimum area next to caption buttons to use as a grab handle.
-@@ -394,6 +398,14 @@
-       break;
-   }
+ bool ArdiaLinuxBackgroundInstance() {
+@@ -5825,6 +5829,13 @@
+ 
+   LayoutSuperclass<views::View>(this);
  
 +#if BUILDFLAG(IS_LINUX)
-+  if (g_ardia_linux_hosts_normal_windows) {
-+    info.multi_contents_separator = false;
-+    info.top_container_separator = false;
-+    info.adjust_for_missing_separator = false;
++  if (g_ardia_linux_hosts_normal_windows && GetIsNormalType() &&
++      multi_contents_view_) {
++    multi_contents_view_->SetShouldShowTopSeparator(false);
 +  }
 +#endif
 +
-   return info;
- }
- 
+   // TODO(jamescook): Why was this in the middle of layout code?
+   toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
+   GetFrameView()->UpdateMinimumSize();
