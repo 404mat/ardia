@@ -10,6 +10,7 @@ pub mod extensions;
 pub mod extensions_round;
 pub mod grants;
 pub mod host;
+pub mod inflight;
 pub mod journal;
 pub mod lane;
 pub mod manager;
@@ -36,6 +37,8 @@ mod confine_tests;
 mod defer_tests;
 #[cfg(test)]
 mod hardening_tests;
+#[cfg(test)]
+mod inflight_tests;
 #[cfg(test)]
 mod late_tests;
 #[cfg(test)]

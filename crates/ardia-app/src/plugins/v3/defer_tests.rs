@@ -21,15 +21,15 @@ use super::staging::{self, Journal};
 
 type Held = (String, String, Value, Done);
 
-struct HeldReloads {
-    engine: Arc<FakeEngine>,
+pub(super) struct HeldReloads {
+    pub(super) engine: Arc<FakeEngine>,
     hold: AtomicBool,
-    held: Mutex<Vec<Held>>,
-    seen: Mutex<Vec<(String, String)>>,
+    pub(super) held: Mutex<Vec<Held>>,
+    pub(super) seen: Mutex<Vec<(String, String)>>,
 }
 
 impl HeldReloads {
-    fn release(&self) -> usize {
+    pub(super) fn release(&self) -> usize {
         self.hold.store(false, Ordering::Release);
         let held: Vec<Held> = std::mem::take(&mut *self.held.lock());
         let released = held.len();
@@ -94,7 +94,7 @@ impl V3Env for HeldReloads {
     }
 }
 
-fn start(data: &Path, config: &Path, extra: Value) -> (Arc<Manager>, Arc<HeldReloads>) {
+pub(super) fn start(data: &Path, config: &Path, extra: Value) -> (Arc<Manager>, Arc<HeldReloads>) {
     let env = Arc::new(HeldReloads {
         engine: FakeEngine::with_profiles(&["Default"]),
         hold: AtomicBool::new(false),
@@ -122,7 +122,7 @@ fn start(data: &Path, config: &Path, extra: Value) -> (Arc<Manager>, Arc<HeldRel
     (manager, env)
 }
 
-fn settle_until(manager: &Manager, what: &str, done: impl Fn() -> bool) {
+pub(super) fn settle_until(manager: &Manager, what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + WAIT;
     loop {
         assert!(manager.settle_extensions(WAIT));
@@ -134,7 +134,7 @@ fn settle_until(manager: &Manager, what: &str, done: impl Fn() -> bool) {
     }
 }
 
-fn tree_text(root: &Path) -> String {
+pub(super) fn tree_text(root: &Path) -> String {
     let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -154,7 +154,7 @@ fn tree_text(root: &Path) -> String {
         .collect()
 }
 
-fn prev_of(target: &Path) -> PathBuf {
+pub(super) fn prev_of(target: &Path) -> PathBuf {
     let name = target.file_name().unwrap().to_string_lossy();
     target.with_file_name(format!("{name}{}", staging::PREV_SUFFIX))
 }
@@ -176,7 +176,7 @@ fn reloads(env: &HeldReloads) -> usize {
         .count()
 }
 
-fn time_out_a_reload(manager: &Manager, env: &HeldReloads, change: impl Fn()) {
+pub(super) fn time_out_a_reload(manager: &Manager, env: &HeldReloads, change: impl Fn()) {
     env.hold.store(true, Ordering::Release);
     change();
     assert!(manager.settle_extensions(WAIT));
@@ -215,7 +215,7 @@ fn an_update_asked_for_while_a_reload_is_in_flight_lands_once_it_settles() {
     manager.shutdown();
 }
 
-fn put_script(pillars: &Arc<Pillars>, code: &str) {
+pub(super) fn put_script(pillars: &Arc<Pillars>, code: &str) {
     let declared = vec!["https://example.com/*".to_owned()];
     let spec = json!({ "id": "page", "matches": ["https://example.com/*"], "code": code });
     let script = parse_script(&spec, Some(declared.as_slice()), "page".into()).unwrap();

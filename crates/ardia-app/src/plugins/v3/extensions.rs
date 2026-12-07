@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::crx;
-use super::extensions_round::{Round, now_ms, same_path, under};
+use super::extensions_round::{Round, now_ms, path_text, under};
+pub use super::inflight::{
+    RESTORE_RETRIES, RESTORED, UNRESTORED, finish_rollback, reload_settled, staged_path,
+};
 use super::staging::{self, Journal, Owned, valid_extension_id};
 
 pub const LIST: &str = "ac_extensions_list";
@@ -70,6 +73,7 @@ pub struct Synced {
     pub failed: Vec<String>,
     pub problems: Vec<String>,
     pub unsettled: BTreeSet<String>,
+    pub waiting: BTreeSet<String>,
 }
 
 pub fn listed(host: &dyn ExtensionHost, profile: &str) -> Result<Vec<Listed>, String> {
@@ -129,18 +133,25 @@ pub fn sync(
     sweep_attempts(&owned_root, journal);
     let profiles = host.profiles();
     let mut round = Round::new(host, journal, plugin, &owned_root);
-    let (owing, wanted): (Vec<Wanted>, Vec<Wanted>) = wanted.iter().cloned().partition(|item| {
-        let path = super::extensions_round::path_text(&item.path);
-        journal.lock().owes_rollback(&path)
-    });
+    let (owing, wanted): (Vec<Wanted>, Vec<Wanted>) = wanted
+        .iter()
+        .cloned()
+        .partition(|item| journal.lock().owes_rollback(&path_text(&item.path)));
     let mut keep = keep.clone();
     for item in &owing {
+        let path = path_text(&item.path);
+        if let Some(said) = finish_rollback(host, journal, &path) {
+            round.out.problems.push(format!("{}: {said}", item.name));
+        }
+        if journal.lock().owes_rollback(&path) {
+            round
+                .out
+                .problems
+                .push(format!("{}: {ROLLBACK_WAITS}", item.name));
+        }
+        round.out.waiting.insert(path);
         keep.insert(item.name.clone());
         round.out.unsettled.insert(item.name.clone());
-        round
-            .out
-            .problems
-            .push(format!("{}: {ROLLBACK_WAITS}", item.name));
     }
     for profile in &profiles {
         round.profile(profile, &wanted, &keep);
@@ -215,67 +226,6 @@ pub fn settle_late(
     landed
 }
 
-pub fn reload_settled(
-    host: &dyn ExtensionHost,
-    journal: &Mutex<Journal>,
-    profile: &str,
-    path: &str,
-) -> Option<String> {
-    let owed = {
-        let mut journal = journal.lock();
-        journal.reload_end(profile, path);
-        journal.rollback_due(path)?
-    };
-    if !staging::restore(Path::new(path)) {
-        return Some(UNRESTORED.to_owned());
-    }
-    let mut said: Vec<String> = owed
-        .iter()
-        .map(|(who, id)| roll_back(host, journal, who, id, path))
-        .collect();
-    Some(match said.len() {
-        0 => RESTORED.to_owned(),
-        1 => said.remove(0),
-        _ => owed
-            .iter()
-            .zip(said)
-            .map(|((who, _), told)| format!("{who}: {told}"))
-            .collect::<Vec<_>>()
-            .join("; "),
-    })
-}
-
-pub const RESTORED: &str = "the last confirmed copy is back";
-pub const UNRESTORED: &str = "the last confirmed copy was gone, so nothing rolled back";
-
-fn roll_back(
-    host: &dyn ExtensionHost,
-    journal: &Mutex<Journal>,
-    profile: &str,
-    id: &str,
-    path: &str,
-) -> String {
-    let ours = journal.lock().owns(profile, id)
-        && listed(host, profile).is_ok_and(|list| {
-            list.iter()
-                .any(|item| item.id == id && same_path(&item.path, Path::new(path)))
-        });
-    if !ours {
-        return ROLLBACK_SKIPPED.to_owned();
-    }
-    if !journal.lock().reload_begin(profile, path, id) {
-        return format!("{ROLLED_BACK}, but {STILL_RELOADING}");
-    }
-    let reply = host.reload(profile, id, path);
-    if !matches!(&reply, Err(problem) if timed_out(problem)) {
-        journal.lock().reload_end(profile, path);
-    }
-    match reply {
-        Ok(_) => ROLLED_BACK.to_owned(),
-        Err(error) => format!("{ROLLED_BACK}, but reloading it failed ({error})"),
-    }
-}
-
 impl Round<'_> {
     fn finish(&mut self, wanted: &[Wanted]) {
         let commits = std::mem::take(&mut self.commits);
@@ -312,21 +262,17 @@ impl Round<'_> {
     }
 
     fn roll_back(&mut self, target: &Path, loaded: Vec<Owned>) {
-        let path = super::extensions_round::path_text(target);
+        let path = path_text(target);
         if self.journal.lock().reloading_anywhere(&path) {
-            let owed = loaded
-                .iter()
-                .map(|owned| (owned.profile.clone(), owned.id.clone()))
-                .collect();
-            self.journal.lock().owe_rollback(&path, owed);
-            let waits = format!("{ROLLED_BACK}; {ROLLBACK_WAITS}");
-            for owned in &loaded {
-                self.problem(&owned.profile, &owned.name, &waits);
-            }
-            return;
+            return self.owe_rollback(&path, &loaded, ROLLBACK_WAITS);
         }
-        if !staging::restore(target) {
-            return;
+        match staging::restore(target) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                let why = format!("{RESTORE_RETRIES} ({error})");
+                return self.owe_rollback(&path, &loaded, &why);
+            }
         }
         for owned in &loaded {
             let problem = match self.reload_call(&owned.profile, &owned.id, &path) {
@@ -378,6 +324,9 @@ pub fn remove_all(
         }
     }
     for entry in owned {
+        if round.hold_busy(&entry) {
+            continue;
+        }
         if profiles.contains(&entry.profile) {
             match list_of(&entry.profile) {
                 Ok(list) => round.remove(&entry, &list),
@@ -395,6 +344,7 @@ pub fn remove_all(
     }
     if !journal.lock().holds(plugin)
         && !owned_root.as_os_str().is_empty()
+        && !journal.lock().busy_under(&owned_root)
         && owned_root.exists()
         && let Err(error) = std::fs::remove_dir_all(&owned_root)
     {
@@ -427,6 +377,7 @@ pub fn reconcile_orphans(
         let done = remove_all(host, journal, data_dir, &plugin);
         out.removed.extend(done.removed);
         out.problems.extend(done.problems);
+        out.waiting.extend(done.waiting);
     }
     if let Ok(entries) = std::fs::read_dir(staging::root(data_dir)) {
         for entry in entries.flatten() {
@@ -436,6 +387,7 @@ pub fn reconcile_orphans(
                 && super::manifest::valid_id(&name)
                 && !keep.contains(&name)
                 && !journal.lock().holds(&name)
+                && !journal.lock().busy_under(&entry.path())
             {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
@@ -499,7 +451,9 @@ pub fn finish_staging(wanted: &[Wanted], synced: &Synced) -> Vec<String> {
     let mut problems = Vec::new();
     for item in wanted {
         if synced.unsettled.contains(&item.name) || synced.failed.contains(&item.name) {
-            staging::restore(&item.path);
+            if let Err(problem) = staging::restore(&item.path) {
+                problems.push(format!("{}: {problem}", item.name));
+            }
         } else if let Err(problem) = staging::confirm(&item.path) {
             problems.push(format!("{}: {problem}", item.name));
         }

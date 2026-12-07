@@ -301,11 +301,28 @@ impl Journal {
         self.owed.contains_key(path)
     }
 
-    pub fn rollback_due(&mut self, path: &str) -> Option<Owed> {
+    pub fn rollback_owed(&self, path: &str) -> Option<Owed> {
         if self.reloading_anywhere(path) {
             return None;
         }
-        self.owed.remove(path)
+        self.owed.get(path).cloned()
+    }
+
+    pub fn rollback_done(&mut self, path: &str) {
+        self.owed.remove(path);
+    }
+
+    pub fn rollback_stuck(&self, path: &str) -> bool {
+        self.owes_rollback(path) && !self.reloading_anywhere(path)
+    }
+
+    pub fn busy_under(&self, base: &Path) -> bool {
+        self.flying
+            .iter()
+            .chain(self.reloads.keys())
+            .map(|(_, path)| path)
+            .chain(self.owed.keys())
+            .any(|path| super::extensions_round::under(base, path))
     }
 
     pub fn landed_late(

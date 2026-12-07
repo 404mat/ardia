@@ -409,6 +409,14 @@ impl Pillars {
             &declared,
         );
         problems.extend(synced.problems);
+        let settled_meanwhile = synced
+            .waiting
+            .iter()
+            .filter(|path| !self.shared.wait_on(&self.id, path))
+            .count();
+        if settled_meanwhile > 0 {
+            self.schedule_sync();
+        }
         for problem in &problems {
             log::warn!(target: "ardia_app::plugins::v3", "{}: {problem}", self.id);
         }

@@ -151,11 +151,9 @@ pub const UNCONFIRMED_KEPT: &str =
 pub fn recover(target: &Path) -> Result<(), String> {
     remove_any(&sibling(target, NEXT_SUFFIX));
     remove_any(&sibling(target, DROP_SUFFIX));
-    let prev = sibling(target, PREV_SUFFIX);
-    if std::fs::symlink_metadata(&prev).is_err() || restore(target) {
-        return Ok(());
-    }
-    Err(UNCONFIRMED_KEPT.into())
+    restore(target)
+        .map(|_| ())
+        .map_err(|_| UNCONFIRMED_KEPT.into())
 }
 
 pub fn promote(next: &Path, target: &Path) -> Result<(), String> {
@@ -192,13 +190,17 @@ pub fn confirm(target: &Path) -> Result<(), String> {
 
 pub const CONFIRM_FAILED: &str = "the last copy couldn't be cleared, so the update isn't recorded";
 
-pub fn restore(target: &Path) -> bool {
+pub fn restore(target: &Path) -> Result<bool, String> {
     let prev = sibling(target, PREV_SUFFIX);
-    if std::fs::symlink_metadata(&prev).is_err() {
-        return false;
+    match std::fs::symlink_metadata(&prev) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
     }
     remove_any(target);
-    std::fs::rename(&prev, target).is_ok()
+    std::fs::rename(&prev, target)
+        .map(|()| true)
+        .map_err(|error| error.to_string())
 }
 
 pub fn stage_prepared(

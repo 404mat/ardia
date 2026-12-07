@@ -42,6 +42,7 @@ pub struct Shared {
     kept: Mutex<BTreeSet<String>>,
     active: Mutex<BTreeMap<String, Weak<Pillars>>>,
     deferred: Mutex<BTreeMap<String, String>>,
+    retrying: Mutex<BTreeSet<String>>,
     watch: Mutex<Option<Guard>>,
     profiles_seen: Mutex<Option<String>>,
     cleanups: AtomicU64,
@@ -80,6 +81,7 @@ impl Shared {
             kept: Mutex::default(),
             active: Mutex::default(),
             deferred: Mutex::default(),
+            retrying: Mutex::default(),
             watch: Mutex::new(None),
             profiles_seen: Mutex::new(None),
             cleanups: AtomicU64::new(0),
@@ -129,10 +131,66 @@ impl Shared {
             if let Some(problem) = extensions::reload_settled(&host, &me.journal, &who, &slot) {
                 log::warn!(target: "ardia_app::plugins::v3", "{who}: {problem}");
             }
-            me.resume_deferred(&slot);
+            me.after_rollback(&slot);
         }));
         if !pushed {
             self.journal.lock().reload_end(profile, path);
+        }
+    }
+
+    fn after_rollback(self: &Arc<Self>, path: &str) {
+        if self.journal.lock().rollback_stuck(path) {
+            return self.retry_rollback(path);
+        }
+        self.resume_deferred(path);
+        if !self.pending.lock().is_empty() {
+            self.schedule_cleanup();
+        }
+    }
+
+    pub fn wait_on(self: &Arc<Self>, plugin: &str, path: &str) -> bool {
+        if self.journal.lock().rollback_stuck(path) {
+            self.retry_rollback(path);
+        }
+        self.busy(plugin, Path::new(path))
+    }
+
+    fn retry_rollback(self: &Arc<Self>, path: &str) {
+        if self.retrying.lock().insert(path.to_owned()) {
+            self.rollback_round(path.to_owned(), 0);
+        }
+    }
+
+    fn rollback_round(self: &Arc<Self>, path: String, attempt: u32) {
+        let weak = Arc::downgrade(self);
+        let gone = path.clone();
+        let started = crate::counted::schedule_under(
+            "ardia-plugins-v3-rollback",
+            retry_delay(attempt),
+            move || {
+                let Some(me) = weak.upgrade() else {
+                    return;
+                };
+                let again = Arc::clone(&me);
+                let slot = path.clone();
+                let pushed = me.lane.push(Box::new(move || {
+                    let host = again.host();
+                    if let Some(said) = extensions::finish_rollback(&host, &again.journal, &slot) {
+                        log::warn!(target: "ardia_app::plugins::v3", "{slot}: {said}");
+                    }
+                    if again.journal.lock().rollback_stuck(&slot) {
+                        return again.rollback_round(slot, attempt.saturating_add(1));
+                    }
+                    again.retrying.lock().remove(&slot);
+                    again.after_rollback(&slot);
+                }));
+                if !pushed {
+                    me.retrying.lock().remove(&path);
+                }
+            },
+        );
+        if !started {
+            self.retrying.lock().remove(&gone);
         }
     }
 
@@ -326,6 +384,11 @@ impl Shared {
         keep.extend(self.kept.lock().iter().cloned());
         keep.retain(|plugin| !pending.contains(plugin));
         let done = extensions::reconcile_orphans(&host, &self.journal, &self.data_dir, &keep);
+        for path in &done.waiting {
+            if self.journal.lock().rollback_stuck(path) {
+                self.retry_rollback(path);
+            }
+        }
         for problem in done.problems {
             if problem.contains(extensions::PROFILE_NOT_LOADED) {
                 log::debug!(target: "ardia_app::plugins::v3", "plugin extension cleanup: {problem}");

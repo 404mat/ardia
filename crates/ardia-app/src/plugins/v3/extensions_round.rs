@@ -508,6 +508,10 @@ impl<'a> Round<'a> {
                 self.settle(&entry);
                 continue;
             }
+            if !entry.discard && self.journal.lock().flying_anywhere(&entry.path) {
+                self.wait_for(profile, &entry.name, entry.path.clone());
+                continue;
+            }
             changed = true;
             match self.host.call(profile, UNINSTALL, json!({ "id": id })) {
                 Ok(_) => self.settle(&entry),
@@ -567,17 +571,6 @@ impl<'a> Round<'a> {
                 None => self.install(profile, item, &list),
             }
         }
-        let stale: Vec<Owned> = self
-            .journal
-            .lock()
-            .of(self.plugin)
-            .into_iter()
-            .filter(|owned| owned.profile == profile)
-            .filter(|owned| !keep.contains(&owned.name))
-            .filter(|owned| wanted.iter().all(|item| item.name != owned.name))
-            .collect();
-        for owned in stale {
-            self.remove(&owned, &list);
-        }
+        self.sweep_stale(profile, wanted, keep, &list);
     }
 }
