@@ -640,7 +640,7 @@ In the order they happened on 2026-11-10:
 4. **`gn` without a bootstrapped depot_tools** (`python3_bin_reldir.txt not found`): a fresh clone with
    `DEPOT_TOOLS_UPDATE=0` never bootstraps. `01-sync.sh` runs `ensure_bootstrap` once.
 5. **`chromium-safe-storage-no-silent-reset.patch` doesn't apply**: its context is a helium-macos patch. It is Mac
-   only, so `series-win` skips it; the Windows counterpart is still to write (the patch table).
+   only, so its line is `mac` and Windows leaves it out; the Windows counterpart is still to write (the patch table).
 6. **`base_unittests`: "hex escape sequence out of range"** in `base/i18n/rtl_unittest.cc`: Helium's domain
    substitution turned `L"\x202egoogle.com"` into `L"\x202e9oo91e.qjz9zk"`, and the escape took the `9`. Only a test;
    the Mac build never compiles it. `chromium-win-rtl-unittest-domsub.patch` (`series-win`) puts the literals back.
