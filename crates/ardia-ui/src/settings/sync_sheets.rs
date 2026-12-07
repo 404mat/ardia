@@ -397,11 +397,48 @@ pub fn needs_folder_on(platform: Platform, info: Option<&FolderInfo>) -> bool {
     })
 }
 
+pub fn phrase_folder_ready(change: PhraseChange, info: Option<&FolderInfo>) -> bool {
+    phrase_folder_ready_on(PLATFORM, change, info)
+}
+
+pub fn phrase_folder_ready_on(
+    platform: Platform,
+    change: PhraseChange,
+    info: Option<&FolderInfo>,
+) -> bool {
+    info.is_some_and(|info| match change {
+        PhraseChange::None => !info.path.trim().is_empty(),
+        PhraseChange::PickThenEnter | PhraseChange::ChooseThenReenter => {
+            !needs_folder_on(platform, Some(info))
+        }
+    })
+}
+
 pub fn offers_folder_prompt(platform: Platform, info: Option<&FolderInfo>) -> bool {
     !platform.is_mac() && needs_folder_on(platform, info)
 }
 
 pub const NO_FOLDER_LABEL: &str = "No sync folder chosen";
+
+pub const NO_SAVED_FOLDER_LABEL: &str = "No saved sync folder. Stop syncing, then set it up again.";
+
+pub fn phrase_folder_placeholder(change: PhraseChange) -> &'static str {
+    match change {
+        PhraseChange::None => NO_SAVED_FOLDER_LABEL,
+        PhraseChange::PickThenEnter | PhraseChange::ChooseThenReenter => NO_FOLDER_LABEL,
+    }
+}
+
+pub fn locked_phrase_folder(info: Option<FolderInfo>, saved: Option<String>) -> Option<FolderInfo> {
+    let saved = saved.filter(|path| !path.trim().is_empty())?;
+    Some(
+        info.filter(|info| info.path == saved)
+            .unwrap_or_else(|| FolderInfo {
+                path: saved,
+                ..FolderInfo::default()
+            }),
+    )
+}
 
 pub const CHOOSE_FOLDER_TITLE: &str = "Choose a sync folder";
 
@@ -548,7 +585,7 @@ pub fn run(
         "lockedPhrase" => open(
             view,
             SyncSheet::Phrase {
-                folder: info,
+                folder: locked_phrase_folder(info, status.folder),
                 change: PhraseChange::None,
                 busy: false,
                 error: None,
@@ -885,13 +922,14 @@ fn confirm_then(
 fn submit_phrase(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
     let Some(SyncSheet::Phrase {
         folder: Some(folder),
+        change,
         busy: false,
         ..
     }) = view.sync.sheet.clone()
     else {
         return;
     };
-    if needs_folder(Some(&folder)) {
+    if !phrase_folder_ready(change, Some(&folder)) {
         return;
     }
     let Some(input) = view.sync.phrase_input.clone() else {
@@ -1216,53 +1254,55 @@ fn phrase_sheet(
                 })
                 .child(SharedString::from(word_counter(count))),
         );
-    let chosen = folder.as_ref().filter(|info| !needs_folder(Some(info)));
+    let chosen = folder
+        .as_ref()
+        .filter(|info| phrase_folder_ready(change, Some(info)));
     let folder_label = chosen.map(label_of);
-    let folder_row = (chosen.is_some() || change != PhraseChange::None).then(|| {
-        div()
-            .debug_selector(|| "sync-phrase-folder".into())
-            .mt(px(space::ML - PHRASE_FOLDER_LIFT))
-            .mb(px(-PHRASE_ACTIONS_LIFT))
-            .flex()
-            .items_center()
-            .gap(px(space::S))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(14.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(symbol_icon("folder", Icon::Folder, 11., p.text_secondary)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(type_size::caption()))
-                    .text_color(p.text_secondary)
-                    .child(SharedString::from(
-                        folder_label
-                            .clone()
-                            .unwrap_or_else(|| NO_FOLDER_LABEL.to_owned()),
-                    )),
-            )
-            .when(change != PhraseChange::None, |this| {
-                this.child(button(
-                    view,
-                    "sync-phrase-change",
-                    if folder_label.is_some() {
-                        "Change…"
-                    } else {
-                        "Choose…"
-                    },
-                    ButtonKind::Link,
-                    false,
-                    cmd("phraseChange"),
-                ))
-            })
-    });
+    let folder_row = div()
+        .debug_selector(|| "sync-phrase-folder".into())
+        .mt(px(space::ML - PHRASE_FOLDER_LIFT))
+        .mb(px(-PHRASE_ACTIONS_LIFT))
+        .flex()
+        .items_center()
+        .gap(px(space::S))
+        .child(
+            div()
+                .flex_none()
+                .size(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(symbol_icon("folder", Icon::Folder, 11., p.text_secondary)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(type_size::caption()))
+                .text_color(p.text_secondary)
+                .when(
+                    folder_label.is_none() && change == PhraseChange::None,
+                    |this| this.debug_selector(|| "sync-phrase-no-saved-folder".into()),
+                )
+                .child(SharedString::from(folder_label.clone().unwrap_or_else(
+                    || phrase_folder_placeholder(change).to_owned(),
+                ))),
+        )
+        .when(change != PhraseChange::None, |this| {
+            this.child(button(
+                view,
+                "sync-phrase-change",
+                if folder_label.is_some() {
+                    "Change…"
+                } else {
+                    "Choose…"
+                },
+                ButtonKind::Link,
+                false,
+                cmd("phraseChange"),
+            ))
+        });
     Dialog::sheet("sync-phrase-sheet", SheetSize::M, &p)
         .on_dismiss(close_handler(view))
         .child(sheet_title(
@@ -1273,7 +1313,7 @@ fn phrase_sheet(
         ))
         .children(field)
         .child(foot)
-        .children(folder_row)
+        .child(folder_row)
         .child(dialog_actions(
             None,
             None,
@@ -2448,6 +2488,82 @@ mod tests {
         assert!(!needs_folder_on(Platform::Mac, Some(&mac)));
         assert!(!offers_folder_prompt(Platform::Mac, None));
         assert!(offers_folder_prompt(Platform::Linux, None));
+    }
+
+    #[test]
+    fn a_locked_phrase_sheet_retries_its_saved_legacy_folder_after_a_disconnect() {
+        let disconnected = FolderInfo {
+            path: "/home/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync".into(),
+            ..FolderInfo::default()
+        };
+        let blank = FolderInfo {
+            path: "  ".into(),
+            ..FolderInfo::default()
+        };
+        assert_eq!(
+            phrase_folder_placeholder(PhraseChange::None),
+            NO_SAVED_FOLDER_LABEL
+        );
+        assert_eq!(
+            phrase_folder_placeholder(PhraseChange::PickThenEnter),
+            NO_FOLDER_LABEL
+        );
+        let pending = locked_phrase_folder(None, Some(disconnected.path.clone()));
+        assert_eq!(
+            pending.map(|info| info.path),
+            Some(disconnected.path.clone())
+        );
+        let stale = locked_phrase_folder(Some(blank.clone()), Some(disconnected.path.clone()));
+        assert_eq!(stale.map(|info| info.path), Some(disconnected.path.clone()));
+        assert_eq!(locked_phrase_folder(None, None), None);
+        let other = FolderInfo {
+            path: "/home/me/Dropbox/Old Sync".into(),
+            exists: true,
+            has_sync_data: true,
+            ..FolderInfo::default()
+        };
+        assert_eq!(
+            locked_phrase_folder(Some(other.clone()), Some(disconnected.path.clone())),
+            Some(FolderInfo {
+                path: disconnected.path.clone(),
+                ..FolderInfo::default()
+            })
+        );
+        let matching = FolderInfo {
+            exists: true,
+            ..disconnected.clone()
+        };
+        assert_eq!(
+            locked_phrase_folder(Some(matching.clone()), Some(disconnected.path.clone())),
+            Some(matching)
+        );
+        assert_eq!(locked_phrase_folder(Some(other.clone()), None), None);
+        assert_eq!(locked_phrase_folder(Some(other), Some("  ".into())), None);
+        for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
+            assert!(
+                phrase_folder_ready_on(platform, PhraseChange::None, Some(&disconnected)),
+                "{platform:?}"
+            );
+            assert!(!phrase_folder_ready_on(
+                platform,
+                PhraseChange::None,
+                Some(&blank)
+            ));
+            assert!(!phrase_folder_ready_on(
+                platform,
+                PhraseChange::None,
+                Some(&FolderInfo::default())
+            ));
+            assert!(!phrase_folder_ready_on(platform, PhraseChange::None, None));
+        }
+        for platform in [Platform::Windows, Platform::Linux] {
+            for change in [PhraseChange::PickThenEnter, PhraseChange::ChooseThenReenter] {
+                assert!(
+                    !phrase_folder_ready_on(platform, change, Some(&disconnected)),
+                    "{platform:?} {change:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -1207,6 +1207,134 @@ fn a_pending_drive_cleanup_shows_only_where_google_drive_can_retry_it() {
 }
 
 #[test]
+fn an_enabled_sync_keeps_its_deleted_legacy_icloud_folder_so_settings_can_recreate_it() {
+    use ardia_ui::platform_copy::Platform;
+    let legacy = "/home/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync";
+    for platform in [Platform::Windows, Platform::Linux] {
+        assert_eq!(
+            super::answer_folder_path(platform, Some(legacy.into()), Some(legacy), |_| false),
+            Some(legacy.to_owned()),
+            "{platform:?}"
+        );
+        assert_eq!(
+            super::answer_folder_path(platform, Some(legacy.into()), None, |_| false),
+            None,
+            "{platform:?}"
+        );
+        assert_eq!(
+            super::answer_folder_path(
+                platform,
+                Some(legacy.into()),
+                Some("/home/me/Dropbox/Ardia Sync"),
+                |_| false
+            ),
+            None,
+            "{platform:?}"
+        );
+        assert_eq!(
+            super::answer_folder_path(platform, Some(String::new()), Some(""), |_| false),
+            None,
+            "{platform:?}"
+        );
+        assert_eq!(
+            super::answer_folder_path(platform, Some("  ".into()), Some("  "), |_| false),
+            None,
+            "{platform:?}"
+        );
+        let trailing = format!("{legacy}/");
+        assert_eq!(
+            super::answer_folder_path(platform, Some(trailing.clone()), Some(legacy), |_| false),
+            Some(trailing),
+            "{platform:?}"
+        );
+    }
+    let windows_saved = "C:\\Users\\me\\Library\\Mobile Documents\\com~apple~CloudDocs\\Ardia Sync";
+    let windows_asked =
+        "c:\\users\\me\\Library\\Mobile Documents\\com~apple~CloudDocs/Ardia Sync\\";
+    assert_eq!(
+        super::answer_folder_path(
+            Platform::Windows,
+            Some(windows_asked.into()),
+            Some(windows_saved),
+            |_| false
+        ),
+        Some(windows_asked.to_owned())
+    );
+    assert_eq!(
+        super::answer_folder_path(
+            Platform::Linux,
+            Some(legacy.replacen("/home/me/", "/home/ME/", 1)),
+            Some(legacy),
+            |_| false
+        ),
+        None
+    );
+}
+
+#[test]
+fn windows_folder_matching_folds_unicode_case_and_keeps_root_meaning() {
+    use ardia_ui::platform_copy::Platform::{Linux, Windows};
+    let same = |a: &str, b: &str| super::folder_key(Windows, a) == super::folder_key(Windows, b);
+    assert!(same(
+        "C:\\Users\\Élodie\\Ardia Sync",
+        "c:/users/élodie/Ardia Sync/"
+    ));
+    assert!(same("C:\\", "C:/"));
+    assert!(same("C:\\", "c:\\\\"));
+    assert!(!same("C:\\", "C:"));
+    assert!(!same("C:/", "C:"));
+    assert!(same("\\\\server\\share\\", "\\\\server\\share"));
+    assert!(same("\\\\Server\\Share", "//server/share/"));
+    assert!(!same("\\\\server\\share", "\\\\server\\other"));
+    assert_eq!(super::folder_key(Windows, "C:\\"), "c:\\");
+    assert_eq!(super::folder_key(Windows, "C:"), "c:");
+    assert_eq!(super::folder_key(Windows, "\\\\"), "\\\\");
+    assert_eq!(super::folder_key(Linux, "/"), "/");
+    assert_eq!(super::folder_key(Linux, "//"), "/");
+    assert_eq!(super::folder_key(Linux, "/home/Élodie/"), "/home/Élodie");
+    assert_ne!(
+        super::folder_key(Linux, "/home/Élodie"),
+        super::folder_key(Linux, "/home/élodie")
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn an_enabled_sync_reports_its_deleted_legacy_icloud_folder_as_missing() {
+    let root = tmp();
+    let folder = root
+        .path()
+        .join("Library/Mobile Documents/com~apple~CloudDocs")
+        .join(super::vault::FOLDER_NAME);
+    let machine = mac("Deleted Legacy Folder");
+    let path = machine.turn_on_dir(&folder);
+    let words = machine.words();
+    machine.engine.shutdown();
+    let dev = machine.engine.doc.lock().device_id.clone().unwrap();
+    fs::remove_file(machine.data.path().join(format!("sync-key-{dev}"))).unwrap();
+    let locked = open_engine(
+        machine.data.path(),
+        machine.store.clone(),
+        "Deleted Legacy Folder",
+    );
+    assert_eq!(locked.published().status.state, SyncState::Locked);
+    let aside = root.path().join("unplugged");
+    fs::rename(&folder, &aside).unwrap();
+    let info = locked
+        .folder_answer(Some(format!("{path}/")))
+        .expect("the enabled sync's folder");
+    assert_eq!(info.path, format!("{path}/"));
+    assert!(!info.exists && !info.has_sync_data);
+    assert_eq!(
+        locked.enter_phrase(&path, &words),
+        Err(PhraseProblem::FolderMissing)
+    );
+    fs::rename(&aside, &folder).unwrap();
+    locked.enter_phrase(&path, &words).unwrap();
+    assert!(locked.enabled());
+}
+
+#[test]
 fn a_legacy_icloud_folder_counts_as_chosen_only_when_it_holds_sync_data() {
     let root = tmp();
     let machine = mac("Legacy Folder");

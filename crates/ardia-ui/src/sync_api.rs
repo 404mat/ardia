@@ -158,6 +158,7 @@ pub enum PhraseProblem {
     Mismatch,
     NoData,
     Keychain,
+    FolderMissing,
     Unavailable,
 }
 
@@ -334,6 +335,7 @@ pub fn phrase_problem_text(problem: &PhraseProblem, secret_store: &str) -> Strin
         PhraseProblem::Mismatch => "This recovery phrase doesn’t match the synced data in this folder. Check the phrase, or choose the folder your other devices sync to.".to_owned(),
         PhraseProblem::NoData => "There’s no synced data in this folder yet. Choose the folder your other devices sync to, or wait for it to finish downloading.".to_owned(),
         PhraseProblem::Keychain => format!("Couldn’t save the sync key in {secret_store}."),
+        PhraseProblem::FolderMissing => "The sync folder isn’t connected. Reconnect it or wait for it to finish syncing, then try again.".to_owned(),
         PhraseProblem::Unavailable => "Sync isn’t available in this build.".to_owned(),
     }
 }
