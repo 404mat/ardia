@@ -370,8 +370,9 @@ export async function uboReady(port, { seconds = 90, until = Date.now() + second
 }
 
 export async function launch(app, opts = {}) {
+  if (opts.arch !== undefined && !["arm64", "x86_64"].includes(opts.arch)) throw new Error(`arch is arm64 or x86_64, got ${opts.arch}`);
   app = resolve(app);
-  const installed = (path) => /^\/Applications\/[^/]+\.app(\/|$)/.test(path);
+  const installed = (path) => [path, realPath(path)].some((candidate) => /^\/(applications|system)(\/|$)/i.test(candidate));
   if (installed(app) || (opts.runsFrom && installed(resolve(opts.runsFrom))))
     throw new Error("never an installed app: pass a build (apps/browser/build-*)");
   app = realPath(app);
@@ -409,7 +410,7 @@ export async function launch(app, opts = {}) {
   }, opts.env));
   const log = resolve(opts.log ?? join(data, "app.out.log"));
   const before = binaryPids(binary);
-  const openArgs = ["-g", "-n", ...Object.entries(env).filter(([, v]) => v !== null && v !== undefined).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
+  const openArgs = ["-g", "-n", ...(opts.arch ? ["--arch", opts.arch] : []), ...Object.entries(env).filter(([, v]) => v !== null && v !== undefined).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
     "--stdout", log, "--stderr", log, ...(opts.urls?.length ? ["-a", app, ...opts.urls] : [app]), ...(opts.args?.length ? ["--args", ...opts.args] : [])];
   const launchedAt = Date.now();
   opts.beforeOpen?.(launchedAt);
