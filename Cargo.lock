@@ -2799,6 +2799,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "x11rb",
  "xkbcommon",
+ "zed-font-kit",
  "zed-scap",
  "zed-xim",
 ]
