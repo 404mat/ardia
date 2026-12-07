@@ -464,14 +464,23 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
             profile,
             crate::profiles::menu::anchor_at(c.ui.menu.as_ref().map(|menu| menu.1)),
         ),
-        MenuTarget::NewTab => menu_items::with_symbols(
-            menu_items::sidebar_menu_with(
-                state,
-                window,
-                cfg!(target_os = "macos") && !window.profile_id.is_incognito(),
-            ),
-            menu_items::SIDEBAR_SYMBOLS,
-        ),
+        MenuTarget::NewTab => {
+            let mut entries = menu_items::with_symbols(
+                menu_items::sidebar_menu_with(
+                    state,
+                    window,
+                    cfg!(target_os = "macos") && !window.profile_id.is_incognito(),
+                ),
+                menu_items::SIDEBAR_SYMBOLS,
+            );
+            if !window.profile_id.is_incognito()
+                && let Some(live) = c.host.live()
+            {
+                entries.push(MenuEntry::Separator);
+                entries.push(crate::live::menus::new_folder_menu(&live, &window.id));
+            }
+            entries
+        }
         MenuTarget::SidebarOverflow | MenuTarget::StripOverflow => {
             let devices = c
                 .host

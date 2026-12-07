@@ -3073,6 +3073,14 @@
         "crates/ardia-app/src/plugins/v3/pillars.rs#fn stop_live("
       ],
       "detected": false
+    },
+    {
+      "id": "plugin-v3:live-folders",
+      "source": "plugin",
+      "guard": "Only manifest-declared native folder types are registered for the running plugin. Refresh request replies are scoped to that plugin, expire after 30 seconds and are discarded after provider teardown or option changes. Results are at most 1 MB, 32 unique sections and 600 unique items; text and icon bounds apply, item and check URLs use the plugin openable URL guard, avatars and item icons require HTTPS, and local manifest icons stay in the plugin directory. Plugins receive only the folder id, their own type and boolean options.",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/manifest_tests.rs:live_folders_bind_declared_types_and_bound_untrusted_results"
+      ]
     }
   ]
 }

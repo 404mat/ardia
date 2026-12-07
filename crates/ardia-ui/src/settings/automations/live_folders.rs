@@ -49,7 +49,15 @@ pub fn folder_line(view: &SettingsWindowView, folder: &LiveFolder) -> String {
         .state
         .profile(&folder.profile_id)
         .map_or_else(|| "Profile".to_owned(), |p| p.name.clone());
-    let sources: Vec<&str> = folder.sources.iter().map(|s| s.name()).collect();
+    let sources: Vec<&str> = match &folder.plugin {
+        Some(plugin) => vec![
+            plugin
+                .provider
+                .split_once(':')
+                .map_or(plugin.provider.as_str(), |(owner, _)| owner),
+        ],
+        None => folder.sources.iter().map(|s| s.name()).collect(),
+    };
     format!(
         "{profile} \u{b7} {} \u{b7} {}",
         sources.join(", "),

@@ -63,6 +63,7 @@ pub struct ManifestV3 {
     pub slots: Vec<SlotDecl>,
     pub shortcuts: Vec<ShortcutDecl>,
     pub commands: Vec<CommandDecl>,
+    pub live_folders: Vec<ardia_state::live::PluginFolderType>,
     pub contributions: Contributions,
 }
 
@@ -110,6 +111,12 @@ impl ManifestV3 {
         for command in &self.commands {
             feed(&mut hasher, &command.id);
             feed(&mut hasher, &command.title);
+        }
+        if !self.live_folders.is_empty() {
+            feed(
+                &mut hasher,
+                &serde_json::to_string(&self.live_folders).unwrap_or_default(),
+            );
         }
         if self.contributions != Contributions::default() {
             let contributed = serde_json::to_string(&self.contributions).unwrap_or_default();
@@ -162,6 +169,22 @@ pub fn valid_command(command: &str) -> bool {
         && command
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+}
+
+pub fn valid_live_icon(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 256
+        && !path.starts_with('/')
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.starts_with('~')
+                && !part.contains(['\\', ':', '\0'])
+                && !part.chars().any(char::is_control)
+        })
+        && ["svg", "png", "jpg", "jpeg", "webp"]
+            .contains(&path.rsplit('.').next().unwrap_or_default())
 }
 
 pub fn declared_version(text: &str) -> Option<i64> {
@@ -462,6 +485,25 @@ pub fn parse(text: &str) -> Result<ManifestV3, Vec<String>> {
     let slots = read_slots(contributes, &mut problems);
     let shortcuts = read_shortcuts(contributes, &mut problems);
     let commands = read_commands(contributes, &mut problems);
+    let mut live_folders = Vec::new();
+    let mut live_ids = std::collections::HashSet::new();
+    for item in object_list(contributes, "liveFolders", 16, &mut problems) {
+        match serde_json::from_value::<ardia_state::live::PluginFolderType>(Value::Object(item.clone())) {
+            Ok(folder) if valid_id(&folder.id)
+                && live_ids.insert(folder.id.clone())
+                && !folder.title.is_empty() && clean_text(&folder.title, 128)
+                && (30_000..=86_400_000).contains(&folder.interval_ms)
+                && folder.options.len() <= 16
+                && folder.icon.as_deref().is_none_or(valid_live_icon)
+                && folder.options.iter().all(|o| valid_id(&o.id) && !o.title.is_empty() && clean_text(&o.title, 128))
+                && folder.options.iter().map(|o| &o.id).collect::<std::collections::HashSet<_>>().len() == folder.options.len() => live_folders.push(folder),
+            _ => problems.push("contributes.liveFolders needs unique ids, titles, local icons, 30s to 24h intervals and at most 16 unique boolean options".into()),
+        }
+    }
+    if !live_folders.is_empty() && main.is_none() {
+        problems.push("contributes.liveFolders needs main to handle refreshes".into());
+    }
+
     let contributions = contributions::read(contributes, &mut problems);
     if !contributions.extensions.is_empty() && !capabilities.extensions {
         problems.push("contributes.extensions needs capabilities.extensions".into());
@@ -515,6 +557,7 @@ pub fn parse(text: &str) -> Result<ManifestV3, Vec<String>> {
         slots,
         shortcuts,
         commands,
+        live_folders,
         contributions,
     })
 }

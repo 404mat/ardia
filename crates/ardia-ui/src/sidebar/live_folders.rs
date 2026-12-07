@@ -499,7 +499,7 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
             "Close Tab",
             Box::new(c.emit.click(Msg::CloseTab(tab.clone()))),
         )),
-        (None, Some(_)) => Some((
+        (None, _) if item.pr.is_some() || x.folder.kind == rows::FolderKind::Plugin => Some((
             Icon::XMark,
             "Hide Until Refresh",
             Box::new(send(
@@ -1238,7 +1238,9 @@ pub fn live_folder_block(
         let key = row.key();
         match row {
             Row::Header { title, .. } => push(key, section_title(c, title), SECTION_HEIGHT),
-            Row::More { section, count } => push(key, more_row(&x, *section, *count), MORE_HEIGHT),
+            Row::More { section, count } => {
+                push(key, more_row(&x, section.clone(), *count), MORE_HEIGHT)
+            }
             Row::Item(item) => push(key, live_item_row(&x, item, false), sidebar::row_height()),
             Row::Stack { id, repo, items } => {
                 let (element, height) = stack_block(&x, id, repo, items);

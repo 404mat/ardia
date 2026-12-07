@@ -1,4 +1,5 @@
 pub mod oauth;
+pub mod plugins;
 pub mod session;
 pub mod sources;
 
@@ -74,6 +75,7 @@ type Resolved = Result<HashMap<String, CompletionState>, LiveError>;
 
 pub struct LiveHub {
     me: Weak<LiveHub>,
+    plugin_providers: Mutex<HashMap<String, Arc<plugins::PluginProvider>>>,
     state: Mutex<Arc<LiveState>>,
     envelope: Mutex<Map<String, Value>>,
     dir: Option<PathBuf>,
@@ -140,6 +142,7 @@ impl LiveHub {
         let state = LiveState::from_saved(payload, now_ms());
         Arc::new_cyclic(|me| LiveHub {
             me: me.clone(),
+            plugin_providers: Mutex::new(HashMap::new()),
             state: Mutex::new(Arc::new(state)),
             envelope: Mutex::new(envelope),
             dir,
@@ -400,6 +403,34 @@ impl LiveHub {
     pub fn command(&self, command: LiveCommand) {
         let now = now_ms();
         match command {
+            LiveCommand::CreatePluginFolder { window, provider } => {
+                if let Some(profile) = self.window_profile(&window) {
+                    let _ = self.create_plugin_folder(&profile, &provider);
+                }
+            }
+            LiveCommand::SetPluginOption {
+                folder,
+                option,
+                value,
+            } => {
+                let snapshot = self.snapshot();
+                let declared = snapshot
+                    .folders
+                    .get(&folder)
+                    .and_then(|f| f.plugin.as_ref())
+                    .and_then(|p| snapshot.plugin_types.get(&p.provider))
+                    .is_some_and(|t| t.options.iter().any(|o| o.id == option));
+                if declared {
+                    self.update(true, |s| {
+                        s.update_folder(&folder, |f| {
+                            if let Some(plugin) = &mut f.plugin {
+                                plugin.options.insert(option, value);
+                            }
+                        })
+                    });
+                    self.ask_refresh(folder, false);
+                }
+            }
             LiveCommand::Refresh { folder, manual } => {
                 if manual {
                     self.update(true, |s| s.unhide(&folder));
@@ -988,6 +1019,10 @@ impl LiveHub {
             let github_gen = self.github_generation.load(Ordering::Acquire);
             (Arc::clone(&guard), folder, source_gens, github_gen)
         };
+        if folder.plugin.is_some() {
+            self.run_plugin(&folder);
+            return;
+        }
         let Some(transport) = self.transport.as_deref() else {
             return;
         };
@@ -1572,13 +1607,28 @@ impl LiveHub {
         live.folder_order
             .iter()
             .filter(|id| {
+                if live
+                    .folders
+                    .get(*id)
+                    .and_then(|f| f.plugin.as_ref())
+                    .is_some_and(|p| !live.plugin_types.contains_key(&p.provider))
+                {
+                    return false;
+                }
                 if let Some(&retry_at) = next_auto.get(id.as_str()) {
                     return now >= retry_at;
                 }
                 let age = max_age.unwrap_or_else(|| {
-                    live.folders
-                        .get(*id)
-                        .map_or(i64::MAX, |f| f.kind.interval_ms())
+                    live.folders.get(*id).map_or(i64::MAX, |f| {
+                        f.plugin.as_ref().map_or_else(
+                            || f.kind.interval_ms(),
+                            |p| {
+                                live.plugin_types
+                                    .get(&p.provider)
+                                    .map_or(i64::MAX, |t| t.interval_ms)
+                            },
+                        )
+                    })
                 });
                 live.due(id, age, now)
             })

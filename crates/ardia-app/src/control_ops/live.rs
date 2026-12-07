@@ -82,6 +82,7 @@ fn folder_row(l: &LiveState, f: &LiveFolder) -> Value {
         "profile": f.profile_id,
         "kind": field("kind"),
         "name": f.name,
+        "plugin": f.plugin,
         "icon": f.icon,
         "color": f.color.clone().unwrap_or(Value::Null),
         "collapsed": f.collapsed,
@@ -129,7 +130,7 @@ fn list(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
             )
         })
         .collect();
-    Ok(json!({ "folders": folders, "accounts": accounts }))
+    Ok(json!({ "folders": folders, "accounts": accounts, "pluginTypes": l.plugin_types }))
 }
 
 fn sendable(item: &LiveItem) -> Value {
@@ -263,6 +264,26 @@ fn create(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> 
     let kind = kind_of(p);
     let name = p.get("name").map(name_of).transpose()?;
     let hub = hub()?;
+    if let Some(provider) = p.get("provider").and_then(Value::as_str) {
+        if p.get("kind").is_some() || p.get("sources").is_some() {
+            return Err(bad(
+                "Use provider alone for a plugin folder, without kind or sources",
+            ));
+        }
+        let id = hub
+            .create_plugin_folder(profile.as_str(), provider)
+            .map_err(refused)?;
+        if let Some(name) = name {
+            hub.command(LiveCommand::Rename {
+                folder: id.clone(),
+                name,
+            });
+        }
+        return row_now(&id);
+    }
+    if p.get("kind").is_none() {
+        return Err(bad("kind or provider is required"));
+    }
     let sources = sources_for(&hub.snapshot(), kind, p.get("sources"))?;
     let id = hub.new_folder_id();
     let at = crate::live::now_ms();
@@ -289,6 +310,29 @@ fn update(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> 
     let l = hub.snapshot();
     let f = folder_of(&l, p.get("folder"))?;
     let mut commands = Vec::new();
+    if let Some(options) = p.get("pluginOptions") {
+        let options = options
+            .as_object()
+            .ok_or_else(|| bad("pluginOptions must be an object"))?;
+        let declaration = f
+            .plugin
+            .as_ref()
+            .and_then(|plugin| l.plugin_types.get(&plugin.provider))
+            .ok_or_else(|| refused("This folder's plugin isn't enabled"))?;
+        for (option, value) in options {
+            let value = value
+                .as_bool()
+                .ok_or_else(|| bad("Plugin options must be boolean"))?;
+            if !declaration.options.iter().any(|o| &o.id == option) {
+                return Err(bad(format!("Unknown plugin option {option}")));
+            }
+            commands.push(LiveCommand::SetPluginOption {
+                folder: f.id.clone(),
+                option: option.clone(),
+                value,
+            });
+        }
+    }
     if let Some(name) = p.get("name") {
         commands.push(LiveCommand::Rename {
             folder: f.id.clone(),

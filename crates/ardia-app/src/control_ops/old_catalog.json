@@ -3543,11 +3543,13 @@
     "name": {
      "type": "string",
      "description": "Its name"
+    },
+    "provider": {
+     "type": "string",
+     "description": "An enabled plugin type key from live.list pluginTypes, instead of kind"
     }
    },
-   "required": [
-    "kind"
-   ],
+   "required": [],
    "additionalProperties": false
   },
   "result": "{id, profile, kind, name, sources, filters, status, items, unread, hidden, …}"
@@ -3638,6 +3640,13 @@
     "showCompleted": {
      "type": "boolean",
      "description": "Show merged, closed and reviewed items for a while"
+    },
+    "pluginOptions": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "boolean"
+     },
+     "description": "Declared boolean options for this folder's plugin"
     }
    },
    "required": [

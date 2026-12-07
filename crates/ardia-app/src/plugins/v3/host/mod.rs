@@ -8,6 +8,7 @@ pub mod fs_guard;
 pub mod fs_ops;
 #[cfg(windows)]
 pub mod fs_ops_windows;
+pub mod live_folders;
 pub mod net;
 pub mod process;
 pub mod scripts;
@@ -105,6 +106,7 @@ pub struct PluginCtx {
     pub ui: Arc<dyn UiSink>,
     pub theme: Arc<RwLock<ThemeInfo>>,
     pub teardown: Teardown,
+    pub live_folders: Arc<live_folders::Requests>,
     pub cdp: cdp::Sessions,
     pub cdp_routes: Arc<cdp::Routes>,
     emitters: Mutex<HashMap<(String, String), HostEmitter>>,
@@ -140,6 +142,7 @@ impl PluginCtx {
             ui: parts.ui,
             theme: parts.theme,
             teardown: Teardown::default(),
+            live_folders: Arc::default(),
             cdp: cdp::Sessions::default(),
             cdp_routes: parts.cdp_routes,
             emitters: Mutex::new(HashMap::new()),
@@ -318,6 +321,9 @@ pub fn modules(
     let mut out = vec![storage::module(ctx), theme::module(ctx, pillars)];
     if let Some(pillars) = pillars {
         out.extend(pillars.modules());
+    }
+    if !ctx.manifest.live_folders.is_empty() {
+        out.push(live_folders::module(ctx));
     }
     if caps.process.is_some() {
         out.push(process::module(ctx));

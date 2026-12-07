@@ -129,12 +129,58 @@ where
     Ok(Some(Option::<String>::deserialize(deserializer)?))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFolderOption {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFolderType {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default = "plugin_interval")]
+    pub interval_ms: i64,
+    #[serde(default)]
+    pub options: Vec<PluginFolderOption>,
+}
+
+fn plugin_interval() -> i64 {
+    180_000
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFolderSection {
+    pub id: String,
+    pub title: String,
+    pub items: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFolder {
+    pub provider: String,
+    #[serde(default)]
+    pub options: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub sections: Vec<PluginFolderSection>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveFolder {
     pub id: String,
     pub profile_id: String,
     pub kind: LiveFolderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginFolder>,
     pub name: String,
     #[serde(default)]
     pub icon: Option<String>,
@@ -486,6 +532,8 @@ pub struct MeetingGroup {
 #[serde(rename_all = "camelCase", default)]
 pub struct LiveState {
     pub folders: BTreeMap<String, LiveFolder>,
+    #[serde(skip)]
+    pub plugin_types: BTreeMap<String, PluginFolderType>,
     pub folder_order: Vec<String>,
     pub items: BTreeMap<String, Vec<LiveItem>>,
     pub known: BTreeMap<String, Vec<String>>,
@@ -706,6 +754,7 @@ impl LiveState {
             id: id.clone(),
             profile_id: profile_id.to_owned(),
             kind,
+            plugin: None,
             name: kind.default_name().to_owned(),
             icon: None,
             collapsed: false,
@@ -1342,6 +1391,9 @@ impl LiveState {
             _ => {}
         }
         if let Some(error) = &status.error {
+            if self.folders.get(folder).is_some_and(|f| f.plugin.is_some()) {
+                return error.message.clone();
+            }
             return error_text(error.kind, error.source, now, paused_until);
         }
         let Some(last) = status.last_fetch else {
@@ -1406,6 +1458,15 @@ fn migrate(mut saved: Value) -> Value {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LiveCommand {
+    CreatePluginFolder {
+        window: crate::WindowId,
+        provider: String,
+    },
+    SetPluginOption {
+        folder: String,
+        option: String,
+        value: bool,
+    },
     Refresh {
         folder: String,
         manual: bool,

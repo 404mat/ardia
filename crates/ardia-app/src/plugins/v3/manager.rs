@@ -381,6 +381,13 @@ impl Manager {
             }
             return Err(problem);
         }
+        if let Err(problem) = host::live_folders::activate(&ctx) {
+            ctx.teardown.close();
+            self.ui.send(UiOp::Release { owner: ctx.owner() });
+            ctx.detach();
+            runtime.shutdown(STOP_TIMEOUT);
+            return Err(problem);
+        }
         self.mount_contributions(&ctx, &runtime);
         let mut plugins = self.plugins.lock();
         let refused = if self.closing() {

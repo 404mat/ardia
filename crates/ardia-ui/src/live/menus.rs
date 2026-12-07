@@ -98,6 +98,31 @@ pub fn folder_color(live_state: &LiveState, folder: &str) -> Option<GroupColor> 
         .and_then(|c| serde_json::from_value(c).ok())
 }
 
+pub fn new_folder_menu(state: &LiveState, window: &WindowId) -> MenuEntry {
+    let mut entries: Vec<MenuEntry> = [LiveFolderKind::PullRequests, LiveFolderKind::Documents]
+        .into_iter()
+        .map(|kind| {
+            MenuItem::new(format!("live-new:{kind:?}"), kind.title())
+                .msg(live(LiveCommand::CreateFolder {
+                    window: window.clone(),
+                    kind,
+                    sources: None,
+                    name: None,
+                }))
+                .entry()
+        })
+        .collect();
+    entries.extend(state.plugin_types.iter().map(|(provider, declaration)| {
+        MenuItem::new(format!("live-new:{provider}"), declaration.title.clone())
+            .msg(live(LiveCommand::CreatePluginFolder {
+                window: window.clone(),
+                provider: provider.clone(),
+            }))
+            .entry()
+    }));
+    MenuEntry::submenu("live-new", "New Live Folder", Some(Icon::Folder), entries)
+}
+
 pub fn live_folder_menu(state: &LiveState, folder_id: &str, dark: bool) -> Vec<MenuEntry> {
     let Some(folder) = state.folders.get(folder_id) else {
         return Vec::new();
@@ -302,12 +327,66 @@ pub fn live_folder_menu(state: &LiveState, folder_id: &str, dark: bool) -> Vec<M
         .collect();
     let mut group = Vec::new();
     group.extend(filters);
-    group.push(MenuEntry::submenu(
-        "sources",
-        "Sources",
-        Some(if pr { Icon::Split } else { Icon::Doc }),
-        source_items,
-    ));
+    if let Some(plugin) = &folder.plugin {
+        if let Some(declaration) = state.plugin_types.get(&plugin.provider) {
+            group.extend(declaration.options.iter().map(|option| {
+                let on = plugin
+                    .options
+                    .get(&option.id)
+                    .copied()
+                    .unwrap_or(option.default);
+                MenuItem::new(
+                    format!("live-plugin-option:{}", option.id),
+                    option.title.clone(),
+                )
+                .checked(on)
+                .msg(live(LiveCommand::SetPluginOption {
+                    folder: id.clone(),
+                    option: option.id.clone(),
+                    value: !on,
+                }))
+                .entry()
+            }));
+        }
+        for (key, title, group_stacks, show_completed) in [
+            (
+                "groupStacks",
+                "Group Stacked Pull Requests",
+                Some(!folder.group_stacks),
+                None,
+            ),
+            (
+                "showCompleted",
+                "Show Completed",
+                None,
+                Some(!folder.show_completed),
+            ),
+        ] {
+            group.push(
+                MenuItem::new(format!("live-plugin:{key}"), title)
+                    .checked(if group_stacks.is_some() {
+                        folder.group_stacks
+                    } else {
+                        folder.show_completed
+                    })
+                    .msg(live(LiveCommand::SetOptions {
+                        folder: id.clone(),
+                        group_stacks,
+                        show_completed,
+                        filters: None,
+                        sources: None,
+                    }))
+                    .entry(),
+            );
+        }
+    } else {
+        group.push(MenuEntry::submenu(
+            "sources",
+            "Sources",
+            Some(if pr { Icon::Split } else { Icon::Doc }),
+            source_items,
+        ));
+    }
     group.push(MenuEntry::submenu(
         "customize",
         "Customize",
@@ -343,7 +422,11 @@ pub fn live_folder_menu(state: &LiveState, folder_id: &str, dark: bool) -> Vec<M
                 MenuItem::new("fixError", "Resolve Warning…")
                     .icon(Icon::Warning)
                     .msg(Msg::Count("live_folder_warning_resolves"))
-                    .msg(Msg::SettingsAt(Pane::Automations))
+                    .msg(if folder.plugin.is_some() {
+                        Msg::SettingsAt(Pane::Plugins)
+                    } else {
+                        Msg::SettingsAt(Pane::Automations)
+                    })
                     .entry()
             })
             .into_iter()

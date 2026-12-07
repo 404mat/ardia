@@ -37,6 +37,10 @@ pub enum DevtoolsOp {
 pub trait V3Env: Send + Sync {
     fn state(&self) -> Option<Arc<BrowserState>>;
 
+    fn live_hub(&self) -> Option<Arc<crate::live::LiveHub>> {
+        None
+    }
+
     fn watch(&self, changed: Watcher) -> Option<Guard>;
 
     fn dispatch(&self, action: Action) -> Result<Option<TabId>, String>;
@@ -231,6 +235,10 @@ fn answer_control(c: &AppCoordinator, method: &str, params: Value, done: Done) {
 }
 
 impl V3Env for CoordinatorV3Env {
+    fn live_hub(&self) -> Option<Arc<crate::live::LiveHub>> {
+        self.with(|c| Arc::clone(c.start_live()))
+    }
+
     fn state(&self) -> Option<Arc<BrowserState>> {
         self.with(|c| c.store().snapshot())
     }

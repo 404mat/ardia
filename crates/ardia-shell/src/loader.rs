@@ -101,6 +101,15 @@ impl DirectorySource {
             .then_some(parts)
     }
 
+    pub fn read_asset(&self, path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        let file = self.open_contained(path)?;
+        let mut bytes = Vec::new();
+        file.take(max_bytes.checked_add(1)?)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() as u64 <= max_bytes).then_some(bytes)
+    }
+
     fn open_contained(&self, path: &str) -> Option<File> {
         let parts = Self::components(path)?;
         #[cfg(unix)]

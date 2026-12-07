@@ -15,6 +15,7 @@ pub enum LiveSource {
     Notion,
     Confluence,
     Gdrive,
+    Plugin,
 }
 
 impl LiveSource {
@@ -25,6 +26,7 @@ impl LiveSource {
             LiveSource::Notion => "Notion",
             LiveSource::Confluence => "Confluence",
             LiveSource::Gdrive => "Google Drive",
+            LiveSource::Plugin => "Plugin",
         }
     }
 
@@ -35,6 +37,7 @@ impl LiveSource {
             LiveSource::Notion => "https://www.notion.so",
             LiveSource::Confluence => "https://www.atlassian.com",
             LiveSource::Gdrive => "https://drive.google.com",
+            LiveSource::Plugin => "",
         }
     }
 }
@@ -43,31 +46,34 @@ impl LiveSource {
 pub enum FolderKind {
     PullRequests,
     Documents,
+    Plugin,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
     Authored,
     Review,
     Team,
     Documents,
+    Plugin(String),
 }
 
 impl Section {
-    pub fn key(self) -> &'static str {
+    pub fn key(&self) -> &str {
         match self {
             Section::Authored => "authored",
             Section::Review => "review",
             Section::Team => "team",
             Section::Documents => "documents",
+            Section::Plugin(id) => id,
         }
     }
 
-    pub fn title(self) -> Option<&'static str> {
+    pub fn title(&self) -> Option<&'static str> {
         match self {
             Section::Review => Some("Review Requests"),
             Section::Team => Some("Team Review Requests"),
-            Section::Authored | Section::Documents => None,
+            Section::Authored | Section::Documents | Section::Plugin(_) => None,
         }
     }
 }
@@ -178,6 +184,7 @@ pub struct Folder {
     pub sources: Vec<LiveSource>,
     pub collapsed: bool,
     pub group_stacks: bool,
+    pub plugin_sections: Vec<(Section, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -203,7 +210,7 @@ pub enum Row {
     },
     Header {
         section: Section,
-        title: &'static str,
+        title: String,
     },
     More {
         section: Section,
@@ -226,20 +233,37 @@ pub fn folder_rows(folder: &Folder, items: &[Item], show_all: &HashSet<Section>)
     let sections: Vec<Section> = match folder.kind {
         FolderKind::PullRequests => vec![Section::Authored, Section::Review, Section::Team],
         FolderKind::Documents => vec![Section::Documents],
+        FolderKind::Plugin => folder
+            .plugin_sections
+            .iter()
+            .map(|(section, _)| section.clone())
+            .collect(),
     };
     let mut rows = Vec::new();
     for section in sections {
         let members: Vec<&Item> = items
             .iter()
             .filter(|it| {
-                section == Section::Documents || it.section.unwrap_or(Section::Authored) == section
+                section == Section::Documents
+                    || it.section.as_ref().unwrap_or(&Section::Authored) == &section
             })
             .collect();
         if members.is_empty() {
             continue;
         }
-        if let Some(title) = section.title() {
-            rows.push(Row::Header { section, title });
+        let title = section.title().map(str::to_owned).or_else(|| {
+            folder
+                .plugin_sections
+                .iter()
+                .find(|(id, _)| id == &section)
+                .map(|(_, title)| title.clone())
+                .filter(|title| !title.is_empty())
+        });
+        if let Some(title) = title {
+            rows.push(Row::Header {
+                section: section.clone(),
+                title,
+            });
         }
         let mut entries: Vec<Row> = Vec::new();
         let mut stacked: HashSet<&str> = HashSet::new();
@@ -364,6 +388,13 @@ pub fn pr_badge(pr: &PullRequest) -> Option<PrBadge> {
 }
 
 pub fn error_text(kind: ErrorKind, source: LiveSource) -> String {
+    if source == LiveSource::Plugin {
+        return if kind == ErrorKind::NotConfigured {
+            "Enable this plugin in Settings".to_owned()
+        } else {
+            "Couldn't refresh this folder. Try again.".to_owned()
+        };
+    }
     let name = source.name();
     match kind {
         ErrorKind::NotConfigured => format!("Connect {name} in Settings"),
@@ -451,10 +482,10 @@ pub fn folder_note(folder: &Folder, data: &FolderData) -> Note {
             ..
         }) => Note::Error(error_text(kind, source)),
         _ if !data.hidden.is_empty() => Note::Hidden(data.hidden.len()),
-        _ => Note::Empty(if folder.kind == FolderKind::PullRequests {
-            "No open pull requests"
-        } else {
-            "No recent documents"
+        _ => Note::Empty(match folder.kind {
+            FolderKind::PullRequests => "No open pull requests",
+            FolderKind::Documents => "No recent documents",
+            FolderKind::Plugin => "No items",
         }),
     }
 }
@@ -568,6 +599,7 @@ pub mod fixtures {
             color: None,
             kind,
             sources: vec![LiveSource::Github],
+            plugin_sections: Vec::new(),
             collapsed: false,
             group_stacks: true,
         }

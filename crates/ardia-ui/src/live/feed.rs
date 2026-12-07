@@ -95,23 +95,67 @@ pub fn folder(f: &LiveFolder) -> Folder {
         name: f.name.clone(),
         icon: f.icon.clone(),
         color: f.color.clone().and_then(|c| serde_json::from_value(c).ok()),
-        kind: match f.kind {
-            LiveFolderKind::PullRequests => FolderKind::PullRequests,
-            LiveFolderKind::Documents => FolderKind::Documents,
+        kind: if f.plugin.is_some() {
+            FolderKind::Plugin
+        } else {
+            match f.kind {
+                LiveFolderKind::PullRequests => FolderKind::PullRequests,
+                LiveFolderKind::Documents => FolderKind::Documents,
+            }
         },
-        sources: f.sources.iter().map(|s| source(*s)).collect(),
+        sources: if f.plugin.is_some() {
+            vec![LiveSource::Plugin]
+        } else {
+            f.sources.iter().map(|s| source(*s)).collect()
+        },
+        plugin_sections: f
+            .plugin
+            .as_ref()
+            .map(|plugin| {
+                plugin
+                    .sections
+                    .iter()
+                    .map(|section| {
+                        (
+                            Section::Plugin(format!("plugin:{}", section.id)),
+                            section.title.clone(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         collapsed: f.collapsed,
         group_stacks: f.group_stacks,
     }
 }
 
 pub fn folder_data(live: &LiveState, f: &LiveFolder, paused_minutes: Option<i64>) -> FolderData {
+    let plugin_sections: HashMap<&str, &str> = f
+        .plugin
+        .iter()
+        .flat_map(|plugin| &plugin.sections)
+        .flat_map(|section| {
+            section
+                .items
+                .iter()
+                .map(move |id| (id.as_str(), section.id.as_str()))
+        })
+        .collect();
     let items: Vec<Item> = live
         .items
         .get(&f.id)
         .into_iter()
         .flatten()
-        .map(|it| item(it, f.kind))
+        .map(|it| {
+            let mut mapped = item(it, f.kind);
+            if f.plugin.is_some() {
+                mapped.source = LiveSource::Plugin;
+                mapped.section = plugin_sections
+                    .get(it.id.as_str())
+                    .map(|section| Section::Plugin(format!("plugin:{section}")));
+            }
+            mapped
+        })
         .collect();
     let completing: HashSet<&String> = live.completing.get(&f.id).into_iter().flatten().collect();
     let completed_by_id: HashMap<&str, CompletionState> = live
@@ -158,7 +202,11 @@ pub fn folder_data(live: &LiveState, f: &LiveFolder, paused_minutes: Option<i64>
                     LiveErrorKind::NotConfigured => ErrorKind::NotConfigured,
                     LiveErrorKind::Other => ErrorKind::Other,
                 },
-                source(e.source),
+                if f.plugin.is_some() {
+                    LiveSource::Plugin
+                } else {
+                    source(e.source)
+                },
             )
         }),
     });
@@ -185,6 +233,12 @@ pub fn folder_data(live: &LiveState, f: &LiveFolder, paused_minutes: Option<i64>
             Section::Documents,
         ]
         .into_iter()
+        .chain(f.plugin.iter().flat_map(|plugin| {
+            plugin
+                .sections
+                .iter()
+                .map(|section| Section::Plugin(format!("plugin:{}", section.id)))
+        }))
         .filter(|s| {
             live.show_all
                 .get(&ardia_state::live::show_all_key(&f.id, s.key()))
@@ -224,7 +278,20 @@ pub fn command(window: &WindowId, command: LiveCommand) -> Option<Msg> {
             folder,
             manual: true,
         }),
-        LiveCommand::FixError { .. } => Msg::SettingsAt(Pane::Automations),
+        LiveCommand::FixError { folder } => {
+            let plugin = PUBLISHED.with(|cell| {
+                cell.borrow().as_ref().is_some_and(|live| {
+                    live.folders
+                        .get(&folder)
+                        .is_some_and(|folder| folder.plugin.is_some())
+                })
+            });
+            Msg::SettingsAt(if plugin {
+                Pane::Plugins
+            } else {
+                Pane::Automations
+            })
+        }
         LiveCommand::ShowAll { folder, section } => Msg::Live(StateCommand::ShowAllIn {
             folder,
             section: section.key().to_owned(),

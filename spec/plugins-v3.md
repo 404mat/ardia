@@ -109,3 +109,67 @@ still starting. Host events waiting for a plugin's VM hold at most 8 MiB; proces
 wait for room instead of piling up. Work queued on a plugin's VM counts telemetry under the consent
 in force when it was queued. Counts, timings and error kinds go to `ardia_telemetry::plugins_v3`
 with no URLs, titles or free text.
+
+## Plugin live folders
+
+A manifest 3 plugin can contribute native live-folder types with `contributes.liveFolders`:
+
+```json
+{
+  "liveFolders": [{
+    "id": "deploys",
+    "title": "Deploys",
+    "icon": "deploys.svg",
+    "intervalMs": 180000,
+    "options": [{ "id": "production", "title": "Production Only", "default": false }]
+  }]
+}
+```
+
+A `main` entry handles refresh requests. Enabled types appear next to the built-in types in
+New Live Folder. Each folder has independent boolean options in its menu; changing one refreshes
+that folder. The plugin's existing network and secrets grants apply. No browser or tabs grant is
+needed to supply its own folder. Private windows cannot create these folders.
+
+```ts
+import { refresh, respond } from "ardia/live-folders";
+
+refresh.on(async ({ requestId, type, folder, options }) => {
+  try {
+    const items = await loadDeploys(options.production);
+    respond(requestId, {
+      sections: [{ id: "ready", title: "Ready", items }],
+      completed: {}
+    });
+  } catch {
+    respond(requestId, { error: "Couldn't load deployments. Try refreshing again." });
+  }
+});
+```
+
+`loadDeploys` is plugin code using `ardia/net` and, when needed, `ardia/secrets`.
+Requests contain only this plugin's type id, folder id and option values. Reply once with
+`respond(requestId, result)` within 30 seconds; it returns false for an expired request.
+A failed or timed-out refresh keeps the previous items and shows a warning. Disabling or
+removing the plugin keeps its folders and tabs, shows an enable-plugin warning, and stops
+automatic refreshes. Re-enabling resumes them. Replies from stopped runtimes or older option
+values cannot replace current content.
+
+Results preserve section and item order. Each item needs `id`, `url` and `title`, and may include
+`subtitle`, an HTTPS `icon`, millisecond `updatedAt`, and native `pr` metadata (checks, review,
+mergeability and stack). The plugin owns fetching, filtering, sorting and grouping. Native folder
+tab ownership, unread state, hide-until-refresh, stacked rows, pagination and completed items
+remain Ardia's responsibility. To complete a previously listed item, omit it from sections and
+include its id in `completed` with `"closed"`, `"merged"` or `"reviewed"`; an item merely omitted
+is removed without entering the completed list. Item ids must remain stable across refreshes.
+
+Limits: 16 types per plugin, 16 unique boolean options per type, refresh intervals from 30 seconds
+to 24 hours (default 3 minutes), 32 unique sections, 600 unique current items and 600 completion
+ids per response, 1 MB per response. Type, option and section ids follow plugin-id rules.
+Titles are bounded to 128 bytes for types/options/sections and 1024 bytes for items; item ids are
+at most 256 bytes, subtitles 2048 bytes. Item and check links follow the same safe web URL rules
+as `ardia/tabs.open`; avatars and item icons require HTTPS. Manifest icons are SVG, PNG, JPEG or
+WebP files inside the plugin folder, at most 64 KB, copied into the folder as data URLs.
+
+The control socket's `live.list` includes `pluginTypes`; `live.create` accepts
+`provider: "plugin-id:type-id"` and `live.update` accepts `pluginOptions`.

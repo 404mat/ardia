@@ -177,3 +177,46 @@ fn entry_paths_stay_inside_the_plugin() {
         assert!(!valid_entry(bad), "{bad}");
     }
 }
+
+#[test]
+fn live_folders_bind_declared_types_and_bound_untrusted_results() {
+    let mut value = serde_json::json!({
+        "manifest": 3, "id": "deploys", "name": "Deploys", "main": "main.ts",
+        "contributes": {"liveFolders": [{"id":"deploys", "title":"Deploys", "intervalMs":30000,
+            "options":[{"id":"production", "title":"Production only", "default":true}]}]}
+    });
+    let manifest = parse(&value.to_string()).unwrap();
+    assert_eq!(manifest.live_folders[0].options[0].id, "production");
+    let hash = manifest.capability_hash();
+    value["contributes"]["liveFolders"][0]["intervalMs"] = serde_json::json!(1);
+    assert!(parse(&value.to_string()).is_err());
+    value["contributes"]["liveFolders"][0]["intervalMs"] = serde_json::json!(60000);
+    assert_ne!(parse(&value.to_string()).unwrap().capability_hash(), hash);
+    value["contributes"]["liveFolders"][0]["icon"] = serde_json::json!("../secret.svg");
+    assert!(parse(&value.to_string()).is_err());
+    let result = serde_json::json!({"sections":[{"id":"ready","title":"Ready","items":[
+        {"id":"a","url":"https://example.com/a","title":"A"},
+        {"id":"b","url":"https://example.com/b","title":"B"}
+    ]}],"completed":{"old":"closed"}});
+    let parsed = crate::plugins::v3::host::live_folders::parse_result(result.clone()).unwrap();
+    assert_eq!(parsed.sections[0].items, vec!["a", "b"]);
+    assert_eq!(
+        parsed.items[0].source,
+        ardia_state::live::LiveSourceId::Notion
+    );
+    for bad_url in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "ardia://settings",
+    ] {
+        let mut invalid = result.clone();
+        invalid["sections"][0]["items"][0]["url"] = serde_json::json!(bad_url);
+        assert!(crate::plugins::v3::host::live_folders::parse_result(invalid).is_err());
+    }
+    let mut duplicate = result.clone();
+    duplicate["sections"][0]["items"][1]["id"] = serde_json::json!("a");
+    assert!(crate::plugins::v3::host::live_folders::parse_result(duplicate).is_err());
+    let mut invalid_icon = result;
+    invalid_icon["sections"][0]["items"][0]["icon"] = serde_json::json!("file:///etc/passwd");
+    assert!(crate::plugins::v3::host::live_folders::parse_result(invalid_icon).is_err());
+}
