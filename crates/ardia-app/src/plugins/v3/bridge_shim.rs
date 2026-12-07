@@ -2,11 +2,11 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-pub const SHIM_DIR: &str = "__ardia";
-pub const BACKGROUND_FILE: &str = "__ardia/background.js";
-pub const WORKER_FILE: &str = "__ardia/worker.js";
-pub const WORKER_BESIDE: &str = "__ardia_worker.js";
-pub const CONTENT_FILE: &str = "__ardia/content.js";
+pub const SHIM_DIR: &str = "ardia_bridge";
+pub const BACKGROUND_FILE: &str = "ardia_bridge/background.js";
+pub const WORKER_FILE: &str = "ardia_bridge/worker.js";
+pub const WORKER_BESIDE: &str = "ardia_bridge_worker.js";
+pub const CONTENT_FILE: &str = "ardia_bridge/content.js";
 pub const PORT_NAME: &str = "ardia-plugin-bridge";
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
