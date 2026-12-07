@@ -203,6 +203,10 @@ fn only_an_extension_holding_the_secret_reaches_the_plugin_and_teardown_leaves_n
         "ping"
     );
     assert_eq!(bridge.broadcast("all", json!(2)).unwrap(), 1);
+    assert_eq!(
+        frame_where(&mut client, |frame| frame["type"] == "message").unwrap()["topic"],
+        "all"
+    );
     assert!(bridge.send(id, "", json!(1)).is_err());
     assert!(bridge.send(id + 100, "ping", json!(1)).is_err());
     let huge = "x".repeat(super::bridge::MAX_MESSAGE_BYTES + 1);
