@@ -233,5 +233,175 @@ class RealTreeFromBeforeTheSharedHooks(unittest.TestCase):
     def test_a_linux_tree_moves_to_the_shared_hooks(self):
         self.check_platform('linux')
 
+
+LAYER_SCRIPT = '''#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+case "${1:-}" in
+  --paths) printf '%s\\n' chrome/browser/ardia/; cat "$here/generated.list"; exit 0 ;;
+esac
+src=$CHROMIUM_SRC
+mkdir -p "$src/chrome/browser/ardia"
+rsync -r --delete --checksum "$here/src/chrome/browser/ardia/" "$src/chrome/browser/ardia/"
+while read -r rel; do
+  [[ -n "$rel" ]] || continue
+  mkdir -p "$(dirname "$src/$rel")"
+  printf 'generated %s\\n' "$rel" > "$src/$rel"
+done < "$here/generated.list"
+'''
+
+
+class StepFourOnAWarmTree(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(os.path.realpath(self.temp.name))
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def make(self, platform, cpu):
+        self.platform, self.cpu = platform, cpu
+        self.repo = self.root / 'repo'
+        build = self.repo / 'engine/patches/build'
+        build.mkdir(parents=True)
+        shutil.copy2(REPO / 'engine/patches/series.py', self.repo / 'engine/patches/series.py')
+        for name in ('env.sh', 'step-guard.sh', 'pathguard.py', 'target_config.py', 'apply-chromium-patches.sh'):
+            shutil.copy2(REPO / 'engine/patches/build' / name, build / name)
+        game = build / 'game-resource.sh'
+        game.write_text('#!/usr/bin/env bash\nexit 0\n')
+        game.chmod(0o755)
+        ci = self.repo / 'scripts/engine/ci'
+        ci.mkdir(parents=True)
+        for name in ('sync_tree.py', 'series_inventory.py'):
+            shutil.copy2(REPO / 'scripts/engine/ci' / name, ci / name)
+        (self.repo / 'engine/patches/steady.patch').write_text(STEADY_PATCH)
+        (self.repo / 'engine/patches/series').write_text(f'chromium steady.patch {platform}\nlayer engine/core {platform}\n')
+        self.layer = self.repo / 'engine/core'
+        (self.layer / 'src/chrome/browser/ardia').mkdir(parents=True)
+        (self.layer / 'apply.sh').write_text(LAYER_SCRIPT)
+        (self.layer / 'apply.sh').chmod(0o755)
+        self.generated([])
+        self.cb = self.root / 'build'
+        self.tree = self.cb / 'chromium_git/chromium/src'
+        self.tree.mkdir(parents=True)
+        (self.tree / 'steady.cc').write_text('steady\n')
+        (self.tree / 'chrome/browser').mkdir(parents=True)
+        (self.tree / 'chrome/browser/BUILD.gn').write_text('chromium\n')
+        git = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
+                   GIT_AUTHOR_EMAIL='t@e', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@e')
+        for args in (('init', '-q'), ('add', '-A'), ('commit', '-q', '-m', 'chromium')):
+            subprocess.run(['git', '-C', str(self.tree), *args], env=git, check=True, capture_output=True)
+        (self.root / 'locks').mkdir()
+
+    def generated(self, rels):
+        (self.layer / 'generated.list').write_text(''.join(f'{rel}\n' for rel in rels))
+
+    def own(self, files):
+        owned = self.layer / 'src/chrome/browser/ardia'
+        shutil.rmtree(owned)
+        owned.mkdir(parents=True)
+        for rel, text in files.items():
+            (owned / rel).parent.mkdir(parents=True, exist_ok=True)
+            (owned / rel).write_text(text)
+
+    def base(self):
+        return self.cb / ('series-base' if self.platform == 'mac' else f'series-base-{self.platform}-{self.cpu}')
+
+    def step_four(self):
+        env = {name: value for name, value in os.environ.items()
+               if not name.startswith(('AC_', 'CHROMIUM_SRC', 'GIT_'))}
+        env.update(AC_CHROMIUM_BUILD=str(self.cb), AC_LOCK_ROOT=str(self.root / 'locks'), AC_TARGET_OS=self.platform,
+                   AC_TARGET_CPU=self.cpu, GIT_CEILING_DIRECTORIES=str(self.root))
+        return subprocess.run([str(REPO / 'scripts/agent/locked'), 'chromium', '--wait', '60', '--',
+                               str(self.repo / 'engine/patches/build/apply-chromium-patches.sh'), '--apply'],
+                              env=env, capture_output=True, text=True, timeout=300)
+
+    def check(self, result):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def each_platform(self, body):
+        for platform, cpu in (('mac', 'arm64'), ('linux', 'x64')):
+            with self.subTest(platform=platform):
+                self.tearDown()
+                self.setUp()
+                self.make(platform, cpu)
+                body()
+
+    def test_a_layer_subdirectory_the_series_drops_goes_with_its_files(self):
+        def body():
+            self.own({'kept.cc': 'kept\n', 'fixtures/old/one.json': '1\n', 'fixtures/old/two.json': '2\n'})
+            self.check(self.step_four())
+            self.assertTrue((self.tree / 'chrome/browser/ardia/fixtures/old/one.json').exists())
+            self.own({'kept.cc': 'kept\n'})
+            self.check(self.step_four())
+            self.assertFalse((self.tree / 'chrome/browser/ardia/fixtures').exists())
+            self.assertEqual((self.tree / 'chrome/browser/ardia/kept.cc').read_text(), 'kept\n')
+            self.assertEqual((self.tree / 'chrome/browser/BUILD.gn').read_text(), 'chromium\n')
+            self.check(self.step_four())
+        self.each_platform(body)
+
+    def test_a_generated_layer_file_the_series_drops_is_removed_not_put_back_from_the_base(self):
+        def body():
+            self.own({'kept.cc': 'kept\n'})
+            self.generated(['ardia/core/page_script.js'])
+            self.check(self.step_four())
+            self.check(self.step_four())
+            self.assertFalse((self.base() / 'ardia/core/page_script.js').exists())
+            self.generated([])
+            self.check(self.step_four())
+            self.assertFalse((self.tree / 'ardia/core/page_script.js').exists())
+        self.each_platform(body)
+
+    def test_a_base_holding_a_generated_layer_file_drops_it_before_the_series_stops_making_it(self):
+        def body():
+            self.own({'kept.cc': 'kept\n'})
+            self.generated(['ardia/core/page_script.js'])
+            self.check(self.step_four())
+            stale = self.base() / 'ardia/core/page_script.js'
+            stale.parent.mkdir(parents=True)
+            stale.write_text('generated ardia/core/page_script.js\n')
+            self.check(self.step_four())
+            self.assertFalse(stale.exists())
+            self.generated([])
+            self.check(self.step_four())
+            self.assertFalse((self.tree / 'ardia/core/page_script.js').exists())
+        self.each_platform(body)
+
+    def test_a_tree_whose_layer_directory_links_out_of_it_is_refused_before_anything_is_written(self):
+        def body():
+            self.own({'kept.cc': 'kept\n'})
+            elsewhere = self.root / 'elsewhere'
+            elsewhere.mkdir()
+            (elsewhere / 'theirs.cc').write_text('theirs\n')
+            (self.tree / 'chrome/browser/ardia').symlink_to(elsewhere)
+            result = self.step_four()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('symlink out of', result.stdout + result.stderr)
+            self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ['theirs.cc'])
+            self.assertEqual((self.tree / 'steady.cc').read_text(), 'steady\n')
+        self.each_platform(body)
+
+    def test_engine_build_refuses_a_tree_whose_layer_directory_links_out_of_it(self):
+        src = self.root / 'build/chromium_git/chromium/src'
+        (src / 'out/Release_GN_arm64').mkdir(parents=True)
+        (src / 'chrome/browser').mkdir(parents=True)
+        elsewhere = self.root / 'elsewhere'
+        elsewhere.mkdir()
+        (elsewhere / 'theirs.cc').write_text('theirs\n')
+        (src / 'chrome/browser/ardia').symlink_to(elsewhere)
+        base = self.root / 'build/series-base'
+        base.mkdir()
+        (self.root / 'locks').mkdir()
+        env = {name: value for name, value in os.environ.items() if not name.startswith(('AC_', 'CHROMIUM_SRC'))}
+        env.update(CHROMIUM_SRC=str(src), AC_SERIES_BASE=str(base), AC_LOCK_ROOT=str(self.root / 'locks'))
+        result = subprocess.run([str(REPO / 'scripts/agent/engine-build'), '--wait', '60'], env=env,
+                                capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('FAILED at "scripts/engine/ci/sync_tree.py"', result.stderr)
+        self.assertIn('symlink out of', result.stdout + result.stderr)
+        self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ['theirs.cc'])
+        self.assertEqual(sorted(path.name for path in base.iterdir()), [])
+
+
 if __name__ == '__main__':
     unittest.main()
