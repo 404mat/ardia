@@ -1530,6 +1530,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }),
         );
 
+        let before_media = seen.lock().map(|e| e.len()).unwrap_or(0);
         page::load(&tab, &format!("{base}/media"));
         let media_ready = wait(10, titled(&seen, "media"));
         let call_actions = serde_json::json!(["togglemicrophone", "togglecamera", "hangup"]);
@@ -1560,7 +1561,26 @@ true"#,
             seen.lock()
                 .is_ok_and(|events| events.iter().skip(before).any(|(_, e)| test(e)))
         };
-        let mut every_load_recorded_a_frame = true;
+        let main_frame_media_since = |before: usize, previous: Option<&str>| {
+            seen.lock().ok().and_then(|events| {
+                events.iter().skip(before).find_map(|(_, e)| match e {
+                    WebKitEvent::Message(m)
+                        if m.kind == "media"
+                            && m.main_frame
+                            && Some(m.frame.as_str()) != previous =>
+                    {
+                        Some(m.frame.clone())
+                    }
+                    _ => None,
+                })
+            })
+        };
+        let mut previous_frame = None;
+        let first_media_reported = wait(5, || {
+            previous_frame = main_frame_media_since(before_media, None);
+            previous_frame.is_some()
+        });
+        let mut every_load_reset_its_frames = first_media_reported;
         for path in ["/media?reload", "/media", "/media?reload"] {
             let before = seen.lock().map(|e| e.len()).unwrap_or(0);
             page::load(&tab, &format!("{base}{path}"));
@@ -1576,17 +1596,23 @@ true"#,
                 "document.querySelector(\"audio\").dispatchEvent(new Event(\"play\")); true",
                 None,
             );
-            every_load_recorded_a_frame &= committed
+            let fresh_frame = committed
                 && wait(5, || {
-                    seen_since(
-                        before,
-                        &|e: &WebKitEvent| matches!(e, WebKitEvent::Message(m) if m.kind == "media"),
-                    )
+                    main_frame_media_since(before, previous_frame.as_deref()).is_some()
                 });
+            let reset = fresh_frame && services::frame_count(&tab) == 1;
+            if !reset {
+                eprintln!(
+                    "frame reset at {path}: committed {committed}, fresh frame {fresh_frame}, records {}",
+                    services::frame_count(&tab)
+                );
+            }
+            every_load_reset_its_frames &= reset;
+            previous_frame = main_frame_media_since(before, previous_frame.as_deref());
         }
         run.check(
             "frame records reset when a page commits",
-            every_load_recorded_a_frame && services::frame_count(&tab) == 1,
+            every_load_reset_its_frames,
         );
 
         let before_again = seen.lock().map(|e| e.len()).unwrap_or(0);
