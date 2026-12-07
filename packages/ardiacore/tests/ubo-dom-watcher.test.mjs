@@ -251,3 +251,70 @@ setTimeout(() => finish({ surveys: wholeDocumentSurveys - surveysBefore, notices
   );
   assert.deepEqual(result, { surveys: 0, notices: 0 });
 });
+
+test("text-only edits delivered in successive microtasks never trigger a whole-document watcher rescan", { skip: NO_CHROMIUM, timeout: 180_000 }, async (t) => {
+  const source = await patchedContentScript(t);
+  if (!source) return;
+  const result = await runInChromium(
+    `const host = document.createElement("div");
+for (let i = 0; i < 32; i++) {
+  const el = document.createElement("p");
+  el.textContent = "row " + i;
+  host.appendChild(el);
+}
+document.body.appendChild(host);
+${block(source, "domWatcher")}
+let wholeDocumentNotices = 0;
+vAPI.domWatcher.addListener({
+  onDOMCreated() {},
+  onDOMChanged(added) {
+    if (added.includes(document.documentElement)) wholeDocumentNotices += 1;
+  },
+});
+vAPI.domWatcher.start();
+let noticesBefore = 0;
+setTimeout(async () => {
+  noticesBefore = wholeDocumentNotices;
+  for (let i = 0; i < 32; i++) {
+    host.children[i].textContent = "edited " + i;
+    await new Promise((resolve) => queueMicrotask(resolve));
+    await new Promise((resolve) => queueMicrotask(resolve));
+  }
+}, 800);
+setTimeout(() => finish({ notices: wholeDocumentNotices - noticesBefore }), 2000);`,
+    "text-microtasks",
+  );
+  assert.deepEqual(result, { notices: 0 });
+});
+
+test("a subframe shut down while the DOM watcher waits for idle time cancels that wait and never observes", { skip: NO_CHROMIUM, timeout: 180_000 }, async (t) => {
+  const source = await patchedContentScript(t);
+  if (!source) return;
+  const result = await runInChromium(
+    `const frame = document.createElement("iframe");
+document.body.appendChild(frame);
+const win = frame.contentWindow;
+win.eval("self.idle = []; self.requestIdleCallback = (fn) => idle.push({ fn, cancelled: false }) - 1; self.cancelIdleCallback = (id) => { if (idle[id]) idle[id].cancelled = true; };");
+const idle = win.idle;
+let observing = 0;
+const observe = win.MutationObserver.prototype.observe;
+win.MutationObserver.prototype.observe = function (...args) {
+  observing += 1;
+  return observe.apply(this, args);
+};
+win.vAPI = self.vAPI;
+win.eval(${JSON.stringify(block(source, "domWatcher"))});
+win.vAPI.domWatcher.addListener({ onDOMCreated() {}, onDOMChanged() {} });
+win.vAPI.domWatcher.start();
+setTimeout(() => {
+  const pendingBeforeShutdown = idle.length;
+  win.vAPI.shutdown.exec();
+  for (const entry of idle) if (!entry.cancelled) entry.fn({ didTimeout: true, timeRemaining: () => 0 });
+  setTimeout(() => finish({ pendingBeforeShutdown, cancelled: idle.filter((entry) => entry.cancelled).length, observing }), 500);
+}, 600);`,
+    "subframe-idle-shutdown",
+  );
+  assert.equal(result.pendingBeforeShutdown, 1, "the 200ms subframe delay had handed off to an idle callback");
+  assert.equal(result.cancelled, 1, "shutdown cancels the pending idle callback");
+  assert.equal(result.observing, 0, "the observer never attaches");
+});

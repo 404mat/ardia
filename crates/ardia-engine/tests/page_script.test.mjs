@@ -1292,10 +1292,13 @@ test("a focused text field that turns into a password field still gets the revea
   assert.equal(eye.host.style.display, "block");
 });
 
-test("a page replacing addEventListener can't keep a revealed password from being hidden again on submit", () => {
+test("a page replacing addEventListener can't keep a revealed password from being hidden again on submit or pagehide", () => {
   const env = loadPageScript();
   const eye = vm.runInContext(EYE_PAGE, env.context);
-  vm.runInContext("Document.prototype.addEventListener = function () {}; Document.prototype.removeEventListener = function () {};", env.context);
+  vm.runInContext(
+    "Document.prototype.addEventListener = function () {}; Document.prototype.removeEventListener = function () {}; addEventListener = function () {}; removeEventListener = function () {};",
+    env.context,
+  );
   const input = vm.runInContext("new HTMLInputElement()", env.context);
   input.type = "password";
   env.document.activeElement = input;
@@ -1305,6 +1308,10 @@ test("a page replacing addEventListener can't keep a revealed password from bein
   assert.equal(input.type, "text", "the eye revealed the password");
   env.document.dispatchEvent(new env.sandbox.Event("submit", { target: env.document }));
   assert.equal(input.type, "password", "submitting hides it again");
+  eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(input.type, "text", "the eye revealed the password again");
+  env.sandbox.dispatchEvent(new env.sandbox.Event("pagehide", { target: env.sandbox }));
+  assert.equal(input.type, "password", "leaving the page hides it again");
 });
 
 test("a link clicked through a borrowed HTMLElement.prototype.click still reports the tab it opens", () => {
