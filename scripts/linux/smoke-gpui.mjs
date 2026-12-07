@@ -1616,6 +1616,7 @@ export async function runSmoke(options) {
   };
   const trackFamily = (watched) => {
     family = watched;
+    if (interrupted) watched.stop().catch(() => {});
   };
   const onTerminate = stopOn("SIGTERM");
   const onInterrupt = stopOn("SIGINT");
@@ -1859,6 +1860,7 @@ export async function runSmoke(options) {
       client = null;
       if (family) await family.stop();
       family = null;
+      if (interrupted) throw error;
       rmSync(join(dataDir, SOCKET_NAME), { force: true });
       const retry = { ...launch, env: { ...launch.env, [RUN_MARKER]: randomUUID() } };
       if (afterQuit) {
