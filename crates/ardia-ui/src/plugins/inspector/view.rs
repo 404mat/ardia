@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowAppearance,
-    div, hsla, px,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, WindowAppearance, div, hsla,
+    px,
 };
 
 use super::model::{
@@ -61,7 +61,6 @@ pub struct PluginInspectorView {
     snapshot: InspectorSnapshot,
     hovered: Option<u64>,
     _refresh: Task<()>,
-    _released: Subscription,
 }
 
 impl PluginInspectorView {
@@ -74,16 +73,16 @@ impl PluginInspectorView {
                 }
             }
         });
-        let released = cx.on_release(|view: &mut PluginInspectorView, cx| {
+        cx.on_release(|view: &mut PluginInspectorView, cx| {
             if view.hovered.take().is_some() {
                 crate::chrome_slots::set_highlight(None, cx);
             }
-        });
+        })
+        .detach();
         let mut view = PluginInspectorView {
             snapshot: InspectorSnapshot::default(),
             hovered: None,
             _refresh: refresh,
-            _released: released,
         };
         view.snapshot = collect(cx);
         view
