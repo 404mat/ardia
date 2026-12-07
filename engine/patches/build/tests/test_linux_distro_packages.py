@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -38,19 +39,14 @@ class FakeFlatpakBuilder:
         if on_start:
             on_start(command)
         self.stdout = stdout or io.StringIO(output)
+        self.pid = 424242
         self.returncode = None
         self.exit_code = returncode
-        self.calls = []
 
-    def terminate(self):
-        self.calls.append('terminate')
-        self.exit_code = -15
-
-    def kill(self):
-        self.calls.append('kill')
+    def poll(self):
+        return self.wait()
 
     def wait(self, timeout=None):
-        self.calls.append('wait')
         self.returncode = self.exit_code
         return self.returncode
 
@@ -676,12 +672,14 @@ class FlatpakTests(unittest.TestCase):
             with open(state / '.manifest.lock') as other:
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    def test_an_interrupted_flatpak_builder_is_stopped_and_reaped_before_the_lock_is_released(self):
+    def test_an_interrupted_flatpak_builder_tree_is_stopped_before_the_lock_is_released_even_on_a_second_interrupt(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = pathlib.Path(scratch)
             state = root / 'state'
             builders = []
-            lock_held_while_reaping = []
+            signals = []
+            polls = iter([None, KeyboardInterrupt, None, -15])
+            lock_held_when_stopped = []
 
             class InterruptedOutput(io.StringIO):
                 def __iter__(self):
@@ -690,32 +688,52 @@ class FlatpakTests(unittest.TestCase):
 
             def start(command, **_kwargs):
                 builder = FakeFlatpakBuilder(command, stdout=InterruptedOutput())
-                reap = builder.wait
 
-                def wait(timeout=None):
-                    with open(state / '.manifest.lock') as other:
-                        try:
-                            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            lock_held_while_reaping.append(False)
-                        except BlockingIOError:
-                            lock_held_while_reaping.append(True)
-                    return reap(timeout)
+                def poll():
+                    result = next(polls)
+                    if result is KeyboardInterrupt:
+                        raise KeyboardInterrupt
+                    if result is not None:
+                        with open(state / '.manifest.lock') as other:
+                            try:
+                                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                lock_held_when_stopped.append(False)
+                            except BlockingIOError:
+                                lock_held_when_stopped.append(True)
+                        builder.returncode = result
+                    return result
 
-                builder.wait = wait
+                builder.poll = poll
                 builders.append(builder)
                 return builder
 
-            with self.assertRaises(KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt), \
+                 mock.patch.object(formats, 'process_tree', side_effect=lambda pid: [pid, pid + 1]), \
+                 mock.patch.object(formats, 'process_running', return_value=False), \
+                 mock.patch.object(formats.os, 'kill', side_effect=lambda pid, number: signals.append((pid, number))):
                 self.build_flatpaks(root, state, start)
             builder, = builders
-            self.assertEqual(builder.calls, ['terminate', 'wait'])
             self.assertEqual(builder.returncode, -15)
+            self.assertEqual(signals, [(424242, signal.SIGTERM), (424243, signal.SIGTERM)] * 2)
             self.assertTrue(builder.stdout.closed)
-            self.assertEqual(lock_held_while_reaping, [True])
+            self.assertEqual(lock_held_when_stopped, [True])
             self.assertIn('flatpak-builder: Building module zypak in /x', self.stderr)
             self.assertIn('\nBuilding module zypak in /x\n', self.stderr)
             with open(state / '.manifest.lock') as other:
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    @unittest.skipUnless(pathlib.Path('/proc/self/stat').exists(), 'needs /proc')
+    def test_stopping_a_wrapped_builder_stops_the_child_its_wrapper_does_not_signal(self):
+        wrapper = subprocess.Popen(['sh', '-c', 'sleep 60 & echo $!; wait'], stdout=subprocess.PIPE, text=True)
+        child = int(wrapper.stdout.readline())
+        try:
+            formats.stop_flatpak_builder(wrapper, timeout=5)
+            self.assertIsNotNone(wrapper.returncode)
+            self.assertFalse(formats.process_running(child))
+        finally:
+            wrapper.stdout.close()
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child, signal.SIGKILL)
 
     @unittest.skipUnless(shutil.which('appstreamcli'), 'appstreamcli')
     def test_appstreamcli_accepts_the_metainfo(self):

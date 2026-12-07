@@ -10,6 +10,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -811,13 +812,45 @@ def flatpak_state_lock(state_dir):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def stop_flatpak_builder(builder, timeout=10):
-    builder.terminate()
+def process_stat(pid):
+    return pathlib.Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()
+
+
+def process_tree(pid):
+    children = {}
+    for stat in pathlib.Path('/proc').glob('[0-9]*/stat'):
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            children.setdefault(int(process_stat(stat.parent.name)[1]), []).append(int(stat.parent.name))
+    tree = [pid]
+    for parent in tree:
+        tree += children.get(parent, [])
+    return tree
+
+
+def process_running(pid):
     try:
-        builder.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        builder.kill()
-        builder.wait()
+        return process_stat(pid)[0] != 'Z'
+    except (OSError, IndexError):
+        return False
+
+
+def stop_flatpak_builder(builder, timeout=10):
+    tree = process_tree(builder.pid)
+    for signal_number in (signal.SIGTERM, signal.SIGKILL):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                for pid in tree:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal_number)
+                while (builder.poll() is None or any(map(process_running, tree[1:]))) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                break
+            except KeyboardInterrupt:
+                pass
+        if builder.returncode is not None and not any(map(process_running, tree[1:])):
+            return
+    builder.wait()
 
 
 def run_flatpak_builder(command):
