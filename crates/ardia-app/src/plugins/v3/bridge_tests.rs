@@ -18,8 +18,8 @@ use super::bridge::{
     same_secret,
 };
 use super::env::{DevtoolsOp, Done, Guard, V3Env, Watcher};
+use super::fake_engine::{FakeEngine, fake_id};
 use super::manager::{Manager, ManagerConfig};
-use super::pillars_tests::{FakeEngine, fake_id};
 use super::scripts::{ScriptSet, parse_script};
 use super::style_shim::{BRIDGE_SIGNAL, FRAME_SIGNAL, bridge_register_js};
 use super::ui::{UiOp, UiSink};

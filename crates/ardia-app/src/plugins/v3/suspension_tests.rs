@@ -4,11 +4,10 @@ use std::sync::Arc;
 use ardia_ui::plugins::disclosure::AccessToggle;
 use serde_json::json;
 
-use super::cleanup_tests::{PLUGIN, WAIT, manager, plugin};
 use super::contributions::SCRIPTS_NAME;
 use super::extensions;
+use super::fake_engine::{FakeEngine, PLUGIN, WAIT, fake_id, manager, plugin};
 use super::manager::Manager;
-use super::pillars_tests::{FakeEngine, fake_id};
 use super::safe_mode::SafeModeReason;
 use super::suspension::SET_ENABLED;
 

@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 
 use super::env::{Guard, V3Env};
 use super::extensions::{self, ExtensionHost as _};
-use super::lane::{EnvHost, Lane, LateInstall};
+use super::lane::{EnvHost, Lane};
 use super::pillars::{PROFILE_RETRY, Pillars};
 use super::staging::Journal;
 use super::suspension::{self, Suspensions};
@@ -44,8 +44,6 @@ pub struct Shared {
     live: Mutex<BTreeSet<String>>,
     kept: Mutex<BTreeSet<String>>,
     active: Mutex<BTreeMap<String, Weak<Pillars>>>,
-    deferred: Mutex<BTreeMap<String, String>>,
-    retrying: Mutex<BTreeSet<String>>,
     watch: Mutex<Option<Guard>>,
     profiles_seen: Mutex<Option<String>>,
     cleanups: AtomicU64,
@@ -85,8 +83,6 @@ impl Shared {
             live: Mutex::default(),
             kept: Mutex::default(),
             active: Mutex::default(),
-            deferred: Mutex::default(),
-            retrying: Mutex::default(),
             watch: Mutex::new(None),
             profiles_seen: Mutex::new(None),
             cleanups: AtomicU64::new(0),
@@ -108,189 +104,10 @@ impl Shared {
         self.schedule_cleanup();
     }
 
-    pub fn host(self: &Arc<Self>) -> EnvHost {
-        let weak = Arc::downgrade(self);
-        let late: LateInstall = Arc::new(move |profile: &str, path: &str, reply| {
-            if let Some(shared) = weak.upgrade() {
-                shared.late_install(profile, path, reply);
-            }
-        });
-        let weak = Arc::downgrade(self);
-        let reloaded: LateInstall = Arc::new(move |profile: &str, path: &str, _| {
-            if let Some(shared) = weak.upgrade() {
-                shared.late_reload(profile, path);
-            }
-        });
+    pub fn host(&self) -> EnvHost {
         EnvHost {
             env: Arc::clone(&self.env),
-            late: Some(late),
-            reloaded: Some(reloaded),
-        }
-    }
-
-    pub fn late_reload(self: &Arc<Self>, profile: &str, path: &str) {
-        let me = Arc::clone(self);
-        let (who, slot) = (profile.to_owned(), path.to_owned());
-        let pushed = self.lane.push(Box::new(move || {
-            let host = me.host();
-            if let Some(problem) = extensions::reload_settled(&host, &me.journal, &who, &slot) {
-                log::warn!(target: "ardia_app::plugins::v3", "{who}: {problem}");
-            }
-            me.after_rollback(&slot);
-        }));
-        if !pushed {
-            self.journal.lock().reload_end(profile, path);
-        }
-    }
-
-    fn after_rollback(self: &Arc<Self>, path: &str) {
-        if self.journal.lock().rollback_stuck(path) {
-            return self.retry_rollback(path);
-        }
-        self.resume_deferred(path);
-        if !self.pending.lock().is_empty() {
-            self.schedule_cleanup();
-        }
-    }
-
-    pub fn wait_on(self: &Arc<Self>, plugin: &str, path: &str) -> bool {
-        if self.journal.lock().rollback_stuck(path) {
-            self.retry_rollback(path);
-        }
-        self.busy(plugin, Path::new(path))
-    }
-
-    fn retry_rollback(self: &Arc<Self>, path: &str) {
-        if self.retrying.lock().insert(path.to_owned()) {
-            self.rollback_round(path.to_owned(), 0);
-        }
-    }
-
-    fn rollback_round(self: &Arc<Self>, path: String, attempt: u32) {
-        let weak = Arc::downgrade(self);
-        let gone = path.clone();
-        let started = crate::counted::schedule_under(
-            "ardia-plugins-v3-rollback",
-            retry_delay(attempt),
-            move || {
-                let Some(me) = weak.upgrade() else {
-                    return;
-                };
-                let again = Arc::clone(&me);
-                let slot = path.clone();
-                let pushed = me.lane.push(Box::new(move || {
-                    let host = again.host();
-                    if let Some(said) = extensions::finish_rollback(&host, &again.journal, &slot) {
-                        log::warn!(target: "ardia_app::plugins::v3", "{slot}: {said}");
-                    }
-                    if again.journal.lock().rollback_stuck(&slot) {
-                        return again.rollback_round(slot, attempt.saturating_add(1));
-                    }
-                    again.retrying.lock().remove(&slot);
-                    again.after_rollback(&slot);
-                }));
-                if !pushed {
-                    me.retrying.lock().remove(&path);
-                }
-            },
-        );
-        if !started {
-            self.retrying.lock().remove(&gone);
-        }
-    }
-
-    pub fn busy(&self, plugin: &str, target: &Path) -> bool {
-        let path = target.to_string_lossy().into_owned();
-        let busy = self.journal.lock().flying_anywhere(&path);
-        if busy {
-            self.deferred.lock().insert(path, plugin.to_owned());
-        }
-        busy
-    }
-
-    pub fn resume_deferred(&self, path: &str) {
-        if self.journal.lock().flying_anywhere(path) {
-            return;
-        }
-        let Some(plugin) = self.deferred.lock().remove(path) else {
-            return;
-        };
-        let running = self
-            .active
-            .lock()
-            .get(&plugin)
-            .and_then(Weak::upgrade)
-            .filter(|pillars| !pillars.is_retired());
-        if let Some(pillars) = running {
-            pillars.schedule_sync();
-        }
-    }
-
-    pub fn late_install(
-        self: &Arc<Self>,
-        profile: &str,
-        path: &str,
-        reply: Result<serde_json::Value, String>,
-    ) {
-        let id = reply.ok().and_then(|reply| {
-            let canceled = reply.get("canceled").and_then(serde_json::Value::as_bool) == Some(true);
-            reply
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .filter(|id| !canceled && super::staging::valid_extension_id(id))
-                .map(str::to_owned)
-        });
-        let me = Arc::clone(self);
-        let (who, slot) = (profile.to_owned(), path.to_owned());
-        let id_lane = id.clone();
-        let pushed = self.lane.push(Box::new(move || {
-            me.finish_late_install(&who, &slot, id_lane.as_deref());
-        }));
-        if !pushed
-            && let Err(problem) =
-                extensions::settle_late(&self.journal, profile, path, id.as_deref())
-        {
-            log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
-        }
-    }
-
-    fn finish_late_install(self: &Arc<Self>, profile: &str, path: &str, id: Option<&str>) {
-        let plugin = self
-            .journal
-            .lock()
-            .pending()
-            .iter()
-            .find(|entry| !entry.discard && entry.profile == profile && entry.path == path)
-            .map(|entry| entry.plugin.clone());
-        if let Err(problem) = extensions::settle_late(&self.journal, profile, path, id) {
-            log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
-        }
-        if self.journal.lock().owes_rollback(path) {
-            let host = self.host();
-            if let Some(problem) = extensions::finish_rollback(&host, &self.journal, path) {
-                log::warn!(target: "ardia_app::plugins::v3", "{path}: {problem}");
-            }
-            self.after_rollback(path);
-        } else {
-            self.resume_deferred(path);
-        }
-        let Some(plugin) = plugin else {
-            return;
-        };
-        let running = self
-            .active
-            .lock()
-            .get(&plugin)
-            .and_then(Weak::upgrade)
-            .filter(|pillars| !pillars.is_retired());
-        match running {
-            Some(pillars) => pillars.schedule_sync(),
-            None => {
-                if !self.live.lock().contains(&plugin) {
-                    self.pending.lock().insert(plugin);
-                }
-                self.schedule_cleanup();
-            }
+            journal: Arc::clone(&self.journal),
         }
     }
 
@@ -441,11 +258,6 @@ impl Shared {
         keep.extend(self.kept.lock().iter().cloned());
         keep.retain(|plugin| !pending.contains(plugin));
         let done = extensions::reconcile_orphans(&host, &self.journal, &self.data_dir, &keep);
-        for path in &done.waiting {
-            if self.journal.lock().rollback_stuck(path) {
-                self.retry_rollback(path);
-            }
-        }
         for problem in done.problems {
             if problem.contains(extensions::PROFILE_NOT_LOADED) {
                 log::debug!(target: "ardia_app::plugins::v3", "plugin extension cleanup: {problem}");

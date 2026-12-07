@@ -6,13 +6,8 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::bridge_shim;
-use super::cleanup_tests::owned;
-use super::crx;
-use super::extensions::{self, ExtensionHost, Wanted};
-use super::journal::TOO_LARGE;
-use super::pillars_tests::{FakeEngine, fake_id};
+use super::fake_engine::config;
 use super::scripts::{ScriptSet, parse_script, parse_style};
-use super::staging::{self, Journal, Pending};
 use super::style_shim;
 use super::webkit_bridge::{FrameBook, tracks_frames};
 
@@ -136,215 +131,80 @@ fn main_world_scripts_never_reach_a_plugin_bridge_in_any_order() {
 }
 
 #[test]
-fn a_journal_write_over_the_load_cap_is_refused_and_nothing_is_lost() {
-    let data = tempfile::tempdir().unwrap();
-    let mut journal = Journal::load(data.path());
-    journal
-        .record(owned("p", "companion", "Default", &fake_id("kept")))
-        .unwrap();
-    let long = "x".repeat(staging::MAX_PENDING_PATH);
-    let mut refused = None;
-    for index in 0..1000 {
-        let entry = Pending {
-            plugin: "p".into(),
-            name: format!("n{index}"),
-            profile: "Default".into(),
-            expected_id: None,
-            path: long.clone(),
-            crx: false,
-            discard: false,
-            since_ms: 0,
-            digest: String::new(),
-            landed: false,
-        };
-        if let Err(problem) = journal.begin(entry) {
-            refused = Some((index, problem));
-            break;
-        }
+fn main_world_scripts_get_no_bridge_and_no_window_relay() {
+    let declared = vec![
+        "https://a.example/*".to_owned(),
+        "https://b.example/*".to_owned(),
+    ];
+    let mut set = ScriptSet::default();
+    for (id, site, world) in [
+        ("main", "https://a.example/*", "MAIN"),
+        ("iso", "https://b.example/*", "ISOLATED"),
+    ] {
+        let spec = json!({ "id": id, "matches": [site], "code": "1", "world": world });
+        set.put_script(parse_script(&spec, Some(declared.as_slice()), id.into()).unwrap())
+            .unwrap();
     }
-    let (index, problem) = refused.expect("the journal stops growing at its cap");
-    assert_eq!(problem, TOO_LARGE);
+    let files: BTreeMap<String, String> = set
+        .synthesize("p", "Sink", Some(&config()))
+        .into_iter()
+        .collect();
+    let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
+    let entries = manifest["content_scripts"].as_array().unwrap();
+    let on = |file: &str| -> Vec<Value> {
+        entries
+            .iter()
+            .filter(|entry| entry["js"].as_array().unwrap().iter().any(|js| js == file))
+            .map(|entry| entry["matches"].clone())
+            .collect()
+    };
     assert_eq!(
-        journal.pending().len(),
-        index,
-        "the refused entry isn't kept"
+        on(bridge_shim::CONTENT_FILE),
+        vec![json!(["https://b.example/*"])]
     );
-    let file = staging::root(data.path()).join(staging::JOURNAL_FILE);
-    assert!(std::fs::metadata(&file).unwrap().len() <= staging::MAX_JOURNAL_BYTES);
-    let reloaded = Journal::load(data.path());
-    assert_eq!(reloaded.pending().len(), index, "the file still loads");
-    assert_eq!(reloaded.of("p").len(), 1);
-}
-
-fn write(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
-
-fn vet(
-    target: &Path,
-    journaled: &BTreeSet<String>,
-    foreign: &extensions::Foreign,
-) -> impl Fn(&Path) -> Result<(), String> {
-    let target = target.to_path_buf();
-    let journaled = journaled.clone();
-    let foreign = foreign.clone();
-    move |next| extensions::vet(next, &target, false, &journaled, &foreign)
-}
-
-const KEY: &str =
-    "-----BEGIN PUBLIC KEY-----\nc2FtcGxlLXB1YmxpYy1rZXktYnl0ZXM=\n-----END PUBLIC KEY-----";
-
-#[test]
-fn a_candidate_with_another_identity_never_replaces_the_active_tree() {
-    let plugin = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let manifest = json!({ "manifest_version": 3, "name": "E", "version": "1" });
-    write(
-        &plugin.path().join("ext/manifest.json"),
-        &manifest.to_string(),
+    let main = entries
+        .iter()
+        .find(|entry| entry["world"] == "MAIN")
+        .unwrap();
+    assert_eq!(main["js"], json!(["js/main/0.js"]));
+    assert_eq!(entries.len(), 2, "no relay entry is added");
+    assert!(
+        !files
+            .keys()
+            .any(|file| file.contains("relay") || file.contains("main.js"))
     );
-    write(&plugin.path().join("ext/c.js"), "1");
-    let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
-    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-    let journaled = BTreeSet::from([crx::id_for_path(&target).unwrap()]);
-    let none = extensions::Foreign::new();
-    staging::stage_prepared(
-        plugin.path(),
-        "ext",
-        &target,
-        vet(&target, &journaled, &none),
+    for shim in [
+        &files[bridge_shim::CONTENT_FILE],
+        &files[bridge_shim::BACKGROUND_FILE],
+    ] {
+        assert!(!shim.contains("addEventListener(\"message\""));
+        assert!(!shim.contains("window.postMessage"));
+        assert!(!shim.contains("\"main\""));
+    }
+
+    let mut bundled = serde_json::from_str::<serde_json::Map<String, Value>>(
+        r#"{"manifest_version":3,"content_scripts":[{"matches":["https://a.example/*"],"js":["m.js"],"world":"MAIN"},{"matches":["https://b.example/*"],"js":["c.js"]}]}"#,
     )
     .unwrap();
-    staging::confirm(&target).unwrap();
-    let working = std::fs::read_to_string(target.join("manifest.json")).unwrap();
-
-    let mut keyed = manifest;
-    keyed["key"] = json!(KEY);
-    write(&plugin.path().join("ext/manifest.json"), &keyed.to_string());
-    write(&plugin.path().join("ext/c.js"), "2");
-    let keyed_id = crx::id_from_manifest_key(&plugin.path().join("ext"))
-        .unwrap()
-        .unwrap();
-    let foreign = extensions::Foreign::from([("Default".to_owned(), BTreeSet::from([keyed_id]))]);
-    let unjournaled = BTreeSet::new();
-    for (journaled, foreign, reason) in [
-        (&journaled, &none, extensions::OTHER_ID),
-        (&unjournaled, &foreign, extensions::ALREADY_HAD),
-    ] {
-        let refused = staging::stage_prepared(
-            plugin.path(),
-            "ext",
-            &target,
-            vet(&target, journaled, foreign),
-        );
-        assert_eq!(refused, Err(reason.to_owned()));
-        assert_eq!(
-            std::fs::read_to_string(target.join("manifest.json")).unwrap(),
-            working
-        );
-        assert_eq!(std::fs::read_to_string(target.join("c.js")).unwrap(), "1");
-        let parent = target.parent().unwrap();
-        let names: Vec<String> = std::fs::read_dir(parent)
+    let shims: BTreeMap<String, String> =
+        bridge_shim::patch_manifest(&mut bundled, "p", "companion")
             .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .into_iter()
             .collect();
-        assert_eq!(names, vec!["companion".to_owned()], "nothing else is left");
-    }
-}
-
-#[test]
-fn an_invalid_or_foreign_crx_is_refused_before_it_replaces_the_package() {
-    let plugin = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let raw = [3u8; 16];
-    let good = crx::package(&raw, b"zip");
-    std::fs::create_dir_all(plugin.path()).unwrap();
-    std::fs::write(plugin.path().join("tool.crx"), &good).unwrap();
-    let target = staging::staged_dir(data.path(), "p", "tool")
-        .unwrap()
-        .with_extension("crx");
-    let journaled = BTreeSet::from([crx::encode_id(&raw)]);
-    let none = extensions::Foreign::new();
-    let vet = |next: &Path| extensions::vet(next, &target, true, &journaled, &none);
-    staging::stage_prepared(plugin.path(), "tool.crx", &target, vet).unwrap();
-    for broken in [b"not a package".to_vec(), crx::package(&[4u8; 16], b"zip")] {
-        std::fs::write(plugin.path().join("tool.crx"), &broken).unwrap();
-        assert!(staging::stage_prepared(plugin.path(), "tool.crx", &target, vet).is_err());
-        assert_eq!(
-            std::fs::read(&target).unwrap(),
-            good,
-            "the last package stays"
-        );
-    }
-}
-
-struct ReloadFails(Arc<FakeEngine>);
-
-impl ExtensionHost for ReloadFails {
-    fn profiles(&self) -> Vec<String> {
-        self.0.profiles()
-    }
-
-    fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
-        if service == extensions::RELOAD {
-            return Err("the manifest didn't load".into());
-        }
-        self.0.call(profile, service, args)
-    }
-}
-
-#[test]
-fn a_reload_chromium_refuses_puts_the_last_working_tree_back() {
-    let plugin = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let manifest = r#"{"manifest_version":3,"name":"E","version":"1"}"#;
-    write(&plugin.path().join("ext/manifest.json"), manifest);
-    write(&plugin.path().join("ext/c.js"), "1");
-    let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
-    let ok = |_: &Path| Ok(());
-    staging::stage_prepared(plugin.path(), "ext", &target, ok).unwrap();
-    staging::confirm(&target).unwrap();
-    let id = fake_id("loaded");
-    let engine = FakeEngine::with_profiles(&["Default"]);
-    engine.installed.lock().insert(
-        "Default".into(),
-        vec![(id.clone(), target.display().to_string())],
+    let scripts = bundled["content_scripts"].as_array().unwrap();
+    assert_eq!(scripts[0]["js"], json!(["m.js"]));
+    assert_eq!(scripts[1]["js"], json!([bridge_shim::CONTENT_FILE, "c.js"]));
+    assert_eq!(scripts.len(), 2);
+    assert_eq!(
+        shims.keys().cloned().collect::<Vec<_>>(),
+        vec![
+            bridge_shim::CONTENT_FILE.to_owned(),
+            bridge_shim::WORKER_FILE.to_owned()
+        ]
     );
-    let journal = Mutex::new(Journal::in_memory());
-    journal
-        .lock()
-        .record(owned("p", "companion", "Default", &id))
-        .unwrap();
-    let prev = target.with_file_name(format!("companion{}", staging::PREV_SUFFIX));
-    let restage = |text: &str| {
-        write(&plugin.path().join("ext/c.js"), text);
-        staging::stage_prepared(plugin.path(), "ext", &target, ok).unwrap();
-        assert!(prev.is_dir(), "the last tree waits for the engine");
-        Wanted {
-            name: "companion".into(),
-            digest: staging::digest(&target),
-            path: target.clone(),
-            crx: false,
-        }
-    };
-    let keep = BTreeSet::new();
-    let wanted = vec![restage("2")];
-    let failing = ReloadFails(Arc::clone(&engine));
-    let synced = extensions::sync(&failing, &journal, data.path(), "p", &wanted, &keep);
-    assert_eq!(synced.failed, vec!["companion".to_owned()]);
-    extensions::finish_staging(&wanted, &synced);
-    assert_eq!(std::fs::read_to_string(target.join("c.js")).unwrap(), "1");
-    assert!(!prev.exists());
-    assert_eq!(journal.lock().of("p")[0].digest, "old");
-
-    let wanted = vec![restage("3")];
-    let synced = extensions::sync(engine.as_ref(), &journal, data.path(), "p", &wanted, &keep);
-    assert_eq!(synced.reloaded.len(), 1, "{:?}", synced.problems);
-    extensions::finish_staging(&wanted, &synced);
-    assert_eq!(std::fs::read_to_string(target.join("c.js")).unwrap(), "3");
-    assert!(!prev.exists());
+    let exposing = r#"{"manifest_version":3,"web_accessible_resources":[{"resources":["__ardia/content.js"],"matches":["<all_urls>"]}]}"#;
+    let mut exposing = serde_json::from_str::<serde_json::Map<String, Value>>(exposing).unwrap();
+    assert!(bridge_shim::patch_manifest(&mut exposing, "p", "companion").is_err());
 }
 
 const WORKER_RUN: &str = r#"

@@ -1,14 +1,15 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use ardia_ui::plugins::disclosure::AccessToggle;
 use serde_json::json;
 
-use super::cleanup_tests::{PLUGIN, WAIT, manager, plugin};
 use super::extensions;
+use super::fake_engine::{EngineEnv, FakeEngine, PLUGIN, WAIT, fake_id, manager, owned, plugin};
 use super::manager::Manager;
-use super::pillars_tests::FakeEngine;
-use super::staging::Journal;
+use super::pillars::Shared;
+use super::staging::{self, Journal};
 
 const BROKEN: [&str; 2] = ["{ not json", "{}"];
 
@@ -219,4 +220,104 @@ fn a_restart_still_removes_the_extension_of_a_deleted_or_turned_off_plugin() {
     assert!(next.settle_extensions(WAIT));
     gone(data.path(), &engine, "deleted");
     next.shutdown();
+}
+
+#[test]
+fn cleanup_waits_for_late_profiles_and_finishes_when_one_loads() {
+    let data = tempfile::tempdir().unwrap();
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let late = fake_id("late");
+    let staged = staging::staged_dir(data.path(), "old", "companion").unwrap();
+    engine.installed.lock().insert(
+        "Later".into(),
+        vec![(late.clone(), staged.display().to_string())],
+    );
+    let env = Arc::new(EngineEnv {
+        engine: Arc::clone(&engine),
+    });
+    let shared = Shared::new(data.path(), env, false);
+    shared
+        .journal
+        .lock()
+        .record(owned("old", "companion", "Later", &late))
+        .unwrap();
+    shared
+        .journal
+        .lock()
+        .record(owned("gone", "companion", "Later", &fake_id("g")))
+        .unwrap();
+    shared.reconcile_orphans(BTreeSet::from(["gone".to_owned()]));
+    assert!(shared.lane.settle(WAIT));
+    assert_eq!(shared.journal.lock().of("old").len(), 1);
+    assert_eq!(shared.pending(), BTreeSet::from(["old".to_owned()]));
+    shared.retire_plugin("gone", super::pillars::latest_generation());
+    assert!(shared.lane.settle(WAIT));
+    assert_eq!(shared.pending().len(), 2);
+
+    engine.profiles.lock().push("Later".into());
+    shared.profiles_changed();
+    assert!(shared.lane.settle(WAIT));
+    assert!(
+        engine.ids("Later").is_empty(),
+        "the late profile is cleaned"
+    );
+    assert!(shared.journal.lock().all().is_empty());
+    assert!(shared.pending().is_empty());
+    shared.stop();
+}
+
+#[test]
+fn a_reload_that_cannot_start_removes_the_parked_extensions() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    manager.discover();
+    assert_eq!(
+        manager.set_grant(PLUGIN, AccessToggle::Enabled, true),
+        Ok(true)
+    );
+    manager.enable(PLUGIN).expect("it starts");
+    assert!(manager.settle_extensions(WAIT));
+    assert_eq!(engine.total(), 1);
+
+    plugin(data.path(), json!({ "tabs": true }));
+    assert!(
+        manager.reload(PLUGIN).is_err(),
+        "new access needs a fresh review"
+    );
+    assert!(manager.settle_extensions(WAIT));
+    assert_eq!(
+        engine.total(),
+        0,
+        "nothing stays installed without a running plugin"
+    );
+    assert!(!manager.is_running(PLUGIN));
+    assert_eq!(manager.shutdown(), 0);
+}
+
+#[test]
+fn disabling_a_stopped_plugin_still_removes_what_it_left_installed() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let left = fake_id("left behind");
+    let staged = staging::staged_dir(data.path(), PLUGIN, "companion").unwrap();
+    engine.installed.lock().insert(
+        "Default".into(),
+        vec![(left.clone(), staged.display().to_string())],
+    );
+    let mut journal = Journal::load(data.path());
+    journal
+        .record(owned(PLUGIN, "companion", "Default", &left))
+        .unwrap();
+    let manager = manager(data.path(), config.path(), &engine, true);
+    manager.discover();
+    assert!(!manager.disable(PLUGIN), "it wasn't running");
+    assert!(manager.settle_extensions(WAIT));
+    assert_eq!(engine.total(), 0);
+    assert!(Journal::load(data.path()).of(PLUGIN).is_empty());
+    assert_eq!(manager.shutdown(), 0);
 }

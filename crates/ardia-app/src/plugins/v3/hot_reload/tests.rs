@@ -5,10 +5,9 @@ use std::time::{Duration, Instant};
 use ardia_ui::plugins::disclosure::AccessToggle;
 use serde_json::json;
 
-use super::super::cleanup_tests::{PLUGIN, WAIT, manager, plugin};
 use super::super::extensions;
+use super::super::fake_engine::{FakeEngine, PLUGIN, WAIT, manager, plugin};
 use super::super::manifest;
-use super::super::pillars_tests::FakeEngine;
 use super::*;
 
 pub(super) const STYLED: &str = "styled";

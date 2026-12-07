@@ -6,14 +6,12 @@ use serde_json::{Value, json};
 
 use super::crx;
 use super::extensions::{
-    ALREADY_HAD, ExtensionHost, INSTALL, INSTALL_CRX, Listed, NOT_INSTALLED, OTHER_ID,
-    STILL_RELOADING, Synced, UNINSTALL, Wanted, drop_attempt, listed, snapshot_crx, timed_out,
+    ALREADY_HAD, ExtensionHost, INSTALL, INSTALL_CRX, Listed, NOT_INSTALLED, OTHER_ID, RELOAD,
+    Synced, UNINSTALL, Wanted, listed, reload_args,
 };
 use super::staging::{Journal, Owned, Pending, valid_extension_id};
 
 pub const MISMATCH: &str = "the engine installed a different extension than the package names";
-pub const STILL_INSTALLING: &str =
-    "the engine is still installing it, so Ardia waits for that to finish";
 pub const FORMAT_CHANGED: &str =
     "changing an installed extension between .crx and unpacked isn't supported; remove it first";
 
@@ -47,7 +45,7 @@ pub fn in_crx_store(loaded: &str, id: &str) -> bool {
         .any(|pair| pair[0] == "Extensions" && pair[1] == id)
 }
 
-fn installed_id(reply: &Value) -> Result<String, String> {
+pub(super) fn installed_id(reply: &Value) -> Result<String, String> {
     if reply.get("canceled").and_then(Value::as_bool) == Some(true) {
         return Err("the install was canceled".into());
     }
@@ -63,11 +61,6 @@ pub fn now_ms() -> i64 {
     ardia_state::store::now_ms()
 }
 
-pub struct Commit {
-    pub owned: Owned,
-    pub refreshed: bool,
-}
-
 pub struct Round<'a> {
     pub host: &'a dyn ExtensionHost,
     pub journal: &'a Mutex<Journal>,
@@ -75,9 +68,6 @@ pub struct Round<'a> {
     pub owned_root: &'a Path,
     pub now_ms: i64,
     pub out: Synced,
-    pub commits: Vec<Commit>,
-    pub unanswered: Vec<Owned>,
-    pub held: BTreeSet<(String, String)>,
 }
 
 impl<'a> Round<'a> {
@@ -94,9 +84,6 @@ impl<'a> Round<'a> {
             owned_root,
             now_ms: now_ms(),
             out: Synced::default(),
-            commits: Vec::new(),
-            unanswered: Vec::new(),
-            held: BTreeSet::new(),
         }
     }
 
@@ -104,11 +91,6 @@ impl<'a> Round<'a> {
         self.out
             .problems
             .push(format!("{name} in {profile}: {problem}"));
-    }
-
-    fn unsettled(&mut self, profile: &str, name: &str, problem: &str) {
-        self.out.unsettled.insert(name.to_owned());
-        self.problem(profile, name, problem);
     }
 
     pub fn taken_over(&self, crx: bool, name: &str, item: &Listed) -> bool {
@@ -132,9 +114,8 @@ impl<'a> Round<'a> {
             path: path_text(&wanted.path),
             crx: wanted.crx,
             discard: false,
-            since_ms: self.now_ms,
-            digest: wanted.digest.clone(),
             landed: false,
+            since_ms: self.now_ms,
         }
     }
 
@@ -144,7 +125,15 @@ impl<'a> Round<'a> {
         }
     }
 
-    fn rollback(&mut self, profile: &str, wanted: &Wanted, id: &str, reason: &str) {
+    fn record(&mut self, owned: Owned) -> bool {
+        let recorded = self.journal.lock().record(owned);
+        if let Err(problem) = &recorded {
+            self.out.problems.push(problem.clone());
+        }
+        recorded.is_ok()
+    }
+
+    fn undo_install(&mut self, profile: &str, wanted: &Wanted, id: &str, reason: &str) {
         let slot = self.pending(profile, wanted, None);
         match self.host.call(profile, UNINSTALL, json!({ "id": id })) {
             Ok(_) => {
@@ -159,7 +148,6 @@ impl<'a> Round<'a> {
                 let retry = Pending {
                     discard: true,
                     expected_id: Some(id.to_owned()),
-                    digest: String::new(),
                     ..slot.clone()
                 };
                 let kept = self.journal.lock().swap_pending(&slot, retry);
@@ -189,61 +177,57 @@ impl<'a> Round<'a> {
         profile: &str,
         wanted: &Wanted,
         expected: Option<String>,
+        list: &[Listed],
     ) -> Result<(Pending, String), String> {
-        let path = path_text(&wanted.path);
-        if self.journal.lock().flying(profile, &path) {
-            return Err(STILL_INSTALLING.into());
-        }
-        let attempt = match wanted.crx {
-            true => Some(snapshot_crx(self.owned_root, &wanted.name, &wanted.path)?),
-            false => None,
-        };
-        let mut slot = self.pending(profile, wanted, expected);
-        if let Some(attempt) = &attempt {
-            slot.digest = super::staging::digest(attempt);
-        }
-        if let Err(problem) = self.journal.lock().begin(slot.clone()) {
-            if let Some(attempt) = &attempt {
-                drop_attempt(attempt);
-            }
-            return Err(problem);
-        }
+        let slot = self.pending(profile, wanted, expected);
+        self.journal.lock().begin(slot.clone())?;
         let service = if wanted.crx { INSTALL_CRX } else { INSTALL };
-        let source = attempt.as_deref().map_or_else(|| path.clone(), path_text);
-        match &attempt {
-            Some(attempt) => self
-                .journal
-                .lock()
-                .fly_from(profile, &path, attempt.clone()),
-            None => self.journal.lock().fly(profile, &path),
-        }
-        let reply = self
+        let args = json!({ "path": path_text(&wanted.path) });
+        let preexisting: BTreeSet<String> = {
+            let journal = self.journal.lock();
+            list.iter()
+                .filter(|item| {
+                    !journal.owns(profile, &item.id)
+                        && (wanted.crx || !under(self.owned_root, &item.path))
+                })
+                .map(|item| item.id.clone())
+                .collect()
+        };
+        match self
             .host
-            .install_at(profile, service, &path, json!({ "path": source }));
-        if !matches!(&reply, Err(problem) if timed_out(problem)) {
-            let mut journal = self.journal.lock();
-            journal.land(profile, &path);
-            let held = journal.take_attempt(profile, &path);
-            drop(journal);
-            if let Some(held) = held {
-                drop_attempt(&held);
-            }
-        }
-        match reply.and_then(|reply| installed_id(&reply)) {
+            .call_pending(profile, service, args, &slot, &preexisting)
+            .and_then(|reply| installed_id(&reply))
+        {
             Ok(id) => Ok((slot, id)),
             Err(problem) => {
-                if !timed_out(&problem) {
-                    self.settle(&slot);
+                if problem != super::lane::TIMED_OUT
+                    && let Err(settle_problem) = self
+                        .journal
+                        .lock()
+                        .settle(|known| !known.same_slot(&slot) || known.landed)
+                {
+                    self.out.problems.push(settle_problem);
                 }
                 Err(problem)
             }
         }
     }
 
+    fn owned(&self, profile: &str, wanted: &Wanted, id: &str) -> Owned {
+        Owned {
+            plugin: self.plugin.to_owned(),
+            name: wanted.name.clone(),
+            profile: profile.to_owned(),
+            id: id.to_owned(),
+            digest: wanted.digest.clone(),
+            crx: wanted.crx,
+        }
+    }
+
     pub fn install(&mut self, profile: &str, wanted: &Wanted, list: &[Listed]) {
         let expected = match self.expected(wanted) {
             Ok(expected) => expected,
-            Err(problem) => return self.unsettled(profile, &wanted.name, &problem),
+            Err(problem) => return self.problem(profile, &wanted.name, &problem),
         };
         if let Some(expected) = &expected
             && let Some(item) = list.iter().find(|item| item.id == *expected)
@@ -251,121 +235,76 @@ impl<'a> Round<'a> {
         {
             return self.problem(profile, &wanted.name, ALREADY_HAD);
         }
-        let (slot, id) = match self.launch(profile, wanted, expected.clone()) {
+        let (slot, id) = match self.launch(profile, wanted, expected.clone(), list) {
             Ok(launched) => launched,
-            Err(problem) => return self.unsettled(profile, &wanted.name, &problem),
+            Err(problem) => return self.problem(profile, &wanted.name, &problem),
         };
         let preexisting = list.iter().find(|item| item.id == id);
         if wanted.crx && expected.as_deref() != Some(id.as_str()) {
-            self.out.unsettled.insert(wanted.name.clone());
             if preexisting.is_some() {
                 self.settle(&slot);
                 return self.problem(profile, &wanted.name, MISMATCH);
             }
-            return self.rollback(profile, wanted, &id, MISMATCH);
+            return self.undo_install(profile, wanted, &id, MISMATCH);
         }
         let ours = preexisting.is_none_or(|item| !wanted.crx && under(self.owned_root, &item.path));
         if !ours {
             self.settle(&slot);
             return self.problem(profile, &wanted.name, ALREADY_HAD);
         }
-        let owned = Owned {
-            plugin: self.plugin.to_owned(),
-            name: wanted.name.clone(),
-            profile: profile.to_owned(),
-            id: id.clone(),
-            digest: String::new(),
-            crx: wanted.crx,
-        };
+        let owned = self.owned(profile, wanted, &id);
         let recorded = self.journal.lock().record(owned.clone());
-        match recorded {
-            Ok(()) => {
-                self.settle(&slot);
-                self.out.installed.push(owned.clone());
-                self.commits.push(Commit {
-                    owned: Owned {
-                        digest: wanted.digest.clone(),
-                        ..owned
-                    },
-                    refreshed: false,
-                });
-            }
-            Err(problem) => {
-                let _ = self.journal.lock().forget(|known| *known != owned);
-                let reason = format!("Ardia couldn't record the install ({problem})");
-                self.out.unsettled.insert(wanted.name.clone());
-                self.rollback(profile, wanted, &id, &reason);
-            }
+        if let Err(problem) = recorded {
+            let _ = self.journal.lock().forget(|known| *known != owned);
+            let reason = format!("Ardia couldn't record the install ({problem})");
+            return self.undo_install(profile, wanted, &id, &reason);
         }
+        self.settle(&slot);
+        self.out.installed.push(owned);
     }
 
-    fn refresh_crx(
-        &mut self,
-        profile: &str,
-        wanted: &Wanted,
-        owned: &Owned,
-        list: &[Listed],
-    ) -> bool {
+    fn refresh_crx(&mut self, profile: &str, wanted: &Wanted, owned: &Owned, list: &[Listed]) {
         match self.expected(wanted) {
-            Err(problem) => {
-                self.problem(profile, &wanted.name, &problem);
-                return false;
-            }
+            Err(problem) => return self.problem(profile, &wanted.name, &problem),
             Ok(Some(expected)) if expected == owned.id => {}
-            Ok(_) => {
-                self.problem(profile, &wanted.name, OTHER_ID);
-                return false;
-            }
+            Ok(_) => return self.problem(profile, &wanted.name, OTHER_ID),
         }
-        let (slot, id) = match self.launch(profile, wanted, Some(owned.id.clone())) {
+        let (slot, id) = match self.launch(profile, wanted, Some(owned.id.clone()), list) {
             Ok(launched) => launched,
-            Err(problem) => {
-                self.problem(profile, &wanted.name, &problem);
-                return false;
-            }
+            Err(problem) => return self.problem(profile, &wanted.name, &problem),
         };
         if id == owned.id {
             self.settle(&slot);
-            return true;
+            return self.refreshed(profile, wanted, owned);
         }
         if list.iter().any(|item| item.id == id) {
             self.settle(&slot);
             self.problem(profile, &wanted.name, MISMATCH);
         } else {
-            self.rollback(profile, wanted, &id, MISMATCH);
+            self.undo_install(profile, wanted, &id, MISMATCH);
         }
-        false
     }
 
-    fn refresh_unpacked(&mut self, profile: &str, wanted: &Wanted, owned: &Owned) -> bool {
-        let reply = match crx::id_from_manifest_key(&wanted.path) {
+    fn refresh_unpacked(&mut self, profile: &str, wanted: &Wanted, owned: &Owned) {
+        let path = path_text(&wanted.path);
+        let reloaded = match crx::id_from_manifest_key(&wanted.path) {
             Err(problem) => Err(problem),
             Ok(Some(expected)) if expected != owned.id => Err(OTHER_ID.to_owned()),
             Ok(_) => self
-                .reload_call(profile, &owned.id, &path_text(&wanted.path))
-                .map(|_| ()),
+                .host
+                .call(profile, RELOAD, reload_args(&owned.id, &path)),
         };
-        match reply {
-            Ok(()) => true,
-            Err(problem) => {
-                if timed_out(&problem) {
-                    self.unanswered.push(owned.clone());
-                }
-                self.problem(profile, &wanted.name, &problem);
-                false
-            }
+        match reloaded {
+            Ok(_) => self.refreshed(profile, wanted, owned),
+            Err(problem) => self.problem(profile, &wanted.name, &problem),
         }
     }
 
-    pub fn reload_call(&mut self, profile: &str, id: &str, path: &str) -> Result<Value, String> {
-        if !self.journal.lock().reload_begin(profile, path, id) {
-            return Err(STILL_RELOADING.into());
+    fn refreshed(&mut self, profile: &str, wanted: &Wanted, owned: &Owned) {
+        let next = self.owned(profile, wanted, &owned.id);
+        if self.record(next.clone()) {
+            self.out.reloaded.push(next);
         }
-        let reply = self.host.reload(profile, id, path);
-        if !matches!(&reply, Err(problem) if timed_out(problem)) {
-            self.journal.lock().reload_end(profile, path);
-        }
-        reply
     }
 
     pub fn refresh(&mut self, profile: &str, wanted: &Wanted, owned: Owned, list: &[Listed]) {
@@ -375,25 +314,13 @@ impl<'a> Round<'a> {
             return self.problem(profile, &wanted.name, ALREADY_HAD);
         }
         if owned.crx != wanted.crx {
-            self.problem(profile, &wanted.name, FORMAT_CHANGED);
-            return self.out.failed.push(wanted.name.clone());
+            return self.problem(profile, &wanted.name, FORMAT_CHANGED);
         }
-        let refreshed = if wanted.crx {
-            self.refresh_crx(profile, wanted, &owned, list)
+        if wanted.crx {
+            self.refresh_crx(profile, wanted, &owned, list);
         } else {
-            self.refresh_unpacked(profile, wanted, &owned)
-        };
-        if !refreshed {
-            return self.out.failed.push(wanted.name.clone());
+            self.refresh_unpacked(profile, wanted, &owned);
         }
-        self.commits.push(Commit {
-            owned: Owned {
-                digest: wanted.digest.clone(),
-                crx: wanted.crx,
-                ..owned
-            },
-            refreshed: true,
-        });
     }
 
     fn found<'l>(&self, entry: &Pending, list: &'l [Listed]) -> Option<&'l Listed> {
@@ -412,26 +339,6 @@ impl<'a> Round<'a> {
             || self.journal.lock().owns(&entry.profile, &item.id)
     }
 
-    fn adopt_attempt(&mut self, entry: &Pending, id: &str, wanted: &[Wanted], refreshed: bool) {
-        let current = wanted.iter().any(|item| {
-            item.name == entry.name && item.crx == entry.crx && item.digest == entry.digest
-        });
-        if !entry.landed || entry.digest.is_empty() || !current {
-            return;
-        }
-        self.commits.push(Commit {
-            owned: Owned {
-                plugin: self.plugin.to_owned(),
-                name: entry.name.clone(),
-                profile: entry.profile.clone(),
-                id: id.to_owned(),
-                digest: entry.digest.clone(),
-                crx: entry.crx,
-            },
-            refreshed,
-        });
-    }
-
     pub fn reconcile_pending(
         &mut self,
         profile: &str,
@@ -448,25 +355,6 @@ impl<'a> Round<'a> {
             .filter(|entry| entry.profile == profile)
             .collect();
         for entry in entries {
-            let declared =
-                wanted.iter().any(|known| known.name == entry.name) || keep.contains(&entry.name);
-            if !entry.discard && self.journal.lock().flying(profile, &entry.path) {
-                self.held.insert((profile.to_owned(), entry.name.clone()));
-                if declared {
-                    self.unsettled(profile, &entry.name, STILL_INSTALLING);
-                }
-                self.out.waiting.insert(entry.path.clone());
-                continue;
-            }
-            if !entry.discard && self.journal.lock().flying_anywhere(&entry.path) {
-                self.held.insert((profile.to_owned(), entry.name.clone()));
-                if declared {
-                    self.wait_for(profile, &entry.name, entry.path.clone());
-                } else {
-                    self.out.waiting.insert(entry.path.clone());
-                }
-                continue;
-            }
             let found = self
                 .found(&entry, list)
                 .filter(|item| self.proven(&entry, item));
@@ -484,17 +372,11 @@ impl<'a> Round<'a> {
                 self.taken_over(entry.crx, &entry.name, item)
             };
             if owns || foreign_path {
-                let same = self
-                    .journal
-                    .lock()
-                    .find(self.plugin, &entry.name, profile)
-                    .is_some_and(|owned| owned.id == id);
-                if same && !entry.discard {
-                    self.adopt_attempt(&entry, &id, wanted, true);
-                }
                 self.settle(&entry);
                 continue;
             }
+            let declared =
+                wanted.iter().any(|known| known.name == entry.name) || keep.contains(&entry.name);
             let wants = !entry.discard
                 && declared
                 && self
@@ -502,28 +384,22 @@ impl<'a> Round<'a> {
                     .lock()
                     .find(self.plugin, &entry.name, profile)
                     .is_none();
+            changed = true;
             if wants {
                 let owned = Owned {
                     plugin: self.plugin.to_owned(),
                     name: entry.name.clone(),
                     profile: profile.to_owned(),
-                    id: id.clone(),
+                    id,
                     digest: String::new(),
                     crx: entry.crx,
                 };
-                changed = true;
-                match self.journal.lock().record(owned.clone()) {
-                    Ok(()) => self.out.installed.push(owned),
-                    Err(problem) => {
-                        self.out.problems.push(problem);
-                        continue;
-                    }
+                if self.record(owned.clone()) {
+                    self.out.installed.push(owned);
+                    self.settle(&entry);
                 }
-                self.adopt_attempt(&entry, &id, wanted, false);
-                self.settle(&entry);
                 continue;
             }
-            changed = true;
             match self.host.call(profile, UNINSTALL, json!({ "id": id })) {
                 Ok(_) => self.settle(&entry),
                 Err(problem) if problem.contains(NOT_INSTALLED) => self.settle(&entry),
@@ -533,21 +409,10 @@ impl<'a> Round<'a> {
         changed
     }
 
-    fn committing(&self, profile: &str, item: &Wanted) -> bool {
-        self.commits.iter().any(|commit| {
-            commit.owned.profile == profile
-                && commit.owned.name == item.name
-                && commit.owned.digest == item.digest
-        })
-    }
-
     pub fn profile(&mut self, profile: &str, wanted: &[Wanted], keep: &BTreeSet<String>) {
         let list = match listed(self.host, profile) {
             Ok(list) => list,
             Err(problem) => {
-                self.out
-                    .unsettled
-                    .extend(wanted.iter().map(|item| item.name.clone()));
                 self.out
                     .problems
                     .push(format!("couldn't list extensions in {profile}: {problem}"));
@@ -559,12 +424,7 @@ impl<'a> Round<'a> {
         } else {
             list
         };
-        let due: Vec<&Wanted> = wanted
-            .iter()
-            .filter(|item| !self.committing(profile, item))
-            .filter(|item| !self.held.contains(&(profile.to_owned(), item.name.clone())))
-            .collect();
-        for item in due {
+        for item in wanted {
             let owned = self
                 .journal
                 .lock()
@@ -584,5 +444,49 @@ impl<'a> Round<'a> {
             }
         }
         self.sweep_stale(profile, wanted, keep, &list);
+    }
+
+    pub fn remove(&mut self, owned: &Owned, list: &[Listed]) {
+        let item = list.iter().find(|item| item.id == owned.id);
+        if item.is_some_and(|item| self.taken_over(owned.crx, &owned.name, item)) {
+            if let Err(problem) = self.journal.lock().forget(|known| known != owned) {
+                self.out.problems.push(problem);
+            }
+            return;
+        }
+        if item.is_some()
+            && let Err(problem) =
+                self.host
+                    .call(&owned.profile, UNINSTALL, json!({ "id": owned.id }))
+            && !problem.contains(NOT_INSTALLED)
+        {
+            return self.problem(&owned.profile, &owned.name, &problem);
+        }
+        let gone = self.journal.lock().forget(|known| known != owned);
+        match gone {
+            Ok(_) => self.out.removed.push(owned.clone()),
+            Err(problem) => self.out.problems.push(problem),
+        }
+    }
+
+    fn sweep_stale(
+        &mut self,
+        profile: &str,
+        wanted: &[Wanted],
+        keep: &BTreeSet<String>,
+        list: &[Listed],
+    ) {
+        let stale: Vec<Owned> = self
+            .journal
+            .lock()
+            .of(self.plugin)
+            .into_iter()
+            .filter(|owned| owned.profile == profile)
+            .filter(|owned| !keep.contains(&owned.name))
+            .filter(|owned| wanted.iter().all(|item| item.name != owned.name))
+            .collect();
+        for owned in stale {
+            self.remove(&owned, list);
+        }
     }
 }

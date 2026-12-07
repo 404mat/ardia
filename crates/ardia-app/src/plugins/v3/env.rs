@@ -59,10 +59,6 @@ pub trait V3Env: Send + Sync {
         Vec::new()
     }
 
-    fn engine_wait(&self) -> std::time::Duration {
-        super::lane::ENGINE_WAIT
-    }
-
     fn theme_overlay(&self, _overlay: Option<ardia_theme::plugin_overlay::Overlay>) {}
 
     fn webkit_scripts(&self, _owner: &str, _plan: super::webkit_bridge::WebKitPlan) {}

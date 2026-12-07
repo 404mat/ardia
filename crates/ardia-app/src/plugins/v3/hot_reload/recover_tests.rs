@@ -7,8 +7,7 @@ use ardia_ui::plugins::disclosure::AccessToggle;
 use parking_lot::{Condvar, Mutex};
 use serde_json::json;
 
-use super::super::cleanup_tests::{PLUGIN, WAIT, manager, plugin};
-use super::super::pillars_tests::FakeEngine;
+use super::super::fake_engine::{FakeEngine, PLUGIN, WAIT, manager, plugin};
 use super::tests::{started, tracked};
 use super::*;
 

@@ -77,18 +77,21 @@ impl Suspensions {
 
 fn owned(journal: &Mutex<Journal>) -> BTreeSet<Suspended> {
     let journal = journal.lock();
+    let recorded = journal.all().iter().map(|owned| Suspended {
+        profile: owned.profile.clone(),
+        id: owned.id.clone(),
+    });
     let landed = journal
         .pending()
         .iter()
-        .filter(|entry| entry.landed && !entry.discard)
-        .filter_map(|entry| Some((entry.profile.clone(), entry.expected_id.clone()?)));
-    journal
-        .all()
-        .iter()
-        .map(|owned| (owned.profile.clone(), owned.id.clone()))
-        .chain(landed)
-        .map(|(profile, id)| Suspended { profile, id })
-        .collect()
+        .filter(|entry| entry.landed)
+        .filter_map(|entry| {
+            entry.expected_id.as_ref().map(|id| Suspended {
+                profile: entry.profile.clone(),
+                id: id.clone(),
+            })
+        });
+    recorded.chain(landed).collect()
 }
 
 pub fn suspend(

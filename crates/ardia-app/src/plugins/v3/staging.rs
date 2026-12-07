@@ -15,8 +15,6 @@ pub const MAX_JOURNAL_ENTRIES: usize = 4096;
 pub const MAX_PROFILE_BYTES: usize = 512;
 pub const STAGING_SUFFIX: &str = ".staging";
 pub const NEXT_SUFFIX: &str = ".next";
-pub const PREV_SUFFIX: &str = ".prev";
-pub const DROP_SUFFIX: &str = ".drop";
 pub const MAX_PENDING_PATH: usize = 4096;
 pub const PENDING_TTL_MS: i64 = 10 * 60 * 1000;
 
@@ -120,15 +118,23 @@ fn copy_file(from: &Path, to: &Path, size: u64, budget: &mut Budget) -> Result<(
     Ok(())
 }
 
-fn swap_in(staged: &Path, target: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(target) {
-        Ok(meta) if meta.is_dir() => {
-            std::fs::remove_dir_all(target).map_err(|error| error.to_string())?
-        }
-        Ok(_) => std::fs::remove_file(target).map_err(|error| error.to_string())?,
-        Err(_) => {}
+pub(crate) fn swap_in(staged: &Path, target: &Path) -> Result<(), String> {
+    let backup = sibling(target, ".prev");
+    remove_any(&backup);
+    let had_target = std::fs::symlink_metadata(target).is_ok();
+    if had_target {
+        std::fs::rename(target, &backup).map_err(|error| error.to_string())?;
     }
-    std::fs::rename(staged, target).map_err(|error| error.to_string())
+    if let Err(error) = std::fs::rename(staged, target) {
+        if had_target {
+            let _ = std::fs::rename(&backup, target);
+        }
+        return Err(error.to_string());
+    }
+    if had_target {
+        remove_any(&backup);
+    }
+    Ok(())
 }
 
 fn sibling(target: &Path, suffix: &str) -> PathBuf {
@@ -153,82 +159,19 @@ fn remove_any(path: &Path) {
     }
 }
 
-pub const UNCONFIRMED_KEPT: &str =
-    "the last confirmed copy couldn't be brought back, so it stays beside the new one";
-
-pub fn recover(target: &Path) -> Result<(), String> {
-    remove_any(&sibling(target, NEXT_SUFFIX));
-    remove_any(&sibling(target, DROP_SUFFIX));
-    restore(target)
-        .map(|_| ())
-        .map_err(|_| UNCONFIRMED_KEPT.into())
-}
-
-pub fn promote(next: &Path, target: &Path) -> Result<(), String> {
-    let prev = sibling(target, PREV_SUFFIX);
-    remove_any(&prev);
-    let had = std::fs::symlink_metadata(target).is_ok();
-    if had && let Err(error) = std::fs::rename(target, &prev) {
-        remove_any(next);
-        return Err(error.to_string());
-    }
-    if let Err(error) = std::fs::rename(next, target) {
-        if had {
-            let _ = std::fs::rename(&prev, target);
-        }
-        remove_any(next);
-        return Err(error.to_string());
-    }
-    Ok(())
-}
-
-pub fn confirm(target: &Path) -> Result<(), String> {
-    let prev = sibling(target, PREV_SUFFIX);
-    let dropped = sibling(target, DROP_SUFFIX);
-    remove_any(&dropped);
-    let moved = match std::fs::symlink_metadata(&prev) {
-        Ok(_) => std::fs::rename(&prev, &dropped),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => Err(error),
-    };
-    moved.map_err(|error| format!("{CONFIRM_FAILED} ({error})"))?;
-    remove_any(&dropped);
-    Ok(())
-}
-
-pub const CONFIRM_FAILED: &str = "the last copy couldn't be cleared, so the update isn't recorded";
-
-pub fn has_prev(target: &Path) -> bool {
-    std::fs::symlink_metadata(sibling(target, PREV_SUFFIX)).is_ok()
-}
-
-pub fn restore(target: &Path) -> Result<bool, String> {
-    let prev = sibling(target, PREV_SUFFIX);
-    match std::fs::symlink_metadata(&prev) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error.to_string()),
-    }
-    remove_any(target);
-    std::fs::rename(&prev, target)
-        .map(|()| true)
-        .map_err(|error| error.to_string())
-}
-
 pub fn stage_prepared(
     plugin_root: &Path,
     relative: &str,
     target: &Path,
     prepare: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    recover(target)?;
     let next = sibling(target, NEXT_SUFFIX);
     stage(plugin_root, relative, &next)?;
     if let Err(problem) = prepare(&next) {
         remove_any(&next);
         return Err(problem);
     }
-    promote(&next, target)
+    swap_in(&next, target).inspect_err(|_| remove_any(&next))
 }
 
 fn inside(base: &Path, path: &Path) -> Result<PathBuf, String> {
@@ -321,11 +264,7 @@ pub fn write_tree(target: &Path, files: &[(String, String)]) -> Result<(), Strin
         let _ = std::fs::remove_dir_all(&staged);
         return Err(error.to_string());
     }
-    if let Err(problem) = recover(target) {
-        let _ = std::fs::remove_dir_all(&staged);
-        return Err(problem);
-    }
-    promote(&staged, target)
+    swap_in(&staged, target)
 }
 
 fn digest_into(hasher: &mut Sha256, base: &Path, path: &Path) -> std::io::Result<()> {

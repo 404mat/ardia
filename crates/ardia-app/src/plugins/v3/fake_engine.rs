@@ -1,13 +1,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
+use ardia_state::{Action, TabId};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::extensions::{self, ExtensionHost};
+use super::bridge_shim::BridgeConfig;
+use super::env::{DevtoolsOp, Done, Guard, V3Env, Watcher};
+use super::extensions::{self, ExtensionHost, Wanted};
 use super::extensions_round::same_path;
+use super::manager::{Manager, ManagerConfig};
+use super::staging::{self, Owned};
+use super::ui::{UiOp, UiSink};
+
+pub const WAIT: Duration = Duration::from_secs(20);
+pub const PLUGIN: &str = "ext-only";
+pub const NO_LIST: &str = "the engine is restarting";
+
+pub type Hook =
+    Arc<dyn Fn(&FakeEngine, &str, &str, &Value) -> Option<Result<Value, String>> + Send + Sync>;
 
 pub fn fake_id(seed: &str) -> String {
     Sha256::digest(seed.as_bytes())
@@ -24,6 +38,9 @@ pub struct FakeEngine {
     pub installed: Mutex<BTreeMap<String, Vec<(String, String)>>>,
     pub calls: Mutex<Vec<(String, String)>>,
     pub disabled: Mutex<BTreeSet<(String, String)>>,
+    pub refused: Mutex<BTreeMap<String, String>>,
+    pub location: Mutex<String>,
+    pub hook: Mutex<Option<Hook>>,
 }
 
 impl FakeEngine {
@@ -31,6 +48,34 @@ impl FakeEngine {
         let engine = FakeEngine::default();
         *engine.profiles.lock() = profiles.iter().map(|p| (*p).to_owned()).collect();
         Arc::new(engine)
+    }
+
+    pub fn load(&self, profile: &str, id: &str, path: &str) {
+        self.installed
+            .lock()
+            .entry(profile.to_owned())
+            .or_default()
+            .push((id.to_owned(), path.to_owned()));
+    }
+
+    pub fn refuse(&self, service: &str, error: &str) {
+        self.refused
+            .lock()
+            .insert(service.to_owned(), error.to_owned());
+    }
+
+    pub fn allow(&self, service: &str) {
+        self.refused.lock().remove(service);
+    }
+
+    pub fn on_call(
+        &self,
+        hook: impl Fn(&FakeEngine, &str, &str, &Value) -> Option<Result<Value, String>>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        *self.hook.lock() = Some(Arc::new(hook));
     }
 
     pub fn ids(&self, profile: &str) -> Vec<String> {
@@ -64,6 +109,14 @@ impl FakeEngine {
         self.calls
             .lock()
             .push((profile.to_owned(), service.to_owned()));
+        if let Some(error) = self.refused.lock().get(service) {
+            return Err(error.clone());
+        }
+        let hook = self.hook.lock().clone();
+        if let Some(reply) = hook.and_then(|hook| hook(self, profile, service, args)) {
+            return reply;
+        }
+        let location = self.location.lock().clone();
         let mut installed = self.installed.lock();
         let list = installed.entry(profile.to_owned()).or_default();
         let text = |key: &str| {
@@ -77,6 +130,7 @@ impl FakeEngine {
                 "extensions": list.iter().map(|(id, path)| json!({
                     "id": id,
                     "path": path,
+                    "location": location,
                     "enabled": self.enabled(profile, id),
                 })).collect::<Vec<_>>()
             })),
@@ -110,12 +164,12 @@ impl FakeEngine {
                 list.retain(|(id, _)| *id != text("id"));
                 (before != list.len())
                     .then(|| json!({}))
-                    .ok_or_else(|| "No such extension".into())
+                    .ok_or_else(|| extensions::NOT_INSTALLED.into())
             }
             super::suspension::SET_ENABLED => {
                 let id = text("id");
                 if !list.iter().any(|(known, _)| *known == id) {
-                    return Err("No such extension".into());
+                    return Err(extensions::NOT_INSTALLED.into());
                 }
                 let key = (profile.to_owned(), id);
                 if args.get("enabled").and_then(Value::as_bool) == Some(true) {
@@ -138,4 +192,122 @@ impl ExtensionHost for FakeEngine {
     fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
         self.answer(profile, service, &args)
     }
+}
+
+pub struct EngineEnv {
+    pub engine: Arc<FakeEngine>,
+}
+
+impl V3Env for EngineEnv {
+    fn state(&self) -> Option<Arc<ardia_state::BrowserState>> {
+        None
+    }
+
+    fn watch(&self, _changed: Watcher) -> Option<Guard> {
+        None
+    }
+
+    fn dispatch(&self, _action: Action) -> Result<Option<TabId>, String> {
+        Err("no browser in tests".into())
+    }
+
+    fn control(&self, method: &str, _params: Value, done: Done) {
+        done(Err(format!("{method} isn't served in tests")));
+    }
+
+    fn devtools(&self, _op: DevtoolsOp, done: Done) {
+        done(Err("no DevTools in tests".into()));
+    }
+
+    fn changed(&self) {}
+
+    fn toast(&self, _title: &str, _message: &str) {}
+
+    fn engine_call(&self, profile: &str, service: &str, args: Value, done: Done) {
+        done(self.engine.answer(profile, service, &args));
+    }
+
+    fn extension_profiles(&self) -> Vec<String> {
+        self.engine.profiles.lock().clone()
+    }
+}
+
+pub struct Quiet;
+
+impl UiSink for Quiet {
+    fn send(&self, _op: UiOp) {}
+}
+
+pub fn owned(plugin: &str, name: &str, profile: &str, id: &str) -> Owned {
+    Owned {
+        plugin: plugin.into(),
+        name: name.into(),
+        profile: profile.into(),
+        id: id.into(),
+        digest: "old".into(),
+        crx: false,
+    }
+}
+
+pub fn config() -> BridgeConfig {
+    BridgeConfig {
+        port: 4242,
+        token: "a".repeat(64),
+        plugin_id: "p".into(),
+    }
+}
+
+pub fn write(path: &Path, bytes: &(impl AsRef<[u8]> + ?Sized)) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+pub fn wanted_at(name: &str, target: &Path, crx: bool) -> Wanted {
+    Wanted {
+        name: name.into(),
+        digest: staging::digest(target),
+        path: target.to_path_buf(),
+        crx,
+    }
+}
+
+pub fn plugin(data: &Path, extra: Value) {
+    let dir = data.join("Plugins").join(PLUGIN);
+    std::fs::create_dir_all(dir.join("ext")).unwrap();
+    let mut caps = json!({ "extensions": true });
+    if let (Some(caps), Some(extra)) = (caps.as_object_mut(), extra.as_object()) {
+        caps.extend(extra.clone());
+    }
+    let manifest = json!({
+        "manifest": 3, "id": PLUGIN, "name": "Ext Only", "main": "main.ts", "capabilities": caps,
+        "contributes": { "extensions": [{ "name": "companion", "path": "ext" }] },
+    });
+    std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.join("main.ts"), "export {};\n").unwrap();
+    std::fs::write(
+        dir.join("ext/manifest.json"),
+        r#"{"manifest_version":3,"name":"E","version":"1","background":{"service_worker":"bg.js"}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("ext/bg.js"), "1").unwrap();
+}
+
+pub fn manager(
+    data: &Path,
+    config: &Path,
+    engine: &Arc<FakeEngine>,
+    persist: bool,
+) -> Arc<Manager> {
+    Manager::new(
+        ManagerConfig {
+            data_dir: data.to_path_buf(),
+            config_dir: config.to_path_buf(),
+            isolated: true,
+            persist_grants: persist,
+        },
+        Arc::new(EngineEnv {
+            engine: Arc::clone(engine),
+        }),
+        Arc::new(Quiet),
+    )
 }

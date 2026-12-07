@@ -4,10 +4,9 @@ use ardia_ui::plugins::disclosure::AccessToggle;
 use parking_lot::Mutex;
 use serde_json::json;
 
-use super::cleanup_tests::{EngineEnv, PLUGIN, WAIT, manager, plugin};
 use super::crash_guard;
+use super::fake_engine::{EngineEnv, FakeEngine, PLUGIN, WAIT, manager, plugin};
 use super::manager::{Manager, ManagerConfig};
-use super::pillars_tests::FakeEngine;
 use super::safe_mode::{self, LaunchAsk, SafeModeReason};
 use super::ui::{UiOp, UiSink};
 

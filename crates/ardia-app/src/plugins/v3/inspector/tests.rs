@@ -6,8 +6,7 @@ use ardia_ui::plugins::disclosure::AccessToggle;
 use ardia_ui::plugins::inspector::{InspectorAction, Stream};
 use serde_json::json;
 
-use super::super::cleanup_tests::{PLUGIN, WAIT, manager, plugin};
-use super::super::pillars_tests::FakeEngine;
+use super::super::fake_engine::{FakeEngine, PLUGIN, WAIT, manager, plugin};
 use super::super::safe_mode::{SAFE_MODE_ON, SafeModeReason};
 use super::proc_stats::CpuMeter;
 use super::*;

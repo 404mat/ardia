@@ -8,13 +8,12 @@ use serde_json::{Value, json};
 use super::bridge_shim::{self, BridgeConfig};
 use super::contributions::SCRIPTS_NAME;
 use super::extensions::{self, Wanted};
+use super::fake_engine::{FakeEngine, fake_id};
 use super::scripts::{ScriptSet, parse_script, parse_style};
 use super::staging::{self, Journal, Owned};
 use super::style_shim;
 use super::themes::{PluginThemes, Themes, parse_override, site_matches, web_host};
 use super::url_match::compile;
-
-pub use super::fake_engine::{FakeEngine, fake_id};
 
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -490,4 +489,75 @@ fn the_journal_drops_invalid_records_and_writes_atomically() {
     assert_eq!(journal.all().len(), 2);
     journal.save().unwrap();
     assert!(!file.with_file_name("journal.json.staging").exists());
+}
+
+#[test]
+fn a_radius_only_applies_in_the_mode_its_theme_names() {
+    let applied: Arc<Mutex<Vec<Option<ardia_theme::plugin_overlay::Overlay>>>> = Arc::default();
+    let seen = Arc::clone(&applied);
+    let themes = Themes::new(Arc::new(move |overlay| seen.lock().push(overlay)));
+    let dark_only = parse_override(&json!({ "mode": "dark", "tokens": { "radius": 3 } })).unwrap();
+    assert!(dark_only.radii.light.is_empty() && !dark_only.radii.dark.is_empty());
+    assert!(themes.set_base("p", None, "dark", Some(dark_only)));
+    assert!(
+        themes
+            .applied()
+            .unwrap()
+            .radii
+            .iter()
+            .any(|(_, radius)| *radius == 3.0)
+    );
+    assert!(themes.set_dark(false));
+    assert!(themes.applied().is_none(), "nothing leaks into light mode");
+    assert!(!themes.set_dark(false));
+    let any = parse_override(&json!({ "tokens": { "radius": 5 } })).unwrap();
+    assert!(themes.set_base("q", None, "any", Some(any)));
+    assert!(
+        themes
+            .applied()
+            .unwrap()
+            .radii
+            .iter()
+            .all(|(_, radius)| *radius <= 5.0)
+    );
+    themes.set_dark(true);
+    assert!(!themes.set_dark(true), "the same mode changes nothing");
+    assert!(
+        themes
+            .applied()
+            .unwrap()
+            .radii
+            .iter()
+            .any(|(_, radius)| *radius == 5.0)
+    );
+}
+
+#[test]
+fn a_stopped_generation_never_puts_its_theme_back() {
+    use super::themes::{PluginThemes, Themes, parse_override};
+    let themes = Themes::new(Arc::new(|_| {}));
+    let look =
+        parse_override(&json!({ "mode": "dark", "tokens": { "surface": "#0d1117" } })).unwrap();
+    themes.open("p", 1);
+    assert!(themes.set_base("p", Some(1), "look", Some(look.clone())));
+    assert!(themes.clear("p"), "disabling clears the theme");
+    assert!(!themes.set_base("p", Some(1), "look", Some(look.clone())));
+    assert_eq!(
+        themes.set_site("p", Some(1), "github.com", "gh", Some(look.clone())),
+        Ok(false)
+    );
+    assert!(!themes.replace("p", Some(1), PluginThemes::default()));
+    assert!(
+        themes.applied().is_none(),
+        "the stopped plugin's call lands late"
+    );
+
+    themes.open("p", 2);
+    assert!(!themes.set_base("p", Some(1), "look", Some(look.clone())));
+    assert!(
+        themes.applied().is_none(),
+        "a reloaded plugin's old generation is shut out"
+    );
+    assert!(themes.set_base("p", Some(2), "look", Some(look)));
+    assert!(themes.applied().is_some());
 }

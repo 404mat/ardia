@@ -12,7 +12,6 @@ pub mod extensions_round;
 pub mod grants;
 pub mod host;
 pub mod hot_reload;
-pub mod inflight;
 pub mod inspector;
 pub mod journal;
 pub mod lane;
@@ -36,29 +35,25 @@ pub mod url_match;
 pub mod webkit_bridge;
 
 #[cfg(test)]
-mod attempt_tests;
-#[cfg(test)]
 mod bridge_tests;
 #[cfg(test)]
-mod cleanup_tests;
+mod bridge_wire_tests;
 #[cfg(test)]
 mod confine_tests;
 #[cfg(test)]
-mod defer_tests;
+mod extensions_tests;
 #[cfg(test)]
 mod fake_engine;
-#[cfg(test)]
-mod hardening_tests;
-#[cfg(test)]
-mod inflight_tests;
-#[cfg(test)]
-mod late_tests;
 #[cfg(all(test, unix))]
 mod official_guard_tests;
 #[cfg(all(test, unix))]
 mod official_repair_tests;
 #[cfg(test)]
+mod ownership_tests;
+#[cfg(test)]
 mod page_assets_tests;
+#[cfg(test)]
+mod page_scripts_tests;
 #[cfg(test)]
 mod park_tests;
 #[cfg(test)]
@@ -66,17 +61,11 @@ mod pillars_tests;
 #[cfg(test)]
 mod programs_tests;
 #[cfg(test)]
-mod reply_tests;
-#[cfg(test)]
 mod review_live_tests;
-#[cfg(test)]
-mod review_tests;
-#[cfg(test)]
-mod rollback_tests;
 #[cfg(test)]
 mod safe_mode_tests;
 #[cfg(test)]
-mod settle_tests;
+mod staging_tests;
 #[cfg(test)]
 mod suspension_tests;
 #[cfg(test)]
