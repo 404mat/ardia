@@ -438,7 +438,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,579 @@
+@@ -0,0 +1,583 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -780,11 +780,16 @@ new file mode 100644
 +void WaylandHostedWindow::ClipRootSurface(const gfx::Size& buffer_size_px,
 +                                          gfx::RectF& crop,
 +                                          gfx::SizeF& viewport_px) {
++  gfx::Rect clip = clip_dip_;
 +  if (!buffer_size_px.IsEmpty()) {
++    const bool held = expected_commit_seq_ != 0;
++    const bool matches_held = held && buffer_size_px == expected_commit_size_px_;
++    if (held && !matches_held) {
++      clip = applied_clip_dip_;
++    }
 +    applied_size_px_ = buffer_size_px;
-+    applied_clip_dip_ = clip_dip_;
-+    if (expected_commit_seq_ != 0 &&
-+        buffer_size_px == expected_commit_size_px_) {
++    applied_clip_dip_ = clip;
++    if (matches_held) {
 +      const uint64_t seq = expected_commit_seq_;
 +      expected_commit_seq_ = 0;
 +      if (g_ardia_wayland_hosted_page_committed && root_surface()) {
@@ -793,11 +798,10 @@ new file mode 100644
 +    }
 +  }
 +  const gfx::Size size_dip = latched_state().bounds_dip.size();
-+  if (clip_dip_.IsEmpty() || buffer_size_px.IsEmpty() || size_dip.IsEmpty()) {
++  if (clip.IsEmpty() || buffer_size_px.IsEmpty() || size_dip.IsEmpty()) {
 +    return;
 +  }
-+  const gfx::Rect visible =
-+      gfx::IntersectRects(clip_dip_, gfx::Rect(size_dip));
++  const gfx::Rect visible = gfx::IntersectRects(clip, gfx::Rect(size_dip));
 +  if (visible.IsEmpty() || visible == gfx::Rect(size_dip)) {
 +    return;
 +  }

@@ -156,7 +156,15 @@ class WaylandHostTests(unittest.TestCase):
         pointer = patched_function(text, cc, 'uint32_t WaylandHostedWindow::DispatchEvent(')
         self.assertIn('gfx::Vector2dF shift(applied_clip_dip_.x(), applied_clip_dip_.y());', pointer)
         committed = patched_function(text, cc, 'void WaylandHostedWindow::ClipRootSurface(')
-        self.assertIn('applied_clip_dip_ = clip_dip_;', committed)
+        self.assertIn('applied_clip_dip_ = clip;', committed)
+
+    def test_a_buffer_that_misses_a_held_resize_keeps_the_crop_it_was_drawn_for(self):
+        text = PATCH.read_text()
+        clip = patched_function(text, 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc', 'void WaylandHostedWindow::ClipRootSurface(')
+        self.assertIn('const bool matches_held = held && buffer_size_px == expected_commit_size_px_;', clip)
+        self.assertIn('if (held && !matches_held) {\n      clip = applied_clip_dip_;', clip)
+        self.assertIn('const gfx::Rect visible = gfx::IntersectRects(clip, gfx::Rect(size_dip));', clip)
+        self.assertNotIn('IntersectRects(clip_dip_', clip)
 
     def test_chrome_links_one_wayland_util_through_the_shared_library(self):
         gn = added_lines(PATCH.read_text(), 'third_party/wayland/BUILD.gn')
