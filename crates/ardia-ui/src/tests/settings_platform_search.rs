@@ -186,16 +186,44 @@ fn revealing_a_row_below_a_hidden_calendar_lands_on_that_row(cx: &mut TestAppCon
                 })
                 .expect("open");
         }
+        VisualTestContext::from_window(handle.into(), cx)
+            .simulate_resize(gpui::size(gpui::px(900.0), gpui::px(320.0)));
+        handle
+            .update(cx, |view, _, cx| {
+                view.select(Pane::Automations, cx);
+                view.scroll
+                    .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+                cx.notify();
+            })
+            .expect("open");
+        let (row, viewport) = row_in(cx, handle, "setting:automations.testLink");
+        assert!(
+            row.top() >= viewport.bottom(),
+            "mac={mac} starts in view: {row:?} {viewport:?}"
+        );
         handle
             .update(cx, |view, _, cx| view.reveal("automations.testLink", cx))
             .expect("open");
-        let mut visual = VisualTestContext::from_window(handle.into(), cx);
-        visual.run_until_parked();
+        let (row, viewport) = row_in(cx, handle, "setting:automations.testLink");
         assert!(
-            visual
-                .debug_bounds("setting:automations.testLink")
-                .is_some(),
-            "mac={mac}"
+            row.top() >= viewport.top() && row.bottom() <= viewport.bottom(),
+            "mac={mac} not scrolled into view: {row:?} {viewport:?}"
         );
     }
+}
+
+fn row_in(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+    selector: &'static str,
+) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+    let row = {
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        visual.debug_bounds(selector).expect(selector)
+    };
+    let viewport = handle
+        .read_with(cx, |view, _| view.scroll.bounds())
+        .expect("open");
+    (row, viewport)
 }
