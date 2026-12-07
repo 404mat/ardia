@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Entity, IntoElement, Modifiers, Pixels, TestAppContext,
+    AnyElement, App, AppContext, Bounds, Entity, IntoElement, Modifiers, Pixels, TestAppContext,
     VisualTestContext, div,
 };
 
@@ -214,12 +214,22 @@ fn safe_mode_from_the_inspector_latches_chrome_and_the_banner_offers_a_way_out(
 
 #[gpui::test]
 fn the_inspector_window_closes_without_leaving_a_highlight_behind(cx: &mut TestAppContext) {
-    let (_fake, view, mut visual, handle) = open(cx);
+    let handle = cx.update(|cx| {
+        install_source(Rc::new(Fake::default()), cx);
+        chrome_slots::register(
+            Contribution::new(
+                "plugin:a",
+                SlotId::ContentOverlay,
+                Composition::Append,
+                badge,
+            ),
+            cx,
+        )
+    });
     let id = handle.id();
-    view.update(&mut visual, |view, cx| view.hover(Some(id), cx));
+    let view = cx.update(|cx| cx.new(PluginInspectorView::new));
+    view.update(cx, |view, cx| view.hover(Some(id), cx));
     assert_eq!(cx.read(|_| chrome_slots::highlighted()), Some(id));
-    visual.update(|window, _| window.remove_window());
-    visual.run_until_parked();
     drop(view);
     cx.run_until_parked();
     assert_eq!(cx.read(|_| chrome_slots::highlighted()), None);

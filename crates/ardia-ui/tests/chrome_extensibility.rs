@@ -314,7 +314,9 @@ fn window_root_replacement_mounts_two_live_viewports_and_restores_stock_chrome(
     cx.update(|cx| assert!(chrome_slots::set_muted(SlotId::WindowRoot, false, cx)));
     opened.settle(cx);
     assert!(opened.bounds(cx, "window-root-layer").is_some());
-    opened.visual(cx).simulate_keystrokes(ardia_ui::keybindings::SAFE_MODE_KEYS);
+    opened
+        .visual(cx)
+        .simulate_keystrokes(ardia_ui::keybindings::SAFE_MODE_KEYS);
     opened.settle(cx);
     assert!(
         opened.bounds(cx, "window-root-layer").is_none(),
@@ -950,7 +952,7 @@ fn layered_plugin_chords_resolve_report_conflicts_and_never_shadow_recovery() {
     );
 
     assert_eq!(
-        keys.register(PluginBinding::new("evil", "trap", "ctrl+alt+shift+s").unwrap()),
+        keys.register(PluginBinding::new("evil", "trap", &safe_mode_stroke().to_string()).unwrap()),
         Err(KeymapError::Reserved(ReservedKey::SafeMode))
     );
     let _escape = keys
@@ -1039,7 +1041,10 @@ fn safe_mode_recovers_while_a_native_page_holds_keyboard_focus(cx: &mut TestAppC
     cx.run_until_parked();
 
     assert!(
-        cx.simulate_key_down_before_native_view(window, key_down(ardia_ui::keybindings::SAFE_MODE_KEYS)),
+        cx.simulate_key_down_before_native_view(
+            window,
+            key_down(ardia_ui::keybindings::SAFE_MODE_KEYS)
+        ),
         "Ardia takes the Safe Mode chord before the focused page sees it"
     );
     opened.settle(cx);
@@ -1201,7 +1206,9 @@ fn window_root_wrap_prepend_append_and_replace_compose_around_the_stock_chrome(
     );
     assert_eq!(owner_of(cx, PAGE_A), None);
 
-    opened.visual(cx).simulate_keystrokes(ardia_ui::keybindings::SAFE_MODE_KEYS);
+    opened
+        .visual(cx)
+        .simulate_keystrokes(ardia_ui::keybindings::SAFE_MODE_KEYS);
     opened.settle(cx);
     for gone in ["zen-root", "wrap-frame", "root-behind", "root-hud"] {
         assert!(opened.bounds(cx, gone).is_none(), "Safe Mode hides {gone}");
@@ -1627,7 +1634,9 @@ fn safe_mode_hides_dock_panels_and_unmuting_brings_them_back(cx: &mut TestAppCon
     let (_, chat) = panel(cx, DockEdge::Right, "chat");
     opened.settle(cx);
     assert!(opened.bounds(cx, "dock-rail-right").is_some());
-    opened.visual(cx).simulate_keystrokes(ardia_ui::keybindings::SAFE_MODE_KEYS);
+    opened
+        .visual(cx)
+        .simulate_keystrokes(ardia_ui::keybindings::SAFE_MODE_KEYS);
     opened.settle(cx);
     assert!(opened.bounds(cx, "dock-rail-right").is_none());
     assert!(cx.read(|cx| chrome_slots::is_muted(SlotId::DockRight, cx)));
