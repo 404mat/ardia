@@ -213,6 +213,32 @@ fn recovery_interceptor(window: &Window, cx: &mut Context<BrowserWindowView>) ->
     })
 }
 
+fn plugin_key_interceptor(
+    window: &Window,
+    window_id: WindowId,
+    cx: &mut Context<BrowserWindowView>,
+) -> Subscription {
+    let me = window.window_handle().window_id();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if event.is_held
+            || window.window_handle().window_id() != me
+            || !crate::keybindings::plugins::has_live_bindings(cx)
+        {
+            return;
+        }
+        let stroke = crate::keybindings::plugins::Stroke::from_keystroke(&event.keystroke);
+        if crate::keybindings::plugins::dispatch_live_in(
+            Some(me),
+            stroke,
+            crate::sidebar::motion_clock::now(),
+            crate::chrome_slots::private_window(window_id.as_str()),
+            cx,
+        ) {
+            cx.stop_propagation();
+        }
+    })
+}
+
 fn recover_chrome(window: &mut Window, cx: &mut App) -> bool {
     let recovered = crate::chrome_slots::recover(cx);
     if recovered {
@@ -378,6 +404,11 @@ impl BrowserWindowView {
                 this.sync_theme_key_look(window, cx)
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                crate::keybindings::plugins::note_window_activation(
+                    window.window_handle().window_id(),
+                    window.is_window_active(),
+                    cx,
+                );
                 if !window.is_window_active()
                     && crate::sidebar::tab_switcher::is_open(this.window_id.as_str())
                 {
@@ -401,6 +432,7 @@ impl BrowserWindowView {
             }),
         ];
         subscriptions.push(recovery_interceptor(window, cx));
+        subscriptions.push(plugin_key_interceptor(window, window_id.clone(), cx));
         for handle in &toast_focus {
             subscriptions.push(cx.on_focus_in(handle, window, |this, window, cx| {
                 this.toast_focus_changed(window, cx)
@@ -4431,10 +4463,11 @@ impl BrowserWindowView {
             self.focused_viewport = None;
         }
         self.forget_viewport_focus_if_active_changed();
-        if mounted != self.mounted_viewports {
+        let awake = crate::window::viewports::awake(me, &mounted, window.viewport_size());
+        if awake != self.mounted_viewports {
             self.host
-                .set_mounted_viewports(self.window_id.clone(), mounted.clone());
-            self.mounted_viewports = mounted;
+                .set_mounted_viewports(self.window_id.clone(), awake.clone());
+            self.mounted_viewports = awake;
         }
         let background = self.look.p.card;
         let mut views = HashMap::new();
@@ -5234,10 +5267,10 @@ impl BrowserWindowView {
             cx,
         );
         let plugin_room = if page_full { 0.0 } else { plugin_room };
-        let mut dock_plans = if page_full || private {
+        let mut dock_plans = if page_full {
             Vec::new()
         } else {
-            crate::window::dock_rails::plan(&browser.docks)
+            crate::window::dock_rails::plan(&browser.docks, private)
         };
         if stock_shown && !dock_plans.is_empty() {
             crate::window::dock_rails::reserve(

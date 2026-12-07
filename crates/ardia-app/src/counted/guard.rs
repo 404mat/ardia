@@ -120,6 +120,8 @@ const REVIEWED: &[(&str, &str)] = &[
     ("plugins/process.rs spawn thread", "per-event"),
     ("plugins/process.rs spawn thread", "per-event"),
     ("plugins/service.rs stop_process_if thread", "no-telemetry"),
+    ("plugins/v3/mod.rs install_ui executor", "no-telemetry"),
+    ("plugins/v3/ui.rs install executor", "per-event"),
     (
         "plugins/service/program_links.rs queue_program_job thread",
         "token-captured",
@@ -310,6 +312,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("page_window_drag.rs queued", "data"),
     ("plugins/service.rs commits", "token-captured"),
     ("plugins/service.rs outbox", "token-captured"),
+    ("plugins/v3/host/cdp.rs closed_unseen", "data"),
     ("power_up.rs frames", "data"),
     ("program_control.rs queue", "token-captured"),
     ("strip_follow.rs echoes", "data"),

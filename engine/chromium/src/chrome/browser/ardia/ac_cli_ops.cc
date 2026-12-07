@@ -116,6 +116,51 @@ bool CliRefusedUrl(const GURL& url) {
          url.SchemeIs("devtools") || url.SchemeIs("chrome-search");
 }
 
+bool CliPluginRefusedUrl(const GURL& url) {
+  GURL current = url;
+  for (int depth = 0; depth < 8; ++depth) {
+    if (current.SchemeIs("blob") && current.spec().size() > 5) {
+      current = GURL(current.spec().substr(5));
+      if (current.SchemeIsFile()) {
+        return true;
+      }
+      continue;
+    }
+    if (current.SchemeIs("filesystem") && current.spec().size() > 11) {
+      current = GURL(current.spec().substr(11));
+      if (current.SchemeIsFile()) {
+        return true;
+      }
+      continue;
+    }
+    return CliRefusedUrl(current) || current.SchemeIs("ardia") ||
+           current.SchemeIs("chrome-native") ||
+           current.SchemeIs("chrome-extension") ||
+           current.SchemeIs("view-source");
+  }
+  return true;
+}
+
+bool CliShowsPluginRefusedUrl(content::WebContents* contents) {
+  if (!contents || contents->IsBeingDestroyed()) {
+    return false;
+  }
+  if (CliPluginRefusedUrl(contents->GetLastCommittedURL()) ||
+      CliPluginRefusedUrl(contents->GetVisibleURL())) {
+    return true;
+  }
+  bool refused = false;
+  contents->GetPrimaryMainFrame()->ForEachRenderFrameHostWithAction(
+      [&](content::RenderFrameHost* frame) {
+        if (CliPluginRefusedUrl(frame->GetLastCommittedURL())) {
+          refused = true;
+          return content::RenderFrameHost::FrameIterationAction::kStop;
+        }
+        return content::RenderFrameHost::FrameIterationAction::kContinue;
+      });
+  return refused;
+}
+
 bool CliFrameRefused(content::RenderFrameHost* frame) {
   if (!frame || frame->GetBrowserContext()->IsOffTheRecord() ||
       frame->GetWebUI() || CliRefusedUrl(frame->GetLastCommittedURL())) {
@@ -139,6 +184,26 @@ bool CliAnyFrameRefused(content::WebContents* contents) {
         return content::RenderFrameHost::FrameIterationAction::kContinue;
       });
   return refused;
+}
+
+bool CliShowsLocalFile(content::WebContents* contents) {
+  if (!contents || contents->IsBeingDestroyed()) {
+    return false;
+  }
+  if (contents->GetLastCommittedURL().SchemeIsFile() ||
+      contents->GetVisibleURL().SchemeIsFile()) {
+    return true;
+  }
+  bool local = false;
+  contents->GetPrimaryMainFrame()->ForEachRenderFrameHostWithAction(
+      [&](content::RenderFrameHost* frame) {
+        if (frame->GetLastCommittedURL().SchemeIsFile()) {
+          local = true;
+          return content::RenderFrameHost::FrameIterationAction::kStop;
+        }
+        return content::RenderFrameHost::FrameIterationAction::kContinue;
+      });
+  return local;
 }
 
 std::optional<std::string> CliTabRefusal(content::WebContents* contents) {

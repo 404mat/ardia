@@ -445,11 +445,13 @@ pub fn mounted_in<'a>(
     window: &'a WindowId,
     tabs: &'a [TabId],
 ) -> impl Iterator<Item = &'a TabId> + 'a {
-    tabs.iter().filter(move |tab| {
-        state
-            .tab(tab.as_str())
-            .is_some_and(|listed| listed.window_id == *window)
-    })
+    tabs.iter()
+        .filter(move |tab| {
+            state
+                .tab(tab.as_str())
+                .is_some_and(|listed| listed.window_id == *window)
+        })
+        .take(ardia_ui::window::viewports::MAX_VIEWPORTS_PER_WINDOW)
 }
 
 pub fn shown_or_mounted(

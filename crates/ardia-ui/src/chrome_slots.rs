@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use ardia_state::docks::DockEdge;
+use ardia_state::docks::{DockEdge, valid_panel_id};
 use gpui::{
     AnyElement, AnyView, App, Bounds, Element, ElementId, Global, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, SharedString, Styled, Window,
@@ -206,6 +206,7 @@ pub struct SlotTable {
     revisions: [u64; SLOT_COUNT],
     muted: [bool; SLOT_COUNT],
     panels: [Vec<PanelEntry>; 4],
+    private_owners: Vec<SharedString>,
 }
 
 impl Default for SlotTable {
@@ -215,6 +216,7 @@ impl Default for SlotTable {
             revisions: [0; SLOT_COUNT],
             muted: [false; SLOT_COUNT],
             panels: std::array::from_fn(|_| Vec::new()),
+            private_owners: Vec::new(),
         }
     }
 }
@@ -257,6 +259,17 @@ impl SlotTable {
         self.entries[slot.index()]
             .iter()
             .find(|entry| entry.contribution.mode == Composition::Replace)
+    }
+
+    fn allows_private(&self, owner: &SharedString) -> bool {
+        self.private_owners.contains(owner)
+    }
+
+    fn private_entries(&self, slot: SlotId) -> bool {
+        slot != SlotId::WindowRoot
+            && self.entries[slot.index()]
+                .iter()
+                .any(|entry| self.allows_private(&entry.contribution.owner))
     }
 }
 
@@ -397,6 +410,149 @@ fn next_id(cx: &mut App) -> u64 {
 
 pub const MAX_SLOT_CONTRIBUTIONS: usize = 1024;
 pub const MAX_DOCK_PANEL_REGISTRATIONS: usize = 256;
+pub const MAX_OWNER_BYTES: usize = 128;
+pub const MAX_PANEL_TITLE_BYTES: usize = 256;
+
+pub fn valid_owner(owner: &str) -> bool {
+    !owner.is_empty() && owner.len() <= MAX_OWNER_BYTES && !owner.chars().any(char::is_control)
+}
+
+pub fn valid_panel_title(title: &str) -> bool {
+    title.len() <= MAX_PANEL_TITLE_BYTES && !title.chars().any(char::is_control)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SlotPolicy {
+    pub window_root: bool,
+    pub ui_overrides: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Owner,
+    PanelId,
+    PanelTitle,
+    WindowRoot,
+    Overrides,
+    Full,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Refusal::Owner => "the owner must be 1 to 128 bytes with no control characters",
+            Refusal::PanelId => {
+                "a dock panel id must be 1 to 128 bytes with no spaces or control characters"
+            }
+            Refusal::PanelTitle => {
+                "a dock panel title must be at most 256 bytes with no control characters"
+            }
+            Refusal::WindowRoot => "window.root needs the Window Root grant",
+            Refusal::Overrides => "wrap and replace need the UI Overrides grant",
+            Refusal::Full => {
+                "chrome registrations are full or the panel id belongs to another owner"
+            }
+        })
+    }
+}
+
+fn refused(why: Refusal) -> SlotHandle {
+    log::warn!(target: "ardia_ui::chrome_slots", "refused a chrome registration: {why}");
+    ardia_telemetry::counts::count("chrome_slots_refused");
+    SlotHandle { id: 0 }
+}
+
+pub fn check_contribution(contribution: &Contribution, policy: SlotPolicy) -> Result<(), Refusal> {
+    if !valid_owner(&contribution.owner) {
+        return Err(Refusal::Owner);
+    }
+    if contribution.slot == SlotId::WindowRoot && !policy.window_root {
+        return Err(Refusal::WindowRoot);
+    }
+    if matches!(contribution.mode, Composition::Wrap | Composition::Replace) && !policy.ui_overrides
+    {
+        return Err(Refusal::Overrides);
+    }
+    Ok(())
+}
+
+pub fn check_panel(panel: &DockPanel) -> Result<(), Refusal> {
+    if !valid_owner(&panel.owner) {
+        return Err(Refusal::Owner);
+    }
+    if !valid_panel_id(&panel.id) {
+        return Err(Refusal::PanelId);
+    }
+    if !valid_panel_title(&panel.title) {
+        return Err(Refusal::PanelTitle);
+    }
+    Ok(())
+}
+
+pub fn register_checked(
+    contribution: Contribution,
+    policy: SlotPolicy,
+    cx: &mut App,
+) -> Result<SlotHandle, Refusal> {
+    check_contribution(&contribution, policy)?;
+    let handle = register(contribution, cx);
+    if handle.id == 0 {
+        return Err(Refusal::Full);
+    }
+    Ok(handle)
+}
+
+pub fn register_dock_panel_checked(
+    edge: DockEdge,
+    panel: DockPanel,
+    cx: &mut App,
+) -> Result<SlotHandle, Refusal> {
+    check_panel(&panel)?;
+    let handle = register_dock_panel(edge, panel, cx);
+    if handle.id == 0 {
+        return Err(Refusal::Full);
+    }
+    Ok(handle)
+}
+
+pub fn allow_private_windows(owner: &str, allowed: bool, cx: &mut App) -> bool {
+    if !valid_owner(owner) {
+        return false;
+    }
+    let owner = SharedString::from(owner.to_owned());
+    edit(cx, |table| {
+        let known = table.private_owners.iter().position(|kept| *kept == owner);
+        match (allowed, known) {
+            (true, None) => table.private_owners.push(owner),
+            (false, Some(at)) => {
+                table.private_owners.swap_remove(at);
+            }
+            _ => return false,
+        }
+        for revision in table.revisions.iter_mut() {
+            *revision += 1;
+        }
+        true
+    })
+}
+
+pub fn owner_registrations(owner: &str, cx: &App) -> usize {
+    cx.try_global::<Registry>().map_or(0, |registry| {
+        let table = &registry.table;
+        table
+            .entries
+            .iter()
+            .flatten()
+            .filter(|entry| entry.contribution.owner.as_ref() == owner)
+            .count()
+            + table
+                .panels
+                .iter()
+                .flatten()
+                .filter(|entry| entry.panel.owner.as_ref() == owner)
+                .count()
+    })
+}
 
 fn contribution_count(cx: &App) -> usize {
     cx.try_global::<Registry>().map_or(0, |registry| {
@@ -417,6 +573,9 @@ fn capped() -> SlotHandle {
 }
 
 pub fn register(contribution: Contribution, cx: &mut App) -> SlotHandle {
+    if !valid_owner(&contribution.owner) {
+        return refused(Refusal::Owner);
+    }
     if contribution_count(cx) >= MAX_SLOT_CONTRIBUTIONS {
         return capped();
     }
@@ -432,6 +591,9 @@ pub fn register(contribution: Contribution, cx: &mut App) -> SlotHandle {
 }
 
 pub fn register_dock_panel(edge: DockEdge, panel: DockPanel, cx: &mut App) -> SlotHandle {
+    if let Err(why) = check_panel(&panel) {
+        return refused(why);
+    }
     let (foreign, replaces) = cx
         .try_global::<Registry>()
         .map_or((false, false), |registry| {
@@ -600,6 +762,21 @@ pub fn contributed(slot: SlotId) -> bool {
     with_table(|table| table.contributed(slot)).unwrap_or(false)
 }
 
+pub fn contributed_in(slot: SlotId, private: bool) -> bool {
+    with_table(|table| table.contributed(slot) && (!private || table.private_entries(slot)))
+        .unwrap_or(false)
+}
+
+pub fn private_allowed(owner: &str) -> bool {
+    with_table(|table| {
+        table
+            .private_owners
+            .iter()
+            .any(|kept| kept.as_ref() == owner)
+    })
+    .unwrap_or(false)
+}
+
 pub fn replaced(slot: SlotId) -> bool {
     with_table(|table| table.replacer(slot).is_some()).unwrap_or(false)
 }
@@ -617,6 +794,13 @@ pub fn has_dock_panels() -> bool {
 }
 
 pub fn shown_dock_panels(docks: &ardia_state::docks::Docks) -> Vec<(DockEdge, DockPanel)> {
+    shown_dock_panels_in(docks, false)
+}
+
+pub fn shown_dock_panels_in(
+    docks: &ardia_state::docks::Docks,
+    private: bool,
+) -> Vec<(DockEdge, DockPanel)> {
     with_table(|table| {
         DockEdge::ALL
             .into_iter()
@@ -625,6 +809,7 @@ pub fn shown_dock_panels(docks: &ardia_state::docks::Docks) -> Vec<(DockEdge, Do
                     .iter()
                     .map(move |entry| (home, entry))
             })
+            .filter(|(_, entry)| !private || table.allows_private(&entry.panel.owner))
             .filter(|(_, entry)| !docks.is_removed(&entry.panel.id))
             .map(|(home, entry)| (docks.edge_of(&entry.panel.id).unwrap_or(home), entry))
             .filter(|(edge, _)| !table.muted[SlotId::dock(*edge).index()])
@@ -672,16 +857,24 @@ pub fn compose_covered(
     let Some(table) = table else {
         return default();
     };
-    if private_window(window) {
+    let private = private_window(window);
+    if private && !table.private_entries(slot) {
         return default();
     }
     let context = SlotContext { slot, window, key };
-    let entries = &table.entries[slot.index()];
+    let entries: Vec<&Entry> = table.entries[slot.index()]
+        .iter()
+        .filter(|entry| !private || table.allows_private(&entry.contribution.owner))
+        .collect();
     let covered = |element: AnyElement| match cover {
         Some(cover) => cover(element),
         None => element,
     };
-    let mut base = match table.replacer(slot) {
+    let replacer = entries
+        .iter()
+        .copied()
+        .find(|entry| entry.contribution.mode == Composition::Replace);
+    let mut base = match replacer {
         Some(entry) => {
             let inner = default();
             covered(guarded(&entry.contribution.owner, || {
@@ -693,6 +886,7 @@ pub fn compose_covered(
     for entry in entries
         .iter()
         .rev()
+        .copied()
         .filter(|entry| entry.contribution.mode == Composition::Wrap)
     {
         base = covered(guarded(&entry.contribution.owner, || {
@@ -701,10 +895,12 @@ pub fn compose_covered(
     }
     let mut before = entries
         .iter()
+        .copied()
         .filter(|entry| entry.contribution.mode == Composition::Prepend)
         .peekable();
     let mut after = entries
         .iter()
+        .copied()
         .filter(|entry| entry.contribution.mode == Composition::Append)
         .peekable();
     if before.peek().is_none() && after.peek().is_none() {
@@ -1360,6 +1556,194 @@ mod tests {
             }
             assert_eq!(contribution_count(cx), 0);
             assert_eq!(dock_panel_count(cx), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn plugin_registrations_need_their_grants(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let root =
+                || Contribution::new("p", SlotId::WindowRoot, Composition::Replace, label("root"));
+            assert_eq!(
+                register_checked(root(), SlotPolicy::default(), cx).unwrap_err(),
+                Refusal::WindowRoot
+            );
+            assert_eq!(
+                register_checked(
+                    root(),
+                    SlotPolicy {
+                        window_root: true,
+                        ..SlotPolicy::default()
+                    },
+                    cx
+                )
+                .unwrap_err(),
+                Refusal::Overrides,
+                "replacing the root also needs UI overrides"
+            );
+            let overlay =
+                Contribution::new("p", SlotId::WindowRoot, Composition::Append, label("hud"));
+            assert_eq!(
+                register_checked(overlay, SlotPolicy::default(), cx).unwrap_err(),
+                Refusal::WindowRoot,
+                "even an overlay on window.root needs the grant"
+            );
+            let wrap = Contribution::new("p", SlotId::ToolbarRoot, Composition::Wrap, label("w"));
+            assert_eq!(
+                register_checked(wrap, SlotPolicy::default(), cx).unwrap_err(),
+                Refusal::Overrides
+            );
+            let granted = register_checked(
+                root(),
+                SlotPolicy {
+                    window_root: true,
+                    ui_overrides: true,
+                },
+                cx,
+            )
+            .expect("both grants let it replace the root");
+            assert!(replaced(SlotId::WindowRoot));
+            let append =
+                Contribution::new("p", SlotId::SidebarFooter, Composition::Append, label("a"));
+            let plain = register_checked(append, SlotPolicy::default(), cx).unwrap();
+            assert_eq!(owner_registrations("p", cx), 2);
+            assert!(granted.dispose(cx));
+            assert!(plain.dispose(cx));
+            assert_eq!(owner_registrations("p", cx), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn owners_panel_ids_and_titles_are_validated_at_registration(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let long = "o".repeat(MAX_OWNER_BYTES + 1);
+            let too_long =
+                Contribution::new(long, SlotId::SidebarFooter, Composition::Append, label("x"));
+            assert_eq!(register(too_long, cx).id(), 0);
+            let empty =
+                Contribution::new("", SlotId::SidebarFooter, Composition::Append, label("x"));
+            assert_eq!(
+                register_checked(empty, SlotPolicy::default(), cx).unwrap_err(),
+                Refusal::Owner
+            );
+            let mut spaced = panel("has space", cx);
+            assert_eq!(
+                register_dock_panel(DockEdge::Left, spaced.clone(), cx).id(),
+                0
+            );
+            spaced.id = "x".repeat(200).into();
+            assert_eq!(
+                register_dock_panel_checked(DockEdge::Left, spaced, cx).unwrap_err(),
+                Refusal::PanelId
+            );
+            let mut titled = panel("ok", cx);
+            titled.title = "t".repeat(MAX_PANEL_TITLE_BYTES + 1).into();
+            assert_eq!(
+                register_dock_panel_checked(DockEdge::Left, titled.clone(), cx).unwrap_err(),
+                Refusal::PanelTitle
+            );
+            titled.title = "Bad\ntitle".into();
+            assert_eq!(
+                register_dock_panel_checked(DockEdge::Left, titled.clone(), cx).unwrap_err(),
+                Refusal::PanelTitle
+            );
+            titled.title = "Fine".into();
+            titled.owner = "o".repeat(MAX_OWNER_BYTES + 1).into();
+            assert_eq!(
+                register_dock_panel_checked(DockEdge::Left, titled, cx).unwrap_err(),
+                Refusal::Owner
+            );
+            assert!(!has_dock_panels());
+        });
+    }
+
+    #[gpui::test]
+    fn private_windows_show_only_owners_the_user_allowed(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let rendered = Rc::new(Cell::new(0));
+            let counter = Rc::clone(&rendered);
+            let handle = register(
+                Contribution::new(
+                    "p",
+                    SlotId::SidebarFooter,
+                    Composition::Append,
+                    move |_, _| {
+                        counter.set(counter.get() + 1);
+                        div().into_any_element()
+                    },
+                ),
+                cx,
+            );
+            let shown = |window: &str| {
+                let before = rendered.get();
+                let _ = compose(SlotId::SidebarFooter, window, None, || {
+                    div().into_any_element()
+                });
+                rendered.get() > before
+            };
+            note_private_window("private-w", true);
+            assert!(shown("normal-w"));
+            assert!(
+                !shown("private-w"),
+                "private windows hide plugin chrome by default"
+            );
+            assert!(allow_private_windows("p", true, cx));
+            assert!(
+                shown("private-w"),
+                "the user turned Private Windows on for this plugin"
+            );
+            assert!(allow_private_windows("p", false, cx));
+            assert!(!shown("private-w"));
+            note_private_window("private-w", false);
+            assert!(handle.dispose(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn private_windows_dock_only_panels_whose_owner_has_the_grant(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let granted = register_dock_panel(
+                DockEdge::Right,
+                DockPanel {
+                    id: "granted.chat".into(),
+                    title: "Chat".into(),
+                    owner: "plugin:granted".into(),
+                    view: cx.new(|_| Blank).into(),
+                },
+                cx,
+            );
+            let withheld = register_dock_panel(
+                DockEdge::Left,
+                DockPanel {
+                    id: "withheld.files".into(),
+                    title: "Files".into(),
+                    owner: "plugin:withheld".into(),
+                    view: cx.new(|_| Blank).into(),
+                },
+                cx,
+            );
+            let docks = ardia_state::docks::Docks::default();
+            let ids = |private: bool| -> Vec<String> {
+                shown_dock_panels_in(&docks, private)
+                    .into_iter()
+                    .map(|(_, panel)| panel.id.to_string())
+                    .collect()
+            };
+            assert_eq!(ids(false).len(), 2, "normal windows show every panel");
+            assert!(
+                ids(true).is_empty(),
+                "no grant, no panel in a private window"
+            );
+            assert!(!private_allowed("plugin:granted"));
+            assert!(allow_private_windows("plugin:granted", true, cx));
+            assert!(private_allowed("plugin:granted"));
+            assert!(!private_allowed("plugin:withheld"));
+            assert_eq!(ids(true), vec!["granted.chat".to_owned()]);
+            assert_eq!(ids(false).len(), 2);
+            assert!(allow_private_windows("plugin:granted", false, cx));
+            assert!(ids(true).is_empty());
+            assert!(granted.dispose(cx));
+            assert!(withheld.dispose(cx));
         });
     }
 

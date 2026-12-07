@@ -20,6 +20,7 @@ ardia-engine.workspace = true
 ardia-ui.workspace = true
 ardia-telemetry.workspace = true
 ardia-profile.workspace = true
+ardia-shell.workspace = true
 ardia-import-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
@@ -54,6 +55,9 @@ hmac = "0.12"
 hkdf = "0.12"
 md-5 = "0.10"
 libc = "0.2"
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
 
 
 [target.'cfg(target_os = "macos")'.dependencies]

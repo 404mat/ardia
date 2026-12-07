@@ -3,7 +3,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use ardia_state::shortcuts::Modifiers;
-use gpui::Global;
+use gpui::{App, Global};
 
 pub const CHORD_TIMEOUT: Duration = Duration::from_millis(1200);
 pub const MAX_CHORD_LEN: usize = 4;
@@ -232,6 +232,142 @@ pub fn forget_recovery_watch(window: gpui::WindowId) {
     WINDOW_WATCHES.with_borrow_mut(|watches| watches.remove(&window));
 }
 
+pub const LIVE_CONTEXTS: &[&str] = &["browser"];
+
+pub type CommandSink = std::rc::Rc<dyn Fn(&str, &str, &mut App)>;
+
+#[derive(Default)]
+pub struct PluginCommandSink(pub Option<CommandSink>);
+
+impl Global for PluginCommandSink {}
+
+pub fn set_command_sink(sink: Option<CommandSink>, cx: &mut App) {
+    cx.set_global(PluginCommandSink(sink));
+}
+
+pub fn has_live_bindings(cx: &App) -> bool {
+    cx.try_global::<PluginKeymapRegistry>()
+        .is_some_and(|registry| !registry.is_empty())
+}
+
+pub fn dispatch_live(stroke: Stroke, now: Instant, cx: &mut App) -> bool {
+    dispatch_live_in(None, stroke, now, false, cx)
+}
+
+pub fn timer_may_fire(
+    pending: Option<gpui::WindowId>,
+    origin: Option<gpui::WindowId>,
+    active: Option<gpui::WindowId>,
+) -> bool {
+    pending == origin && (origin.is_none() || active == origin)
+}
+
+pub fn note_window_activation(window: gpui::WindowId, active: bool, cx: &mut App) {
+    let left = cx
+        .try_global::<PluginKeymapRegistry>()
+        .is_some_and(|registry| registry.left_pending_window(window, active));
+    if left {
+        cx.global_mut::<PluginKeymapRegistry>().cancel();
+    }
+}
+
+pub type OwnerFilter = std::rc::Rc<dyn Fn(&str) -> bool>;
+
+pub fn private_window_owners() -> OwnerFilter {
+    std::rc::Rc::new(crate::chrome_slots::private_allowed)
+}
+
+pub fn dispatch_live_in(
+    origin: Option<gpui::WindowId>,
+    stroke: Stroke,
+    now: Instant,
+    private: bool,
+    cx: &mut App,
+) -> bool {
+    if !has_live_bindings(cx) {
+        return false;
+    }
+    let allowed = private.then(private_window_owners);
+    let (outcomes, timeout) = {
+        let registry = cx.global_mut::<PluginKeymapRegistry>();
+        if registry
+            .pending_window()
+            .is_some_and(|pending| Some(pending) != origin)
+        {
+            registry.cancel();
+        }
+        let outcomes = registry.feed_where(stroke, LIVE_CONTEXTS, now, allowed);
+        if registry.pending_since.is_some() {
+            registry.pending_window = origin;
+        }
+        (outcomes, registry.timeout())
+    };
+    let sink = cx
+        .try_global::<PluginCommandSink>()
+        .and_then(|sink| sink.0.clone());
+    let mut consumed = false;
+    let mut pending = false;
+    for outcome in outcomes {
+        match outcome {
+            KeyOutcome::Run { owner, command } => {
+                consumed = true;
+                ardia_telemetry::counts::count("plugin_shortcuts_fired");
+                if let Some(sink) = sink.as_ref() {
+                    sink(&owner, &command, cx);
+                }
+            }
+            KeyOutcome::Pending => {
+                consumed = true;
+                pending = true;
+            }
+            KeyOutcome::Unmatched | KeyOutcome::Reserved(_) => {}
+        }
+    }
+    if pending {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(timeout).await;
+            cx.update(|cx| {
+                if !cx.has_global::<PluginKeymapRegistry>() {
+                    return;
+                }
+                let active = cx.active_window().map(|handle| handle.window_id());
+                let registry = cx.global_mut::<PluginKeymapRegistry>();
+                if !timer_may_fire(registry.pending_window(), origin, active) {
+                    if registry.pending_window() == origin {
+                        registry.cancel();
+                    }
+                    return;
+                }
+                let outcome = registry.tick(now + timeout);
+                if let Some(KeyOutcome::Run { owner, command }) = outcome {
+                    ardia_telemetry::counts::count("plugin_shortcuts_fired");
+                    let sink = cx
+                        .try_global::<PluginCommandSink>()
+                        .and_then(|sink| sink.0.clone());
+                    if let Some(sink) = sink.as_ref() {
+                        sink(&owner, &command, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+    consumed
+}
+
+pub fn chord_starts_with_modifier(keys: &[Stroke]) -> bool {
+    keys.first().is_some_and(|first| {
+        first.mods.command
+            || first.mods.control
+            || first.mods.option
+            || (first.key.len() >= 2
+                && first.key.starts_with('f')
+                && first.key[1..]
+                    .parse::<u8>()
+                    .is_ok_and(|n| (1..=24).contains(&n)))
+    })
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KeyLayer {
     #[default]
@@ -418,8 +554,10 @@ pub struct PluginKeymapRegistry {
     pending: Vec<Stroke>,
     pending_since: Option<Instant>,
     pending_contexts: Vec<String>,
+    pending_window: Option<gpui::WindowId>,
     recovery: RecoveryWatch,
     timeout: Option<Duration>,
+    allowed: Option<OwnerFilter>,
 }
 
 impl Global for PluginKeymapRegistry {}
@@ -491,6 +629,22 @@ impl PluginKeymapRegistry {
         self.pending.clear();
         self.pending_since = None;
         self.pending_contexts.clear();
+        self.pending_window = None;
+    }
+
+    pub fn pending_window(&self) -> Option<gpui::WindowId> {
+        self.pending_since.and(self.pending_window)
+    }
+
+    pub fn left_pending_window(&self, window: gpui::WindowId, active: bool) -> bool {
+        let Some(origin) = self.pending_window() else {
+            return false;
+        };
+        if active {
+            origin != window
+        } else {
+            origin == window
+        }
     }
 
     fn best<'a>(
@@ -501,6 +655,11 @@ impl PluginKeymapRegistry {
     ) -> Option<&'a PluginBinding> {
         self.bindings
             .iter()
+            .filter(|(_, binding)| {
+                self.allowed
+                    .as_ref()
+                    .is_none_or(|allowed| allowed(&binding.owner))
+            })
             .filter(|(_, binding)| binding.active(contexts))
             .filter(|(_, binding)| {
                 if exact {
@@ -536,6 +695,7 @@ impl PluginKeymapRegistry {
         let keys = std::mem::take(&mut self.pending);
         let contexts = std::mem::take(&mut self.pending_contexts);
         self.pending_since = None;
+        self.pending_window = None;
         let contexts: Vec<&str> = contexts.iter().map(String::as_str).collect();
         Some(
             self.best(&contexts, &keys, true)
@@ -544,10 +704,25 @@ impl PluginKeymapRegistry {
     }
 
     pub fn feed(&mut self, stroke: Stroke, contexts: &[&str], now: Instant) -> Vec<KeyOutcome> {
+        self.feed_where(stroke, contexts, now, None)
+    }
+
+    pub fn feed_where(
+        &mut self,
+        stroke: Stroke,
+        contexts: &[&str],
+        now: Instant,
+        allowed: Option<OwnerFilter>,
+    ) -> Vec<KeyOutcome> {
         let timeout = self.timeout();
         if let Some(key) = self.recovery.note(&stroke, now, timeout) {
             self.cancel();
             return vec![KeyOutcome::Reserved(key)];
+        }
+        let switched = self.allowed.is_some() != allowed.is_some();
+        self.allowed = allowed;
+        if switched {
+            self.cancel();
         }
         let mut out = Vec::new();
         if let Some(timed_out) = self.tick(now) {
@@ -901,6 +1076,87 @@ mod tests {
             out.extend(registry.feed(Stroke::parse(stroke).unwrap(), contexts, now));
         }
         out
+    }
+
+    #[test]
+    fn a_private_window_passes_keys_through_unless_the_owner_has_the_grant() {
+        let mut registry = PluginKeymapRegistry::new();
+        let _ = registry
+            .register(PluginBinding::new("plugin:withheld", "w.go", "cmd-alt-g").unwrap())
+            .unwrap();
+        let _ = registry
+            .register(PluginBinding::new("plugin:granted", "g.chord", "ctrl-k ctrl-j").unwrap())
+            .unwrap();
+        let now = Instant::now();
+        let stroke = |keys: &str| Stroke::parse(keys).unwrap();
+        let only_granted: Option<OwnerFilter> =
+            Some(std::rc::Rc::new(|owner: &str| owner == "plugin:granted"));
+        assert_eq!(
+            registry.feed_where(stroke("cmd-alt-g"), &[], now, only_granted.clone()),
+            vec![KeyOutcome::Unmatched],
+            "the keystroke falls through, unconsumed"
+        );
+        assert_eq!(
+            registry.feed_where(stroke("ctrl-k"), &[], now, only_granted.clone()),
+            vec![KeyOutcome::Pending]
+        );
+        assert_eq!(
+            registry.feed_where(stroke("ctrl-j"), &[], now, only_granted.clone()),
+            vec![KeyOutcome::Run {
+                owner: "plugin:granted".into(),
+                command: "g.chord".into()
+            }]
+        );
+        assert_eq!(
+            registry.feed(stroke("cmd-alt-g"), &[], now),
+            vec![KeyOutcome::Run {
+                owner: "plugin:withheld".into(),
+                command: "w.go".into()
+            }],
+            "normal windows still run it"
+        );
+        assert_eq!(
+            registry.feed(stroke("ctrl-k"), &[], now),
+            vec![KeyOutcome::Pending]
+        );
+        let outcomes = registry.feed_where(stroke("ctrl-j"), &[], now, only_granted);
+        assert!(
+            !outcomes.contains(&KeyOutcome::Pending),
+            "a chord started in another kind of window doesn't carry over: {outcomes:?}"
+        );
+        let nobody: Option<OwnerFilter> = Some(std::rc::Rc::new(|_: &str| false));
+        assert_eq!(
+            registry.feed_where(stroke("cmd-alt-g"), &[], now, nobody),
+            vec![KeyOutcome::Unmatched]
+        );
+    }
+
+    #[test]
+    fn an_expired_normal_window_chord_never_fires_in_a_private_window() {
+        let mut registry = PluginKeymapRegistry::new();
+        for (command, keys) in [("w.prefix", "ctrl-k"), ("w.chord", "ctrl-k ctrl-j")] {
+            let _ = registry
+                .register(PluginBinding::new("plugin:withheld", command, keys).unwrap())
+                .unwrap();
+        }
+        let started = Instant::now();
+        let stroke = |keys: &str| Stroke::parse(keys).unwrap();
+        assert_eq!(
+            registry.feed(stroke("ctrl-k"), &[], started),
+            vec![KeyOutcome::Pending]
+        );
+        let later = started + registry.timeout() + Duration::from_millis(1);
+        let nobody: Option<OwnerFilter> = Some(std::rc::Rc::new(|_: &str| false));
+        assert_eq!(
+            registry.feed_where(stroke("a"), &[], later, nobody.clone()),
+            vec![KeyOutcome::Unmatched],
+            "the withheld binding doesn't run and the private keystroke passes through"
+        );
+        assert_eq!(registry.tick(later + registry.timeout()), None);
+        assert_eq!(
+            registry.feed_where(stroke("ctrl-k"), &[], later, nobody),
+            vec![KeyOutcome::Unmatched]
+        );
     }
 
     #[test]
@@ -1440,5 +1696,101 @@ mod tests {
             "conflicts() took {:?} on maxed-out scoped bindings",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn a_pending_chord_belongs_to_the_window_that_started_it() {
+        let normal = gpui::WindowId::from(1u64);
+        let private = gpui::WindowId::from(2u64);
+        assert!(timer_may_fire(Some(normal), Some(normal), Some(normal)));
+        assert!(!timer_may_fire(Some(normal), Some(normal), Some(private)));
+        assert!(!timer_may_fire(Some(normal), Some(normal), None));
+        assert!(!timer_may_fire(Some(private), Some(normal), Some(normal)));
+        assert!(!timer_may_fire(None, Some(normal), Some(normal)));
+        assert!(timer_may_fire(None, None, None));
+
+        let mut registry = PluginKeymapRegistry::new();
+        let _ = registry
+            .register(PluginBinding::new("plugin:keys", "k.chord", "ctrl-k ctrl-j").unwrap())
+            .unwrap();
+        let now = Instant::now();
+        assert_eq!(
+            press(&mut registry, "ctrl-k", LIVE_CONTEXTS, now),
+            vec![KeyOutcome::Pending]
+        );
+        registry.pending_window = Some(normal);
+        assert_eq!(registry.pending_window(), Some(normal));
+        assert!(!registry.left_pending_window(normal, true));
+        assert!(registry.left_pending_window(private, true));
+        assert!(registry.left_pending_window(normal, false));
+        assert!(!registry.left_pending_window(private, false));
+        assert_eq!(
+            registry.tick(now + CHORD_TIMEOUT),
+            Some(KeyOutcome::Unmatched)
+        );
+        assert_eq!(registry.pending_window(), None);
+    }
+
+    #[gpui::test]
+    fn a_chord_left_pending_never_fires_after_another_window_takes_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fired = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = std::rc::Rc::clone(&fired);
+        let normal = gpui::WindowId::from(1u64);
+        let private = gpui::WindowId::from(2u64);
+        cx.update(|cx| {
+            let mut registry = PluginKeymapRegistry::new();
+            let _ = registry
+                .register(PluginBinding::new("plugin:keys", "k.go", "ctrl-k").unwrap())
+                .unwrap();
+            let _ = registry
+                .register(PluginBinding::new("plugin:keys", "k.chord", "ctrl-k ctrl-j").unwrap())
+                .unwrap();
+            cx.set_global(registry);
+            set_command_sink(
+                Some(std::rc::Rc::new(move |_: &str, _: &str, _: &mut App| {
+                    seen.set(seen.get() + 1)
+                })),
+                cx,
+            );
+            assert!(dispatch_live_in(
+                Some(normal),
+                Stroke::parse("ctrl-k").unwrap(),
+                Instant::now(),
+                false,
+                cx,
+            ));
+            assert_eq!(
+                cx.global::<PluginKeymapRegistry>().pending_window(),
+                Some(normal)
+            );
+            note_window_activation(private, true, cx);
+            assert!(cx.global::<PluginKeymapRegistry>().pending().is_empty());
+            assert_eq!(cx.global::<PluginKeymapRegistry>().pending_window(), None);
+        });
+        cx.executor().advance_clock(CHORD_TIMEOUT * 2);
+        cx.run_until_parked();
+        assert_eq!(fired.get(), 0, "the chord was dropped when focus moved");
+
+        cx.update(|cx| {
+            assert!(dispatch_live_in(
+                Some(normal),
+                Stroke::parse("ctrl-k").unwrap(),
+                Instant::now(),
+                false,
+                cx,
+            ));
+        });
+        cx.executor().advance_clock(CHORD_TIMEOUT * 2);
+        cx.run_until_parked();
+        assert_eq!(
+            fired.get(),
+            0,
+            "a timer whose window isn't the active one cancels instead of firing"
+        );
+        cx.update(|cx| {
+            assert!(cx.global::<PluginKeymapRegistry>().pending().is_empty());
+        });
     }
 }

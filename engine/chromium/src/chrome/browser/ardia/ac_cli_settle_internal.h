@@ -31,6 +31,7 @@ struct SettleArgs {
   int max_inflight = 0;
   bool idle = true;
   bool frame = true;
+  bool allow_file_pages = true;
 };
 
 struct SettleSummary {
@@ -50,6 +51,7 @@ struct SettleSummary {
   std::optional<int64_t> quiet_at_ms;
   int64_t idle_ms = 0;
   int64_t frame_ms = 0;
+  bool allow_file_pages = true;
 };
 
 inline constexpr size_t kMaxSettleRequests = 1024;

@@ -1202,6 +1202,14 @@ pub trait UiHost: Send + Sync + 'static {
         Vec::new()
     }
 
+    fn access_disclosures(&self) -> Vec<crate::plugins::disclosure::AccessDisclosure> {
+        Vec::new()
+    }
+
+    fn set_access_toggle(&self, change: crate::plugins::disclosure::AccessChange) {
+        let _ = change;
+    }
+
     fn plugin_folder(&self) -> Option<String> {
         None
     }

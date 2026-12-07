@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <string_view>
 #include <utility>
 #include "base/values.h"
 
@@ -8,9 +9,14 @@ class GURL {
   GURL() = default;
   explicit GURL(std::string spec) : spec_(std::move(spec)) {}
   const std::string& spec() const { return spec_; }
+  bool SchemeIs(std::string_view scheme) const {
+    return spec_.size() > scheme.size() && spec_[scheme.size()] == ':' &&
+           spec_.compare(0, scheme.size(), scheme) == 0;
+  }
   bool SchemeIsHTTPOrHTTPS() const {
     return spec_.starts_with("http://") || spec_.starts_with("https://");
   }
+  bool SchemeIsFile() const { return spec_.starts_with("file:"); }
  private:
   std::string spec_;
 };

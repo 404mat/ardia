@@ -32,3 +32,5 @@ jobs:
         run: node --test scripts/benchmarks/desktop/byte-ledger.test.mjs
       - name: Scripts run their main through symlinked paths
         run: node --test scripts/lib/entry-guards.test.mjs
+      - name: OpenCode Side Chat stops a send that hasn't spawned yet
+        run: node --test extras/plugins/opencode-sidechat/test/session.test.ts

@@ -15,8 +15,7 @@
 #include "base/types/expected.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
-
-class GURL;
+#include "url/gurl.h"
 
 namespace base {
 struct UnguessableToken {
@@ -31,6 +30,7 @@ class RenderFrameHost {
  public:
   enum class FrameIterationAction { kContinue, kSkipChildren, kStop };
   std::string token;
+  GURL url;
   RenderFrameHost* parent = nullptr;
   bool live = true;
   bool cross_process = false;
@@ -38,6 +38,7 @@ class RenderFrameHost {
   std::vector<base::OnceCallback<void(bool)>> visual_callbacks;
 
   base::UnguessableToken GetDevToolsFrameToken() const { return {token}; }
+  const GURL& GetLastCommittedURL() const { return url; }
   bool IsRenderFrameLive() const { return live; }
   RenderFrameHost* GetParentOrOuterDocument() const { return parent; }
   bool IsCrossProcessSubframe() const { return cross_process; }

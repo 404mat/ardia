@@ -98,7 +98,8 @@ void TabOp::TakeTree() {
   if (!contents || contents->IsBeingDestroyed()) {
     return Fail("the tab closed");
   }
-  if (std::optional<std::string> refused = CliTabRefusal(contents)) {
+  if (std::optional<std::string> refused =
+          CliReadRefusal(contents, args_.allow_file_pages)) {
     return Fail(*refused);
   }
   any_document_changed_ = false;
@@ -110,7 +111,8 @@ void TabOp::TakeTree() {
       content::HostZoomMap::GetZoomLevel(contents));
   scale_ = dsf * zoom;
   if (!probe_) {
-    LeasedProbe leased = TakePooledTabProbe(contents);
+    LeasedProbe leased = args_.allow_file_pages ? TakePooledTabProbe(contents)
+                                                : LeasedProbe();
     if (leased.probe) {
       ++CliCounts().probes_reused;
       auto_attach_ok_ = true;
@@ -136,7 +138,8 @@ void TabOp::GotModel(base::expected<PageModel, std::string> model) {
     }
     return Fail(model.error());
   }
-  if (std::optional<std::string> refused = CliTabRefusal(web_contents())) {
+  if (std::optional<std::string> refused =
+          CliReadRefusal(web_contents(), args_.allow_file_pages)) {
     return Fail(*refused);
   }
   model_ = std::move(model.value());
@@ -154,7 +157,9 @@ void TabOp::GotModel(base::expected<PageModel, std::string> model) {
 
 void TabOp::AttachProbe() {
   std::string error;
-  probe_ = CdpSession::Attach(web_contents(), CdpAccess{}, &error);
+  probe_ = CdpSession::Attach(
+      web_contents(), CdpAccess{.allow_file_pages = args_.allow_file_pages},
+      &error);
   if (!probe_) {
     return Fail(error);
   }
@@ -183,7 +188,8 @@ void TabOp::ProbeEvent(const std::string& method,
 }
 
 void TabOp::PolicyChanged() {
-  if (std::optional<std::string> refused = CliTabRefusal(web_contents())) {
+  if (std::optional<std::string> refused =
+          CliReadRefusal(web_contents(), args_.allow_file_pages)) {
     return Fail(*refused);
   }
   if (ModelFrameRefused()) {
@@ -317,7 +323,8 @@ void TabOp::Finish(Outcome outcome) {
   hits_.Use(nullptr, nullptr);
   reader_.reset();
   content::WebContents* contents = web_contents();
-  if (outcome.has_value() && auto_attach_ok_ && probe_ && probe_->attached() &&
+  if (outcome.has_value() && args_.allow_file_pages && auto_attach_ok_ &&
+      probe_ && probe_->attached() &&
       !any_document_changed_ && contents && !contents->IsBeingDestroyed() &&
       !CliTabRefusal(contents) && !CliAnyFrameRefused(contents) &&
       !ModelFrameRefused()) {
@@ -327,6 +334,9 @@ void TabOp::Finish(Outcome outcome) {
   }
   Observe(nullptr);
   if (outcome.has_value()) {
+    if (!args_.allow_file_pages) {
+      outcome.value().Set("allowFilePages", false);
+    }
     out_.Send(std::move(outcome.value()));
   } else {
     out_.Error(outcome.error());

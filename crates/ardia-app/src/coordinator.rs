@@ -492,6 +492,8 @@ pub struct AppCoordinator {
     pub(crate) signal: HostSignal,
     pub(crate) icon_disk: Option<crate::favicons::DiskCache>,
     pub(crate) plugins: Mutex<Option<Arc<crate::plugins::PluginService>>>,
+    pub(crate) plugins_v3: Mutex<Option<Arc<crate::plugins::v3::Manager>>>,
+    pub(crate) plugin_ui: Arc<crate::plugins::v3::ui::ChannelSink>,
     pub(crate) user_scripts: Mutex<Option<Arc<crate::user_scripts::UserScripts>>>,
     #[cfg(any(unix, windows))]
     control_socket: Mutex<ControlSocketSlot>,
@@ -619,6 +621,8 @@ impl AppCoordinator {
             store_subscription: Mutex::new(None),
             signal: HostSignal::new(),
             plugins: Mutex::new(None),
+            plugins_v3: Mutex::new(None),
+            plugin_ui: Arc::default(),
             user_scripts: Mutex::new(None),
             #[cfg(any(unix, windows))]
             control_socket: Mutex::new(ControlSocketSlot::default()),
@@ -767,6 +771,11 @@ impl AppCoordinator {
         if let Some(plugins) = plugins {
             plugins.stop_all();
         }
+        let programmable = self.plugins_v3.lock().take();
+        if let Some(programmable) = programmable {
+            programmable.shutdown();
+        }
+        self.plugin_ui.disconnect();
         self.stop_control_socket();
     }
 
@@ -1041,8 +1050,22 @@ impl AppCoordinator {
         );
         let config_dir = service.folders().config_dir.clone();
         *self.plugins.lock() = Some(service);
+        self.start_plugins_v3(data_dir, scratch);
         crate::config_problems::start(self);
         crate::config_theme::start(self, config_dir);
+    }
+
+    fn start_plugins_v3(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
+        let manager = crate::plugins::v3::create(self, data_dir, scratch);
+        let previous = self.plugins_v3.lock().replace(Arc::clone(&manager));
+        if let Some(previous) = previous {
+            previous.shutdown();
+        }
+        crate::plugins::v3::start_in_background(&manager);
+    }
+
+    pub fn plugins_v3(&self) -> Option<Arc<crate::plugins::v3::Manager>> {
+        self.plugins_v3.lock().clone()
     }
 
     pub fn start_plugins_async(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
@@ -1051,6 +1074,7 @@ impl AppCoordinator {
         service.begin_async_start();
         let config_dir = service.folders().config_dir.clone();
         *self.plugins.lock() = Some(service.clone());
+        self.start_plugins_v3(data_dir, scratch);
         crate::config_problems::start(self);
         crate::config_theme::start(self, config_dir);
         let bg_service = service.clone();
@@ -4556,10 +4580,13 @@ impl UiHost for AppCoordinator {
         self.mark_dirty();
     }
 
-    fn set_mounted_viewports(&self, window: WindowId, tabs: Vec<TabId>) {
+    fn set_mounted_viewports(&self, window: WindowId, mut tabs: Vec<TabId>) {
         if self.is_shutting_down() {
             return;
         }
+        let mut seen = std::collections::HashSet::new();
+        tabs.retain(|tab| seen.insert(tab.clone()));
+        tabs.truncate(ardia_ui::window::viewports::MAX_VIEWPORTS_PER_WINDOW);
         let mut bridge = self.bridge.lock();
         let known = bridge.mounted_viewports.get(&window);
         if known.map_or(tabs.is_empty(), |known| *known == tabs) {
@@ -5043,6 +5070,18 @@ impl UiHost for AppCoordinator {
     fn plugin_folder(&self) -> Option<String> {
         let service = self.plugins.lock().clone()?;
         Some(service.folders().user_root().to_string_lossy().into_owned())
+    }
+
+    fn access_disclosures(&self) -> Vec<ardia_ui::plugins::disclosure::AccessDisclosure> {
+        self.plugins_v3()
+            .map(|manager| manager.disclosures())
+            .unwrap_or_default()
+    }
+
+    fn set_access_toggle(&self, change: ardia_ui::plugins::disclosure::AccessChange) {
+        if let Some(manager) = self.plugins_v3() {
+            manager.set_toggle(&change.plugin, change.toggle, change.on, &change.reviewed);
+        }
     }
 
     fn turn_plugin_off(&self, name: String) {

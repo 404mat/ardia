@@ -275,12 +275,19 @@ void CdpSession::AgentHostClosed(content::DevToolsAgentHost* agent_host) {
 }
 
 bool CdpSession::MayAttachToURL(const GURL& url, bool is_webui) {
-  return !is_webui && !CliRefusedUrl(url);
+  return !is_webui && !CliRefusedUrl(url) &&
+         (access_.allow_file_pages ||
+          (!url.SchemeIsFile() && !CliPluginRefusedUrl(url)));
 }
 
 bool CdpSession::MayAttachToRenderFrameHost(
     content::RenderFrameHost* render_frame_host) {
-  return !CliFrameRefused(render_frame_host);
+  if (CliFrameRefused(render_frame_host)) {
+    return false;
+  }
+  return access_.allow_file_pages ||
+         (!render_frame_host->GetLastCommittedURL().SchemeIsFile() &&
+          !CliPluginRefusedUrl(render_frame_host->GetLastCommittedURL()));
 }
 
 bool CdpSession::IsTrusted() {

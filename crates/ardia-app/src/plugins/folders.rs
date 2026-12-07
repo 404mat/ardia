@@ -676,6 +676,9 @@ impl PluginFolders {
                 continue;
             }
             let folder = self.user_root().join(&name);
+            if super::v3::discovery::is_v3_folder(&folder) {
+                continue;
+            }
             let canonical = std::fs::canonicalize(&folder).unwrap_or(folder);
             let Ok(opened) = Folder::open_read_only(&canonical) else {
                 continue;

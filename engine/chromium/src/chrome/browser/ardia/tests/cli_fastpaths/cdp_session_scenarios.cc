@@ -14,8 +14,23 @@
 
 namespace ardia {
 
-bool CliRefusedUrl(const GURL&) {
-  return false;
+bool CliRefusedUrl(const GURL& url) {
+  return url.SchemeIs("chrome") || url.SchemeIs("chrome-untrusted") ||
+         url.SchemeIs("devtools") || url.SchemeIs("chrome-search");
+}
+
+bool CliPluginRefusedUrl(const GURL& url) {
+  if (url.SchemeIs("blob") && url.spec().size() > 5) {
+    GURL inner(url.spec().substr(5));
+    return inner.SchemeIsFile() || CliPluginRefusedUrl(inner);
+  }
+  if (url.SchemeIs("filesystem") && url.spec().size() > 11) {
+    GURL inner(url.spec().substr(11));
+    return inner.SchemeIsFile() || CliPluginRefusedUrl(inner);
+  }
+  return CliRefusedUrl(url) || url.SchemeIs("ardia") ||
+         url.SchemeIs("chrome-native") || url.SchemeIs("chrome-extension") ||
+         url.SchemeIs("view-source");
 }
 
 bool CliFrameRefused(content::RenderFrameHost*) {
@@ -310,12 +325,63 @@ void TestAggregateQueuedBudget() {
   content::DevToolsAgentHost::g_instance = nullptr;
 }
 
+void TestPluginCdpAttachmentRefusesPrivilegedUrls() {
+  content::WebContents wc;
+  content::DevToolsAgentHost host;
+  host.contents = &wc;
+  content::DevToolsAgentHost::g_instance = &host;
+
+  ardia::CdpAccess access;
+  access.allow_file_pages = false;
+  std::string err;
+  auto session = ardia::CdpSession::Attach(&wc, access, &err);
+  Check(session != nullptr && err.empty(), "plugin cdp session attaches");
+
+  Check(session->MayAttachToURL(GURL("https://example.com/"), false),
+        "allows normal https url");
+  Check(session->MayAttachToURL(GURL("data:text/html,hello"), false),
+        "allows embedded data document");
+  Check(session->MayAttachToURL(GURL("blob:https://example.com/1234"), false),
+        "allows web blob document");
+  Check(!session->MayAttachToURL(
+            GURL("blob:chrome-extension://abcdefghijklmnopabcdefghijklmnop/1"),
+            false),
+        "refuses extension blob document");
+  Check(!session->MayAttachToURL(
+            GURL("chrome-extension://abcdefghijklmnopabcdefghijklmnop/bg.html"),
+            false),
+        "refuses chrome-extension url for plugin sessions");
+  Check(!session->MayAttachToURL(GURL("ardia://settings"), false),
+        "refuses ardia url for plugin sessions");
+  Check(!session->MayAttachToURL(GURL("file:///etc/passwd"), false),
+        "refuses file url for plugin sessions");
+
+  content::RenderFrameHost ext_frame;
+  ext_frame.url =
+      GURL("chrome-extension://abcdefghijklmnopabcdefghijklmnop/bg.html");
+  Check(!session->MayAttachToRenderFrameHost(&ext_frame),
+        "refuses chrome-extension child frame for plugin sessions");
+  content::RenderFrameHost ardia_frame;
+  ardia_frame.url = GURL("ardia://settings");
+  Check(!session->MayAttachToRenderFrameHost(&ardia_frame),
+        "refuses ardia frame for plugin sessions");
+  content::RenderFrameHost web_frame;
+  web_frame.url = GURL("https://example.com/");
+  Check(session->MayAttachToRenderFrameHost(&web_frame),
+        "allows https frame for plugin sessions");
+
+  session.reset();
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+  content::DevToolsAgentHost::g_instance = nullptr;
+}
+
 }
 
 int main() {
   TestPreSinkEventPreserved();
   TestZeroCopyDropsAndDeliveries();
   TestAggregateQueuedBudget();
+  TestPluginCdpAttachmentRefusesPrivilegedUrls();
   std::cout << "cdp session fastpaths passed\n";
   return 0;
 }

@@ -2846,6 +2846,104 @@
         "crates/ardia-state/src/live/github_session.rs#parse_pulls_page_distinguishes_signed_out_from_extractor_errors"
       ],
       "detected": false
+    },
+    {
+      "id": "programmable-plugin:manifest",
+      "source": "plugin",
+      "guard": "A manifest 3 plugin.json is read with read_regular_capped (256 KiB, no symlink at the file) and parse checks every field: id is 1 to 64 lowercase letters, digits and dashes and must match its folder, entry paths (main, dock and slot views, worker modules) are relative .ts/.tsx/.js/.jsx paths with no .., ~, backslash, colon or control characters, capability detail lists hold at most 32 items of 256 bytes, webview origins must be http(s) origins, unknown capabilities are refused, docks/slots/shortcuts/commands are capped (8/32/64/64) and slots on window.root or in wrap/replace mode need windowRoot and uiOverrides declared. v2 discovery skips any folder whose plugin.json declares manifest 3 so the two runtimes never load the same folder. A plugin only runs once the user turns it on in its Access Disclosure Card, and grows back to off when its capability hash changes",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/manifest.rs#pub fn parse(",
+        "crates/ardia-app/src/plugins/v3/manifest.rs#pub fn valid_entry(",
+        "crates/ardia-app/src/plugins/v3/discovery.rs#pub fn is_v3_folder(",
+        "crates/ardia-app/src/plugins/folders.rs#is_v3_folder",
+        "crates/ardia-app/src/plugins/v3/grants.rs#pub fn effective(",
+        "crates/ardia-app/src/plugins/v3/grants.rs#pub fn needs_review("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:host-calls",
+      "source": "plugin",
+      "guard": "Every ardia/* host call from a plugin's QuickJS VM arrives as JSON already capped at MAX_HOST_ARGS_BYTES (4 MiB) and is type-checked by text_arg/number_arg/options_arg before use. ardia/process refuses to spawn unless the Subprocesses grant is on, caps 32 live processes, 1024 args of 128 KiB total, 256 env entries with no = or NUL, and holds every process in its own process group (watchdog plus PR_SET_PDEATHSIG on Linux) or a KILL_ON_JOB_CLOSE job object on Windows, all killed on disable, reload and app exit. ardia/net caps 64 open connections and 32 MB bodies, refuses header values with line breaks and only takes http(s) or ws(s) URLs. ardia/storage caps keys at 256 bytes and the store at 4 MB, ardia/secrets keeps secrets under a v3- namespace (an in-memory store in hidden and scratch instances), ardia/worker caps 8 workers and 1 MB messages, and blocking work runs on at most 16 I/O threads per plugin",
+      "checks": [
+        "crates/ardia-shell/src/host_module.rs#MAX_HOST_ARGS_BYTES",
+        "crates/ardia-app/src/plugins/v3/host/mod.rs#pub fn text_arg(",
+        "crates/ardia-app/src/plugins/v3/host/mod.rs#MAX_IO_THREADS",
+        "crates/ardia-app/src/plugins/v3/host/process.rs#SUBPROCESSES_OFF",
+        "crates/ardia-app/src/plugins/v3/host/process.rs#MAX_PROCESSES",
+        "crates/ardia-app/src/plugins/v3/host/net.rs#fn header_list(",
+        "crates/ardia-app/src/plugins/v3/host/storage.rs#MAX_STORE_BYTES",
+        "crates/ardia-app/src/plugins/v3/host/worker.rs#MAX_MESSAGE_BYTES"
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:chrome",
+      "source": "plugin",
+      "guard": "Plugin chrome registrations go through register_checked and register_dock_panel_checked: owners are 1 to 128 bytes with no control characters, dock panel ids pass valid_panel_id and titles are at most 256 bytes with no control characters, any window.root contribution needs the user's Window Root grant and wrap/replace need the UI Overrides grant, and contributions only reach private windows for owners the user allowed (never window.root). The main-thread applier keeps every handle, keymap and view per owner and release() disposes them all when the plugin stops",
+      "checks": [
+        "crates/ardia-ui/src/chrome_slots.rs#pub fn register_checked(",
+        "crates/ardia-ui/src/chrome_slots.rs#pub fn check_panel(",
+        "crates/ardia-ui/src/chrome_slots.rs#MAX_OWNER_BYTES",
+        "crates/ardia-ui/src/chrome_slots.rs#pub fn allow_private_windows(",
+        "crates/ardia-app/src/plugins/v3/ui.rs#pub fn release("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:webview",
+      "source": "plugin",
+      "guard": "A plugin's <WebView url> renders only when safe_webview_url accepts the URL (http and https with a host and no userinfo, or about:blank; file:, ardia:, javascript:, data:, blob: and every other about: page are refused) and, for plugin runtimes, webview_url_allowed matches it against the origins the manifest declared and the user approved; set_webview_provider wraps every provider with the same scheme check",
+      "checks": [
+        "crates/ardia-ui/src/shell_widgets.rs#pub fn safe_webview_url(",
+        "crates/ardia-ui/src/shell_widgets.rs#pub fn webview_url_allowed(",
+        "crates/ardia-ui/src/shell_widgets.rs#pub fn set_webview_provider("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:tab-viewport",
+      "source": "plugin",
+      "guard": "<TabViewport> renders a live tab only for plugins the user granted Show Tabs in Its Panels, never in private windows, at most MAX_VIEWPORTS_PER_WINDOW (16) per window, and a mounted viewport keeps its tab awake (out of tab sleep and idle-profile unload) only while its measured bounds are at least 1x1 px and on screen; the coordinator dedupes and caps the reported list again",
+      "checks": [
+        "crates/ardia-ui/src/window/viewports.rs#MAX_VIEWPORTS_PER_WINDOW",
+        "crates/ardia-ui/src/window/viewports.rs#pub fn on_screen(",
+        "crates/ardia-ui/src/shell_widgets.rs#pub fn plugin_widgets(",
+        "crates/ardia-app/src/tab_lifecycle.rs#MAX_VIEWPORTS_PER_WINDOW"
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:cdp",
+      "source": "plugin",
+      "guard": "ardia/cdp opens engine DevTools sessions with an owner derived from a hash of the plugin id (v3.<16 hex>, within ValidCliOwner), refuses private tabs before the engine does, caps 8 sessions per plugin counting opens still in flight, checks method names and child session ids, routes cliDevTools events only to the plugin that owns the session and closes every session on teardown. A plugin session never reaches local files: it opens with localFiles false so the engine attaches it with CdpAccess.local_files and allow_file_pages off (ac_cli_devtools_open), a reply that doesn't confirm localFiles false (an older engine) has its session closed and the open refused (shape_opened), plugin tabs.snapshot and tabs.waitSettled re-check the tab the coordinator resolved and pass allowFilePages false so the engine refuses file: tabs and never attaches file: frames (read_page_for_plugin, CliReadRefusal), and prepared_send also refuses DOM.setFileInputFiles, Page/Browser.setDownloadBehavior, FileSystem.* and Network.loadNetworkResource of a file: URL (local_file_refusal) for an older engine. A tab already showing a file: page, or with any file: frame, is refused at open (open_refusal in the app, CliShowsLocalFile in ac_cli_devtools_open), a file: frame is never auto-attached (CdpSession::MayAttachToRenderFrameHost), and a session whose tab navigates a frame to file: stops forwarding events and commands at once and ends with local-file (CliSession::ReadyToCommitNavigation, DidFinishNavigation). A session the engine closes before its open reply settles is remembered while a plugin open is in flight (closed_unseen, up to 1024 kept, cleared once no open is pending) so CLI churn never evicts it and it never takes a route or a slot (Routes::claim)",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/host/cdp.rs#pub fn owner_for(",
+        "crates/ardia-app/src/plugins/v3/host/cdp.rs#fn method_name(",
+        "crates/ardia-app/src/plugins/v3/host/cdp.rs#MAX_SESSIONS",
+        "crates/ardia-app/src/events_pump.rs#plugins.route_cdp(&service.payload)",
+        "crates/ardia-app/src/plugins/v3/host/cdp.rs#fn reserve(",
+        "crates/ardia-app/src/plugins/v3/host/cdp.rs#pub fn local_file_refusal(",
+        "crates/ardia-app/src/plugins/v3/host/cdp.rs#fn claim(",
+        "crates/ardia-app/src/plugins/v3/env.rs#\"localFiles\": false",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_devtools_sessions.cc#FindBool(\"localFiles\")",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_devtools_sessions.cc#void ReachedLocalFile()",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#bool CliShowsLocalFile(",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_cdp.cc#GetLastCommittedURL().SchemeIsFile()",
+        "crates/ardia-app/src/plugins/v3/env.rs#pub fn open_refusal("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:shortcuts",
+      "source": "plugin",
+      "guard": "Plugin shortcuts from plugin.json or ardia/shortcuts must start with Cmd, Ctrl, Alt or a function key so a plugin can't take typing keys, pass PluginBinding validation, and fire only the owning plugin's command; live dispatch runs before other keystroke handling and releases every binding when the plugin stops",
+      "checks": [
+        "crates/ardia-ui/src/keybindings/plugins.rs#pub fn chord_starts_with_modifier(",
+        "crates/ardia-ui/src/keybindings/plugins.rs#pub fn dispatch_live(",
+        "crates/ardia-app/src/plugins/v3/manager.rs#pub fn fire("
+      ],
+      "detected": false
     }
   ]
 }

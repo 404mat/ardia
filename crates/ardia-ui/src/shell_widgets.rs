@@ -23,14 +23,143 @@ pub const MAX_MARKDOWN_BYTES: usize = 256 * 1024;
 pub const MAX_LIST_ITEMS: usize = 100_000;
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 
-type WebViewProvider = Rc<dyn Fn(&str, Option<&str>, &mut Window, &mut App) -> Option<AnyElement>>;
+pub const MAX_WEBVIEW_URL_BYTES: usize = 8 * 1024;
+pub const MAX_WEBVIEW_ORIGINS: usize = 64;
+
+pub type WebViewProvider =
+    Rc<dyn Fn(&str, Option<&str>, &mut Window, &mut App) -> Option<AnyElement>>;
 
 thread_local! {
     static WEBVIEWS: RefCell<Option<WebViewProvider>> = const { RefCell::new(None) };
 }
 
 pub fn set_webview_provider(provider: Option<WebViewProvider>) {
-    WEBVIEWS.with_borrow_mut(|slot| *slot = provider);
+    let guarded = provider.map(|provider| -> WebViewProvider {
+        Rc::new(move |id, url, window, app| {
+            if url.is_some_and(|url| !safe_webview_url(url)) {
+                ardia_telemetry::counts::count("shell_webview_urls_refused");
+                return None;
+            }
+            provider(id, url, window, app)
+        })
+    });
+    WEBVIEWS.with_borrow_mut(|slot| *slot = guarded);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebOrigin {
+    pub scheme: String,
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+fn split_url(url: &str) -> Option<(String, &str)> {
+    if url.len() > MAX_WEBVIEW_URL_BYTES || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let (scheme, rest) = url.split_once(':')?;
+    if scheme.is_empty()
+        || !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return None;
+    }
+    Some((scheme.to_ascii_lowercase(), rest))
+}
+
+pub fn web_origin(url: &str) -> Option<WebOrigin> {
+    let (scheme, rest) = split_url(url)?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.strip_prefix("//")?;
+    let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+    let authority = &authority[..end];
+    if authority.is_empty() || authority.contains(['@', '\\', '%']) {
+        return None;
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(bracketed) => {
+            let (inside, after) = bracketed.split_once(']')?;
+            let port = match after {
+                "" => None,
+                tail => Some(tail.strip_prefix(':')?.parse::<u16>().ok()?),
+            };
+            (&authority[..inside.len() + 2], port)
+        }
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port.parse::<u16>().ok()?)),
+            None => (authority, None),
+        },
+    };
+    let host = host.to_ascii_lowercase();
+    if host.is_empty()
+        || host.len() > 253
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':' | '_'))
+    {
+        return None;
+    }
+    Some(WebOrigin { scheme, host, port })
+}
+
+pub fn safe_webview_url(url: &str) -> bool {
+    match split_url(url) {
+        Some((scheme, rest)) => match scheme.as_str() {
+            "http" | "https" => web_origin(url).is_some(),
+            "about" => rest == "blank",
+            _ => false,
+        },
+        None => false,
+    }
+}
+
+fn origin_pattern(pattern: &str) -> Option<(String, String, Option<u16>, bool)> {
+    let wildcard = pattern.contains("://*.");
+    let concrete = pattern.replacen("://*.", "://", 1);
+    let origin = web_origin(&concrete)?;
+    let path = concrete.splitn(4, '/').nth(3).unwrap_or("");
+    if !path.is_empty() {
+        return None;
+    }
+    Some((origin.scheme, origin.host, origin.port, wildcard))
+}
+
+pub fn valid_origin_pattern(pattern: &str) -> bool {
+    origin_pattern(pattern).is_some()
+}
+
+pub fn webview_url_allowed(url: &str, origins: &[String]) -> bool {
+    if !safe_webview_url(url) {
+        return false;
+    }
+    let Some(origin) = web_origin(url) else {
+        return url == "about:blank";
+    };
+    origins.iter().take(MAX_WEBVIEW_ORIGINS).any(|pattern| {
+        let Some((scheme, host, port, wildcard)) = origin_pattern(pattern) else {
+            return false;
+        };
+        let host_matches = if wildcard {
+            origin
+                .host
+                .strip_suffix(host.as_str())
+                .is_some_and(|prefix| prefix.ends_with('.') && prefix.len() > 1)
+        } else {
+            origin.host == host
+        };
+        scheme == origin.scheme && host_matches && port == origin.port
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WidgetPolicy {
+    pub tab_viewport: bool,
+    pub webview_origins: Vec<String>,
 }
 
 fn color(cx: &WidgetContext<'_>, name: &str, fallback: Hsla) -> Hsla {
@@ -92,7 +221,9 @@ impl NativeWidget for SlotContent {
     }
 }
 
-pub struct TabViewportWidget;
+pub struct TabViewportWidget {
+    pub allowed: bool,
+}
 
 impl NativeWidget for TabViewportWidget {
     fn props_type(&self) -> &str {
@@ -106,6 +237,14 @@ impl NativeWidget for TabViewportWidget {
     }
 
     fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+        if !self.allowed {
+            ardia_telemetry::counts::count("shell_tab_viewports_refused");
+            return styled(
+                div().debug_selector(|| "tab-viewport-refused".to_owned()),
+                cx.style,
+            )
+            .into_any_element();
+        }
         let Some(tab) = cx
             .prop_str("tabId")
             .filter(|tab| !tab.is_empty() && tab.len() <= 256)
@@ -566,7 +705,9 @@ impl NativeWidget for MarkdownWidget {
     }
 }
 
-pub struct WebViewWidget;
+pub struct WebViewWidget {
+    pub origins: Option<Arc<[String]>>,
+}
 
 impl NativeWidget for WebViewWidget {
     fn props_type(&self) -> &str {
@@ -584,7 +725,16 @@ impl NativeWidget for WebViewWidget {
             .prop_str("id")
             .filter(|id| !id.is_empty() && id.len() <= 128);
         let url = cx.prop_str("url");
-        let provided = id.and_then(|id| {
+        let permitted = match (&self.origins, url) {
+            (_, Some(url)) if !safe_webview_url(url) => false,
+            (Some(origins), Some(url)) => webview_url_allowed(url, origins),
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        if !permitted {
+            ardia_telemetry::counts::count("shell_webview_urls_refused");
+        }
+        let provided = id.filter(|_| permitted).and_then(|id| {
             let provider = WEBVIEWS.with_borrow(Clone::clone)?;
             provider(id, url, window, app)
         });
@@ -600,14 +750,78 @@ impl NativeWidget for WebViewWidget {
 }
 
 pub fn register_ardia_widgets(registry: &mut NativeWidgetRegistry) -> Result<(), String> {
+    register_widgets(
+        registry,
+        TabViewportWidget { allowed: true },
+        WebViewWidget { origins: None },
+    )
+}
+
+pub fn register_plugin_widgets(
+    registry: &mut NativeWidgetRegistry,
+    policy: &WidgetPolicy,
+) -> Result<(), String> {
+    let origins: Vec<String> = policy
+        .webview_origins
+        .iter()
+        .filter(|origin| valid_origin_pattern(origin))
+        .take(MAX_WEBVIEW_ORIGINS)
+        .cloned()
+        .collect();
+    register_widgets(
+        registry,
+        TabViewportWidget {
+            allowed: policy.tab_viewport,
+        },
+        WebViewWidget {
+            origins: Some(origins.into()),
+        },
+    )
+}
+
+pub fn plugin_widgets(policy: &WidgetPolicy) -> NativeWidgetRegistry {
+    let mut registry = NativeWidgetRegistry::new();
+    if let Err(error) = register_plugin_widgets(&mut registry, policy) {
+        log::error!(target: "ardia_ui::shell_widgets", "could not register plugin widgets: {error}");
+    }
+    registry
+}
+
+pub fn shell_palette(p: &crate::look::Palette) -> ardia_shell::ThemePalette {
+    let mut palette = ardia_shell::ThemePalette::empty();
+    for (name, color) in [
+        ("background", p.card),
+        ("surface", p.panel),
+        ("surface-hover", p.row_hover),
+        ("elevated", p.popover_fill),
+        ("foreground", p.text),
+        ("muted", p.text_secondary),
+        ("accent", p.accent),
+        ("accent-foreground", p.on_accent),
+        ("border", p.divider),
+        ("subtle", p.group_fill),
+        ("danger", p.destructive),
+        ("warning", p.warning),
+        ("success", p.success),
+    ] {
+        palette.set(name, color);
+    }
+    palette
+}
+
+fn register_widgets(
+    registry: &mut NativeWidgetRegistry,
+    viewport: TabViewportWidget,
+    webview: WebViewWidget,
+) -> Result<(), String> {
     registry.register("NativeSlot", Arc::new(NativeSlotWidget))?;
-    registry.register("TabViewport", Arc::new(TabViewportWidget))?;
+    registry.register("TabViewport", Arc::new(viewport))?;
     registry.register("DockArea", Arc::new(DockAreaWidget))?;
     registry.register("LiquidGlass", Arc::new(LiquidGlassWidget))?;
     registry.register("TextInput", Arc::new(TextInputWidget))?;
     registry.register("VirtualList", Arc::new(VirtualListWidget))?;
     registry.register("Markdown", Arc::new(MarkdownWidget))?;
-    registry.register("WebView", Arc::new(WebViewWidget))?;
+    registry.register("WebView", Arc::new(webview))?;
     for slot in SlotId::ALL {
         registry.register_slot(slot.as_str(), Arc::new(SlotContent(*slot)))?;
     }
@@ -809,5 +1023,74 @@ mod tests {
     fn clipping_keeps_characters_whole() {
         assert_eq!(clip("héllo", 2), "h");
         assert_eq!(clip("abc", 8), "abc");
+    }
+
+    #[test]
+    fn webview_urls_refuse_dangerous_schemes() {
+        for bad in [
+            "file:///etc/passwd",
+            "ardia://settings",
+            "javascript:alert(1)",
+            "data:text/html,<script>",
+            "blob:https://example.com/x",
+            "about:config",
+            "chrome://settings",
+            "https://user@example.com/",
+            "https://exa mple.com/",
+            "",
+        ] {
+            assert!(!safe_webview_url(bad), "{bad}");
+        }
+        for good in [
+            "https://example.com/",
+            "http://localhost:3000/app",
+            "about:blank",
+            "https://[::1]:8443/",
+            "HTTPS://Example.COM/path?q#f",
+        ] {
+            assert!(safe_webview_url(good), "{good}");
+        }
+    }
+
+    #[test]
+    fn webview_urls_must_match_an_approved_origin() {
+        let origins = vec![
+            "https://example.com".to_owned(),
+            "https://*.opencode.ai".to_owned(),
+            "http://localhost:3000".to_owned(),
+        ];
+        assert!(webview_url_allowed("https://example.com/a", &origins));
+        assert!(webview_url_allowed("https://api.opencode.ai/x", &origins));
+        assert!(webview_url_allowed("http://localhost:3000/", &origins));
+        assert!(!webview_url_allowed("https://opencode.ai/", &origins));
+        assert!(!webview_url_allowed(
+            "https://evil.com/?https://example.com",
+            &origins
+        ));
+        assert!(!webview_url_allowed(
+            "https://example.com.evil.com/",
+            &origins
+        ));
+        assert!(!webview_url_allowed("http://example.com/", &origins));
+        assert!(!webview_url_allowed("http://localhost:3001/", &origins));
+        assert!(!webview_url_allowed("javascript:alert(1)", &origins));
+        assert!(!webview_url_allowed("https://example.com/", &[]));
+        assert!(valid_origin_pattern("https://*.example.com"));
+        assert!(!valid_origin_pattern("https://example.com/path"));
+        assert!(!valid_origin_pattern("file:///"));
+    }
+
+    #[test]
+    fn plugin_widgets_follow_the_policy() {
+        let closed = plugin_widgets(&WidgetPolicy::default());
+        let open = plugin_widgets(&WidgetPolicy {
+            tab_viewport: true,
+            webview_origins: vec!["https://example.com".into(), "javascript:x".into()],
+        });
+        for registry in [&closed, &open] {
+            for widget in ardia_shell::STANDARD_WIDGETS {
+                assert!(registry.get(widget).is_some(), "{widget}");
+            }
+        }
     }
 }

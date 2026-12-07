@@ -256,6 +256,9 @@ base::DictValue BuildSettleDict(const SettleSummary& summary) {
   }
   out.Set("idleMs", static_cast<double>(summary.idle_ms));
   out.Set("frameMs", static_cast<double>(summary.frame_ms));
+  if (!summary.allow_file_pages) {
+    out.Set("allowFilePages", false);
+  }
   return out;
 }
 
@@ -300,5 +303,6 @@ AC_ARGS_CALL(ac_cli_wait_settled) {
   }
   args.idle = call.Bool("idle", true);
   args.frame = call.Bool("frame", true);
+  args.allow_file_pages = call.Bool("allowFilePages", true);
   ardia::StartSettleOp(contents, std::move(args), std::move(out));
 }

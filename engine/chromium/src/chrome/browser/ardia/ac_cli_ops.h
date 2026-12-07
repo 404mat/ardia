@@ -78,6 +78,27 @@ bool CliFrameRefused(content::RenderFrameHost* frame);
 
 bool CliAnyFrameRefused(content::WebContents* contents);
 
+bool CliShowsLocalFile(content::WebContents* contents);
+
+bool CliPluginRefusedUrl(const GURL& url);
+
+bool CliShowsPluginRefusedUrl(content::WebContents* contents);
+
+inline constexpr char kCliLocalFilePage[] =
+    "this tab shows a file on this computer, which this caller can't read";
+
+inline std::optional<std::string> CliReadRefusal(
+    content::WebContents* contents,
+    bool allow_file_pages) {
+  if (std::optional<std::string> refused = CliTabRefusal(contents)) {
+    return refused;
+  }
+  if (!allow_file_pages && CliShowsLocalFile(contents)) {
+    return std::string(kCliLocalFilePage);
+  }
+  return std::nullopt;
+}
+
 bool CliRefusedUrl(const GURL& url);
 
 bool CliRemoteDebuggingAllowed();

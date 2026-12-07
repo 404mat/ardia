@@ -24,6 +24,24 @@ const MAX_WHEEL_DELTA: f64 = 10_000.0;
 const MAX_TEXT_LENGTH: usize = 4096;
 const MAX_KEY_LENGTH: usize = 32;
 
+pub const PLUGIN_LOCAL_PAGE: &str =
+    "Plugins can't read a tab showing a file on this computer or a privileged page.";
+pub const PLUGIN_FILE_ISOLATION_UNCONFIRMED: &str =
+    "This Ardia engine build can't enforce file-page isolation for plugin page reads.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageReader {
+    Anyone,
+    Plugin,
+}
+
+pub fn plugin_refuses_tab(state: &ardia_state::BrowserState, tab: &TabId) -> bool {
+    state.tab(tab.as_str()).is_none_or(|tab| {
+        crate::plugins::v3::env::shows_local_file(&tab.url)
+            || crate::plugins::v3::host::browser::disallowed_url(&tab.url)
+    })
+}
+
 pub struct EngineTab {
     pub tab: TabId,
     pub chrome_tab: i32,
@@ -95,6 +113,27 @@ fn with_tab(tab: &TabId, answer: Value) -> Value {
     Value::Object(out)
 }
 
+fn shape_page_answer(
+    tab: &TabId,
+    reader: PageReader,
+    mut answer: Value,
+) -> Result<Value, ControlError> {
+    if reader == PageReader::Plugin {
+        let confirmed = answer
+            .as_object_mut()
+            .and_then(|fields| fields.remove("allowFilePages"))
+            .and_then(|value| value.as_bool())
+            == Some(false);
+        if !confirmed {
+            return Err(ControlError::new(
+                "unsupported",
+                PLUGIN_FILE_ISOLATION_UNCONFIRMED,
+            ));
+        }
+    }
+    Ok(with_tab(tab, answer))
+}
+
 fn target_tab(
     c: &AppCoordinator,
     params: &Value,
@@ -107,6 +146,12 @@ fn target_tab(
     Ok((target, Serving::new(c, connection, method)))
 }
 
+struct Forward {
+    method: &'static str,
+    engine_call: &'static str,
+    keys: &'static [&'static str],
+}
+
 fn forward(
     c: &AppCoordinator,
     connection: u64,
@@ -114,13 +159,46 @@ fn forward(
     done: Done,
     method: &'static str,
     engine_call: &'static str,
-    keys: &[&str],
+    keys: &'static [&'static str],
 ) {
+    forward_as(
+        c,
+        connection,
+        params,
+        done,
+        Forward {
+            method,
+            engine_call,
+            keys,
+        },
+        PageReader::Anyone,
+    );
+}
+
+fn forward_as(
+    c: &AppCoordinator,
+    connection: u64,
+    params: Value,
+    done: Done,
+    route: Forward,
+    reader: PageReader,
+) {
+    let Forward {
+        method,
+        engine_call,
+        keys,
+    } = route;
     let (target, serving) = match target_tab(c, &params, method, connection) {
         Ok(found) => found,
         Err(problem) => return done(Err(problem)),
     };
     let mut args = Map::new();
+    if reader == PageReader::Plugin {
+        if plugin_refuses_tab(&c.store().snapshot(), &target.tab) {
+            return done(Err(ControlError::new("refused", PLUGIN_LOCAL_PAGE)));
+        }
+        args.insert("allowFilePages".into(), json!(false));
+    }
     args.insert("owner".into(), json!(super::devtools::owner_of(connection)));
     defined(&params, keys, &mut args);
     let tab = target.tab.clone();
@@ -130,7 +208,7 @@ fn forward(
         &target,
         args,
         serving,
-        move |answer| Ok(with_tab(&tab, answer)),
+        move |answer| shape_page_answer(&tab, reader, answer),
         done,
     );
 }
@@ -148,41 +226,57 @@ fn point_problem(params: &Value) -> Option<ControlError> {
     })
 }
 
+const SNAPSHOT: Forward = Forward {
+    method: "tabs.snapshot",
+    engine_call: "ac_cli_snapshot",
+    keys: &[
+        "maxRefs",
+        "maxTextBytes",
+        "interactiveOnly",
+        "wholePage",
+        "occlusion",
+    ],
+};
+
+const WAIT_SETTLED: Forward = Forward {
+    method: "tabs.waitSettled",
+    engine_call: "ac_cli_wait_settled",
+    keys: &[
+        "timeoutMs",
+        "quietMs",
+        "longRequestMs",
+        "maxInflight",
+        "idle",
+        "frame",
+    ],
+};
+
 fn snapshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
-    forward(
-        c,
-        connection,
-        params,
-        done,
-        "tabs.snapshot",
-        "ac_cli_snapshot",
-        &[
-            "maxRefs",
-            "maxTextBytes",
-            "interactiveOnly",
-            "wholePage",
-            "occlusion",
-        ],
-    );
+    forward_as(c, connection, params, done, SNAPSHOT, PageReader::Anyone);
 }
 
 fn wait_settled(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
-    forward(
+    forward_as(
         c,
         connection,
         params,
         done,
-        "tabs.waitSettled",
-        "ac_cli_wait_settled",
-        &[
-            "timeoutMs",
-            "quietMs",
-            "longRequestMs",
-            "maxInflight",
-            "idle",
-            "frame",
-        ],
+        WAIT_SETTLED,
+        PageReader::Anyone,
     );
+}
+
+pub fn plugin_reads_page(method: &str) -> bool {
+    method == SNAPSHOT.method || method == WAIT_SETTLED.method
+}
+
+pub fn read_page_for_plugin(c: &AppCoordinator, method: &str, params: Value, done: Done) {
+    let route = if method == WAIT_SETTLED.method {
+        WAIT_SETTLED
+    } else {
+        SNAPSHOT
+    };
+    forward_as(c, 0, params, done, route, PageReader::Plugin);
 }
 
 fn hit_test(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
@@ -1336,5 +1430,28 @@ mod tests {
         assert_eq!(errors["console"].as_array().unwrap().len(), 1);
         assert_eq!(errors["console"][0]["message"], "token=[redacted]");
         assert_eq!(errors["nextSeq"], 10);
+    }
+
+    #[test]
+    fn plugin_page_reads_require_engine_file_isolation_confirmation() {
+        let tab = TabId::new("t1");
+        for unconfirmed in [
+            json!({ "generation": 1, "refs": [] }),
+            json!({ "generation": 1, "allowFilePages": true }),
+            json!({ "generation": 1, "allowFilePages": "false" }),
+        ] {
+            let error = shape_page_answer(&tab, PageReader::Plugin, unconfirmed).unwrap_err();
+            assert_eq!(error.code, "unsupported");
+            assert_eq!(error.message, PLUGIN_FILE_ISOLATION_UNCONFIRMED);
+        }
+        let confirmed = shape_page_answer(
+            &tab,
+            PageReader::Plugin,
+            json!({ "generation": 1, "allowFilePages": false }),
+        )
+        .unwrap();
+        assert_eq!(confirmed, json!({ "tab": "t1", "generation": 1 }));
+        let cli = shape_page_answer(&tab, PageReader::Anyone, json!({ "generation": 1 })).unwrap();
+        assert_eq!(cli, json!({ "tab": "t1", "generation": 1 }));
     }
 }

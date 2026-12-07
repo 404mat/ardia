@@ -61,7 +61,7 @@ Load the relevant guide or skill on demand before starting work in that area:
 
 - `crates/`: GPUI desktop app (`ardia-app`, `ardia-ui`, `ardia-state`, `ardia-theme`, `ardia-telemetry`, `ardia-profile`, `ardia-engine`, `ardia-shell`); `third_party/gpui/` vendored GPUI fork.
 - `engine/`: ArdiaCore (`engine/chromium` `//chrome/browser/ardia`, `engine/ardiacore` `//ardia/core`, `engine/ardiacore-linux`, `engine/patches`).
-- `spec/`: cross-cutting product specs (`dia-parity.md`, `dia-spec.md`, `privacy.md`, `config.md`, `control-socket.md`, `automation.md`, `cli.md`, `feedback.md`, `omnibox-ux.md`, `peek-motion.md`, `onboarding-redesign.md`, `engine/`, `known-issues/`, `research/`).
+- `spec/`: cross-cutting product specs (`dia-parity.md`, `dia-spec.md`, `privacy.md`, `config.md`, `control-socket.md`, `automation.md`, `cli.md`, `feedback.md`, `omnibox-ux.md`, `peek-motion.md`, `plugins-v3.md`, `onboarding-redesign.md`, `engine/`, `known-issues/`, `research/`).
 - `assets/brand/`: Ardia brand marks and icon build scripts.
 - `apps/phone/`, `packages/phone/`: Expo iOS + Android apps (`apps/phone/AGENTS.md`, `ARCHITECTURE.md`) and native Swift/Kotlin modules.
 - `apps/browser/` (conventions, boundaries, official-plugins pin), `packages/{ardiacore,core,core-rs,import,plugin-broker,plugin-sdk,sync}`: shared cores, plugin SDK/broker, sync, and engine helper scripts.

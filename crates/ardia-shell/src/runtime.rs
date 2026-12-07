@@ -1,11 +1,11 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedSender;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 use serde_json::Value as JsonValue;
 
 use crate::engine::{
@@ -25,6 +25,198 @@ pub const MAX_CASCADE_RENDERS: usize = 8;
 pub const MAX_RETIRED_REVISIONS: usize = 8;
 pub const MAX_PENDING_EVENTS: usize = 1024;
 pub const DISCRETE_EVENT_HEADROOM: usize = 256;
+pub const MAX_QUEUED_EMIT_BYTES: usize = 8 * 1024 * 1024;
+pub const WAIT_SLICE: Duration = Duration::from_millis(25);
+
+pub type DispatchStamp = Option<Arc<str>>;
+type StampHook = Arc<dyn Fn() -> DispatchStamp + Send + Sync>;
+type DeliverHook = Arc<dyn Fn(&DispatchStamp, &mut dyn FnMut()) + Send + Sync>;
+
+#[derive(Clone)]
+struct Carry {
+    stamp: StampHook,
+    deliver: DeliverHook,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Emitted {
+    Sent,
+    Full,
+    TooLarge,
+    Gone,
+}
+
+#[derive(Default)]
+pub(crate) struct EmitBudget {
+    queued: Mutex<usize>,
+    freed: Condvar,
+    closed: AtomicBool,
+}
+
+impl EmitBudget {
+    fn fits(queued: usize, bytes: usize) -> bool {
+        queued.saturating_add(bytes) <= MAX_QUEUED_EMIT_BYTES
+    }
+
+    fn take(self: &Arc<Self>, bytes: usize) -> Result<Held, Emitted> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(Emitted::Gone);
+        }
+        if bytes > MAX_QUEUED_EMIT_BYTES {
+            return Err(Emitted::TooLarge);
+        }
+        let mut queued = self.queued.lock();
+        if !Self::fits(*queued, bytes) {
+            return Err(Emitted::Full);
+        }
+        *queued += bytes;
+        Ok(Held {
+            budget: Arc::clone(self),
+            bytes,
+        })
+    }
+
+    fn take_waiting(
+        self: &Arc<Self>,
+        bytes: usize,
+        give_up: Instant,
+        keep_waiting: &dyn Fn() -> bool,
+    ) -> Result<Held, Emitted> {
+        if bytes > MAX_QUEUED_EMIT_BYTES {
+            return Err(Emitted::TooLarge);
+        }
+        let mut queued = self.queued.lock();
+        loop {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(Emitted::Gone);
+            }
+            if Self::fits(*queued, bytes) {
+                *queued += bytes;
+                return Ok(Held {
+                    budget: Arc::clone(self),
+                    bytes,
+                });
+            }
+            if !keep_waiting() {
+                return Err(Emitted::Gone);
+            }
+            let now = Instant::now();
+            if now >= give_up {
+                return Err(Emitted::Full);
+            }
+            self.freed
+                .wait_for(&mut queued, (give_up - now).min(WAIT_SLICE));
+        }
+    }
+
+    fn release(&self, bytes: usize) {
+        let mut queued = self.queued.lock();
+        *queued = queued.saturating_sub(bytes);
+        drop(queued);
+        self.freed.notify_all();
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        let _queued = self.queued.lock();
+        self.freed.notify_all();
+    }
+
+    fn queued(&self) -> usize {
+        *self.queued.lock()
+    }
+}
+
+pub(crate) struct Held {
+    budget: Arc<EmitBudget>,
+    bytes: usize,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.budget.release(self.bytes);
+    }
+}
+
+struct ClosesBudget(Arc<EmitBudget>);
+
+impl Drop for ClosesBudget {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+pub(crate) struct Queued {
+    stamp: DispatchStamp,
+    held: Option<Held>,
+    message: WorkerMsg,
+}
+
+trait Carried {
+    fn message(&self) -> &WorkerMsg;
+    fn message_mut(&mut self) -> &mut WorkerMsg;
+    fn same_consent(&self, other: &Self) -> bool;
+}
+
+impl Carried for WorkerMsg {
+    fn message(&self) -> &WorkerMsg {
+        self
+    }
+
+    fn message_mut(&mut self) -> &mut WorkerMsg {
+        self
+    }
+
+    fn same_consent(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Carried for Queued {
+    fn message(&self) -> &WorkerMsg {
+        &self.message
+    }
+
+    fn message_mut(&mut self) -> &mut WorkerMsg {
+        &mut self.message
+    }
+
+    fn same_consent(&self, other: &Self) -> bool {
+        self.stamp == other.stamp
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Queue {
+    tx: Sender<Queued>,
+    stamp: Option<StampHook>,
+    budget: Arc<EmitBudget>,
+}
+
+impl Queue {
+    fn new(tx: Sender<Queued>, stamp: Option<StampHook>) -> Self {
+        Self {
+            tx,
+            stamp,
+            budget: Arc::default(),
+        }
+    }
+
+    fn send(&self, message: WorkerMsg) -> bool {
+        self.send_held(message, None)
+    }
+
+    fn send_held(&self, message: WorkerMsg, held: Option<Held>) -> bool {
+        let stamp = self.stamp.as_ref().and_then(|stamp| stamp());
+        self.tx
+            .send(Queued {
+                stamp,
+                held,
+                message,
+            })
+            .is_ok()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Coalesce {
@@ -179,34 +371,65 @@ pub(crate) enum WorkerMsg {
 
 #[derive(Clone)]
 pub struct HostLink {
-    tx: Sender<WorkerMsg>,
+    queue: Queue,
 }
 
 impl HostLink {
     pub fn settle(&self, epoch: Epoch, call: CallId, outcome: Result<String, String>) -> bool {
-        self.tx
-            .send(WorkerMsg::Settle {
-                epoch,
-                call,
-                outcome,
-            })
-            .is_ok()
+        self.queue.send(WorkerMsg::Settle {
+            epoch,
+            call,
+            outcome,
+        })
     }
 
     pub fn emit(&self, module: &Arc<str>, event: &Arc<str>, payload: String) -> bool {
-        self.tx
-            .send(WorkerMsg::Emit {
+        match self.queue.budget.take(payload.len()) {
+            Ok(held) => self.send_emit(module, event, payload, held) == Emitted::Sent,
+            Err(_) => false,
+        }
+    }
+
+    pub fn emit_waiting(
+        &self,
+        module: &Arc<str>,
+        event: &Arc<str>,
+        payload: String,
+        give_up: Instant,
+        keep_waiting: &dyn Fn() -> bool,
+    ) -> Emitted {
+        match self
+            .queue
+            .budget
+            .take_waiting(payload.len(), give_up, keep_waiting)
+        {
+            Ok(held) => self.send_emit(module, event, payload, held),
+            Err(outcome) => outcome,
+        }
+    }
+
+    fn send_emit(
+        &self,
+        module: &Arc<str>,
+        event: &Arc<str>,
+        payload: String,
+        held: Held,
+    ) -> Emitted {
+        let sent = self.queue.send_held(
+            WorkerMsg::Emit {
                 module: module.clone(),
                 event: event.clone(),
                 payload,
-            })
-            .is_ok()
+            },
+            Some(held),
+        );
+        if sent { Emitted::Sent } else { Emitted::Gone }
     }
 }
 
 #[derive(Clone)]
 pub struct EventSink {
-    tx: Sender<WorkerMsg>,
+    queue: Queue,
     pending_events: Arc<AtomicUsize>,
     next_seq: Arc<AtomicU64>,
     view: ViewId,
@@ -253,18 +476,14 @@ impl EventSink {
         }
         let payload = serde_json::to_string(payload).unwrap_or_else(|_| "null".to_owned());
         let seq = self.next_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        if self
-            .tx
-            .send(WorkerMsg::Event {
-                view: self.view,
-                generation,
-                handler,
-                payload,
-                coalesce,
-                seq,
-            })
-            .is_ok()
-        {
+        if self.queue.send(WorkerMsg::Event {
+            view: self.view,
+            generation,
+            handler,
+            payload,
+            coalesce,
+            seq,
+        }) {
             Some(seq)
         } else {
             self.pending_events.fetch_sub(1, Ordering::AcqRel);
@@ -280,6 +499,7 @@ pub struct RuntimeConfig {
     pub host_modules: Vec<HostModule>,
     pub widgets: Arc<NativeWidgetRegistry>,
     pub thread_name: String,
+    carry: Option<Carry>,
 }
 
 impl RuntimeConfig {
@@ -291,7 +511,20 @@ impl RuntimeConfig {
             host_modules: Vec::new(),
             widgets: Arc::new(NativeWidgetRegistry::new()),
             thread_name: "ardia-shell".to_owned(),
+            carry: None,
         }
+    }
+
+    pub fn carry(
+        mut self,
+        stamp: impl Fn() -> DispatchStamp + Send + Sync + 'static,
+        deliver: impl Fn(&DispatchStamp, &mut dyn FnMut()) + Send + Sync + 'static,
+    ) -> Self {
+        self.carry = Some(Carry {
+            stamp: Arc::new(stamp),
+            deliver: Arc::new(deliver),
+        });
+        self
     }
 
     pub fn memory(source: MemorySource) -> Self {
@@ -320,7 +553,7 @@ impl RuntimeConfig {
 }
 
 struct Inner {
-    tx: Sender<WorkerMsg>,
+    queue: Queue,
     pending_events: Arc<AtomicUsize>,
     next_seq: Arc<AtomicU64>,
     stats: Arc<RuntimeStats>,
@@ -333,7 +566,7 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        let _ = self.tx.send(WorkerMsg::Shutdown);
+        let _ = self.queue.send(WorkerMsg::Shutdown);
     }
 }
 
@@ -353,6 +586,11 @@ impl ShellRuntime {
     ) -> Result<Self, ScriptError> {
         let host = Arc::new(HostRegistry::new(config.host_modules)?);
         let (tx, rx) = channel();
+        let queue = Queue::new(
+            tx,
+            config.carry.as_ref().map(|carry| Arc::clone(&carry.stamp)),
+        );
+        let carry = config.carry.clone();
         let env = EngineEnv {
             limits: config.limits,
             host: host.clone(),
@@ -363,7 +601,9 @@ impl ShellRuntime {
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
                 .into(),
-            link: HostLink { tx: tx.clone() },
+            link: HostLink {
+                queue: queue.clone(),
+            },
             epoch: 0,
         };
         let stats = Arc::new(RuntimeStats::default());
@@ -371,12 +611,15 @@ impl ShellRuntime {
         let palette = config.palette.clone();
         let worker_stats = stats.clone();
         let worker_pending = pending_events.clone();
+        let worker_budget = Arc::clone(&queue.budget);
         let thread = std::thread::Builder::new()
             .name(config.thread_name)
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
                 Worker {
                     env,
+                    carry,
+                    budget: worker_budget,
                     factory,
                     engine: None,
                     loaded: HashSet::new(),
@@ -384,7 +627,8 @@ impl ShellRuntime {
                     cache: StyleCache::new(palette),
                     stats: worker_stats,
                     pending_events: worker_pending,
-                    pending_render: BTreeSet::new(),
+                    pending_render: BTreeMap::new(),
+                    turn_stamp: None,
                     barriers: Vec::new(),
                     epoch: 0,
                     generation_floor: 0,
@@ -399,7 +643,7 @@ impl ShellRuntime {
             })?;
         Ok(Self {
             inner: Arc::new(Inner {
-                tx,
+                queue,
                 pending_events,
                 next_seq: Arc::new(AtomicU64::new(0)),
                 stats,
@@ -413,7 +657,11 @@ impl ShellRuntime {
     }
 
     fn send(&self, message: WorkerMsg) -> bool {
-        self.inner.tx.send(message).is_ok()
+        self.inner.queue.send(message)
+    }
+
+    pub fn queued_emit_bytes(&self) -> usize {
+        self.inner.queue.budget.queued()
     }
 
     pub fn stats(&self) -> &RuntimeStats {
@@ -439,6 +687,15 @@ impl ShellRuntime {
     }
 
     pub fn load_blocking(&self, specifier: &str, timeout: Duration) -> Result<(), ScriptError> {
+        self.load_while(specifier, timeout, || true)
+    }
+
+    pub fn load_while(
+        &self,
+        specifier: &str,
+        timeout: Duration,
+        keep_waiting: impl Fn() -> bool,
+    ) -> Result<(), ScriptError> {
         let (reply, answer) = sync_channel(1);
         if !self.send(WorkerMsg::Load {
             specifier: specifier.to_owned(),
@@ -446,11 +703,25 @@ impl ShellRuntime {
         }) {
             return Err(ScriptError::internal("the shell worker has stopped"));
         }
-        answer.recv_timeout(timeout).unwrap_or_else(|_| {
-            Err(ScriptError::internal(
-                "the shell worker did not answer in time",
-            ))
-        })
+        let deadline = Instant::now() + timeout;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(ScriptError::internal(
+                    "the shell worker did not answer in time",
+                ));
+            }
+            match answer.recv_timeout((deadline - now).min(WAIT_SLICE)) {
+                Ok(outcome) => return outcome,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(ScriptError::internal("the shell worker has stopped"));
+                }
+                Err(RecvTimeoutError::Timeout) if !keep_waiting() => {
+                    return Err(ScriptError::internal("the load was called off"));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 
     pub fn mount(&self, spec: MountSpec, mailbox: Arc<Mailbox>) -> ViewId {
@@ -483,7 +754,7 @@ impl ShellRuntime {
 
     pub fn event_sink(&self, view: ViewId) -> EventSink {
         EventSink {
-            tx: self.inner.tx.clone(),
+            queue: self.inner.queue.clone(),
             pending_events: self.inner.pending_events.clone(),
             next_seq: self.inner.next_seq.clone(),
             view,
@@ -503,7 +774,7 @@ impl ShellRuntime {
                 module,
                 event,
                 HostLink {
-                    tx: self.inner.tx.clone(),
+                    queue: self.inner.queue.clone(),
                 },
             )
         })
@@ -540,6 +811,8 @@ struct ViewRecord {
 
 struct Worker {
     env: EngineEnv,
+    carry: Option<Carry>,
+    budget: Arc<EmitBudget>,
     factory: Arc<dyn EngineFactory>,
     engine: Option<Box<dyn ScriptEngine>>,
     loaded: HashSet<String>,
@@ -547,7 +820,8 @@ struct Worker {
     cache: StyleCache,
     stats: Arc<RuntimeStats>,
     pending_events: Arc<AtomicUsize>,
-    pending_render: BTreeSet<ViewId>,
+    pending_render: BTreeMap<ViewId, DispatchStamp>,
+    turn_stamp: DispatchStamp,
     barriers: Vec<SyncSender<()>>,
     epoch: Epoch,
     generation_floor: u64,
@@ -556,44 +830,47 @@ struct Worker {
     retired_revisions: usize,
 }
 
-fn coalesce(batch: Vec<WorkerMsg>) -> Vec<WorkerMsg> {
+fn coalesce<T: Carried>(batch: Vec<T>) -> Vec<T> {
     let mut latest: HashMap<(ViewId, u64, HandlerId, Coalesce), usize> = HashMap::new();
-    let mut kept: Vec<Option<WorkerMsg>> = Vec::with_capacity(batch.len());
-    for mut message in batch {
-        let WorkerMsg::Event {
-            view,
-            generation,
-            handler,
-            payload,
-            coalesce,
-            ..
-        } = &mut message
-        else {
-            latest.clear();
-            kept.push(Some(message));
-            continue;
+    let mut kept: Vec<Option<T>> = Vec::with_capacity(batch.len());
+    for mut item in batch {
+        let key = match item.message() {
+            WorkerMsg::Event {
+                view,
+                generation,
+                handler,
+                coalesce,
+                ..
+            } if *coalesce != Coalesce::Never => (*view, *generation, *handler, *coalesce),
+            _ => {
+                latest.clear();
+                kept.push(Some(item));
+                continue;
+            }
         };
-        if *coalesce == Coalesce::Never {
-            latest.clear();
-            kept.push(Some(message));
-            continue;
-        }
-        let key = (*view, *generation, *handler, *coalesce);
         if let Some(&at) = latest.get(&key) {
-            let merged = match (*coalesce, kept.get(at)) {
+            let merged = match (key.3, kept.get(at)) {
                 (Coalesce::Latest, Some(Some(_))) => true,
-                (
-                    Coalesce::SumScroll,
-                    Some(Some(WorkerMsg::Event {
-                        payload: earlier, ..
-                    })),
-                ) => match sum_scroll(earlier, payload) {
-                    Some(total) => {
-                        *payload = total;
-                        true
+                (Coalesce::SumScroll, Some(Some(earlier))) if earlier.same_consent(&item) => {
+                    let total = match (earlier.message(), item.message()) {
+                        (
+                            WorkerMsg::Event {
+                                payload: earlier, ..
+                            },
+                            WorkerMsg::Event { payload: later, .. },
+                        ) => sum_scroll(earlier, later),
+                        _ => None,
+                    };
+                    match total {
+                        Some(total) => {
+                            if let WorkerMsg::Event { payload, .. } = item.message_mut() {
+                                *payload = total;
+                            }
+                            true
+                        }
+                        None => false,
                     }
-                    None => false,
-                },
+                }
                 _ => false,
             };
             if merged && let Some(slot) = kept.get_mut(at) {
@@ -601,7 +878,7 @@ fn coalesce(batch: Vec<WorkerMsg>) -> Vec<WorkerMsg> {
             }
         }
         latest.insert(key, kept.len());
-        kept.push(Some(message));
+        kept.push(Some(item));
     }
     kept.into_iter().flatten().collect()
 }
@@ -640,29 +917,67 @@ fn sum_scroll(earlier: &str, later: &str) -> Option<String> {
 }
 
 impl Worker {
-    fn run(mut self, rx: Receiver<WorkerMsg>) {
+    fn deliver(&mut self, stamp: &DispatchStamp, work: impl FnOnce(&mut Self) -> bool) -> bool {
+        let outer = std::mem::replace(&mut self.turn_stamp, stamp.clone());
+        let outcome = match self.carry.clone() {
+            None => work(self),
+            Some(carry) => {
+                let mut work = Some(work);
+                let mut outcome = true;
+                (carry.deliver)(stamp, &mut || {
+                    if let Some(work) = work.take() {
+                        outcome = work(&mut *self);
+                    }
+                });
+                outcome
+            }
+        };
+        self.turn_stamp = outer;
+        outcome
+    }
+
+    fn mark_dirty(&mut self, view: ViewId) {
+        let stamp = self.turn_stamp.clone();
+        self.pending_render.entry(view).or_insert(stamp);
+    }
+
+    fn run(mut self, rx: Receiver<Queued>) {
+        let _closes = ClosesBudget(Arc::clone(&self.budget));
         let mut batch = Vec::with_capacity(MAX_BATCH);
         while let Ok(first) = rx.recv() {
-            if matches!(first, WorkerMsg::Event { .. }) {
+            if matches!(first.message, WorkerMsg::Event { .. }) {
                 self.pending_events.fetch_sub(1, Ordering::AcqRel);
             }
             batch.push(first);
             while batch.len() < MAX_BATCH
                 && let Ok(next) = rx.try_recv()
             {
-                if matches!(next, WorkerMsg::Event { .. }) {
+                if matches!(next.message, WorkerMsg::Event { .. }) {
                     self.pending_events.fetch_sub(1, Ordering::AcqRel);
                 }
                 batch.push(next);
             }
             let mut running = true;
-            for message in coalesce(std::mem::take(&mut batch)) {
-                running = self.handle(message);
+            let mut last: Option<DispatchStamp> = None;
+            for queued in coalesce(std::mem::take(&mut batch)) {
+                let Queued {
+                    stamp,
+                    held,
+                    message,
+                } = queued;
+                if let Some(previous) = last.take()
+                    && previous != stamp
+                {
+                    self.after_turn(&previous);
+                }
+                running = self.deliver(&stamp, |worker| worker.handle(message));
+                drop(held);
+                last = Some(stamp);
                 if !running {
                     break;
                 }
             }
-            self.after_turn();
+            self.after_turn(&last.flatten());
             for barrier in self.barriers.drain(..) {
                 let _ = barrier.send(());
             }
@@ -821,7 +1136,9 @@ impl Worker {
                     .filter(|(_, record)| record.mounted && !record.failed)
                     .map(|(view, _)| *view)
                     .collect();
-                self.pending_render.extend(live);
+                for view in live {
+                    self.mark_dirty(view);
+                }
             }
             WorkerMsg::Barrier(reply) => self.barriers.push(reply),
             WorkerMsg::Shutdown => return false,
@@ -852,7 +1169,7 @@ impl Worker {
                     record.mounted = true;
                     record.failed = false;
                 }
-                self.pending_render.insert(view);
+                self.mark_dirty(view);
                 None
             }
             Err(error) => {
@@ -882,18 +1199,32 @@ impl Worker {
         }
     }
 
-    fn after_turn(&mut self) {
+    fn after_turn(&mut self, turn: &DispatchStamp) {
+        self.deliver(turn, |worker| {
+            worker.collect_dirty();
+            true
+        });
         for _ in 0..MAX_CASCADE_RENDERS {
-            self.collect_dirty();
             if self.pending_render.is_empty() {
                 return;
             }
-            let pending = std::mem::take(&mut self.pending_render);
-            for view in pending {
-                self.render_commit(view);
+            let mut groups: Vec<(DispatchStamp, Vec<ViewId>)> = Vec::new();
+            for (view, stamp) in std::mem::take(&mut self.pending_render) {
+                match groups.iter_mut().find(|(known, _)| *known == stamp) {
+                    Some((_, views)) => views.push(view),
+                    None => groups.push((stamp, vec![view])),
+                }
+            }
+            for (stamp, views) in groups {
+                self.deliver(&stamp, |worker| {
+                    for view in views {
+                        worker.render_commit(view);
+                    }
+                    worker.collect_dirty();
+                    true
+                });
             }
         }
-        self.collect_dirty();
         if !self.pending_render.is_empty() {
             log::warn!(
                 target: "ardia_shell",
@@ -908,11 +1239,13 @@ impl Worker {
             return;
         };
         match engine.take_dirty() {
-            Ok(dirty) => self.pending_render.extend(
-                dirty
-                    .into_iter()
-                    .filter(|view| self.views.contains_key(view)),
-            ),
+            Ok(dirty) => {
+                for view in dirty {
+                    if self.views.contains_key(&view) {
+                        self.mark_dirty(view);
+                    }
+                }
+            }
             Err(error) => self.fail_all(error),
         }
     }
@@ -1040,7 +1373,7 @@ mod tests {
     fn a_flood_of_coalesced_pointer_events_leaves_room_for_clicks_and_keys() {
         let (tx, rx) = channel();
         let sink = EventSink {
-            tx,
+            queue: Queue::new(tx, None),
             pending_events: Arc::new(AtomicUsize::new(0)),
             next_seq: Arc::new(AtomicU64::new(0)),
             view: 1,
@@ -1188,6 +1521,28 @@ mod tests {
         assert_eq!((kept[2].1, delta(&kept[2].3)), (2, (3.0, 0.0)));
         assert_eq!(kept[3].3, r#"{"x":1}"#);
         assert_eq!((kept[4].1, kept[5].1), (1, 2));
+    }
+
+    #[test]
+    fn scrolls_queued_under_different_consent_are_never_summed() {
+        let stamped = |stamp: Option<&str>, dx: f64| Queued {
+            stamp: stamp.map(Arc::from),
+            held: None,
+            message: event(1, 3, &scroll(dx, 0.0, "pixels"), Coalesce::SumScroll),
+        };
+        let kept: Vec<WorkerMsg> = coalesce(vec![
+            stamped(None, 1.0),
+            stamped(None, 2.0),
+            stamped(Some("opted in"), 4.0),
+            stamped(Some("opted in"), 8.0),
+        ])
+        .into_iter()
+        .map(|queued| queued.message)
+        .collect();
+        let kept = summary(&kept);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(delta(&kept[0].3), (3.0, 0.0));
+        assert_eq!(delta(&kept[1].3), (12.0, 0.0));
     }
 
     #[test]

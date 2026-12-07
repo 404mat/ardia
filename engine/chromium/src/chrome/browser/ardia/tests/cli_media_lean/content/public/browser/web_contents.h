@@ -21,7 +21,7 @@
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
 
-class GURL;
+#include "url/gurl.h"
 
 namespace base {
 struct UnguessableToken {
@@ -182,11 +182,13 @@ class NavigationHandle {
   bool same_doc = false;
   bool committed = true;
   bool primary_main = true;
+  GURL url;
   RenderFrameHost* frame = nullptr;
   int64_t GetNavigationId() const { return id; }
   bool IsSameDocument() const { return same_doc; }
   bool HasCommitted() const { return committed; }
   bool IsInPrimaryMainFrame() const { return primary_main; }
+  const GURL& GetURL() const { return url; }
   RenderFrameHost* GetRenderFrameHost() const { return frame; }
 };
 
@@ -205,6 +207,8 @@ class WebContents {
   bool destroyed = false;
   bool loading = false;
   Visibility visibility = Visibility::VISIBLE;
+  GURL visible_url;
+  GURL committed_url;
   std::vector<WebContentsObserver*> observers;
   std::map<std::type_index, std::unique_ptr<UserDataHolder>> user_data;
 
@@ -219,6 +223,8 @@ class WebContents {
   }
   RenderFrameHost* GetPrimaryMainFrame() { return main_frame; }
   RenderWidgetHostView* GetRenderWidgetHostView() { return &view; }
+  const GURL& GetVisibleURL() const { return visible_url; }
+  const GURL& GetLastCommittedURL() const { return committed_url; }
   bool IsBeingDestroyed() const { return destroyed; }
   bool IsLoading() const { return loading; }
   Visibility GetVisibility() const { return visibility; }
@@ -247,6 +253,7 @@ class WebContentsObserver {
     if (contents_) contents_->AddObserver(this);
   }
   virtual void DidStartNavigation(NavigationHandle*) {}
+  virtual void ReadyToCommitNavigation(NavigationHandle*) {}
   virtual void DidFinishNavigation(NavigationHandle*) {}
   virtual void PrimaryPageChanged(Page&) {}
   virtual void RenderFrameCreated(RenderFrameHost*) {}

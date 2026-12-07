@@ -27,7 +27,7 @@ enum BatchFailure {
     TooLarge,
 }
 
-pub(super) fn size_refusal(reply: &Value) -> Option<String> {
+pub(crate) fn size_refusal(reply: &Value) -> Option<String> {
     (reply.get("refused").and_then(Value::as_str) == Some(REPLY_TOO_LARGE)).then(|| {
         reply
             .get("message")

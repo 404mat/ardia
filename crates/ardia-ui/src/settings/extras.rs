@@ -814,6 +814,37 @@ pub fn plugin_list_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
     vec![tagged("plugins-none".into(), none)]
 }
 
+pub fn access_cards(view: &SettingsWindowView) -> Option<AnyElement> {
+    let disclosures = view.host.access_disclosures();
+    if disclosures.is_empty() {
+        return None;
+    }
+    let p = view.look.p;
+    let emit = view.emit.clone();
+    let on_toggle: crate::plugins::disclosure::OnToggle =
+        std::rc::Rc::new(move |change, window, cx| {
+            emit.send(
+                cmd(format!(
+                    "access:{}",
+                    crate::plugins::disclosure::toggle_command(&change)
+                )),
+                window,
+                cx,
+            )
+        });
+    Some(
+        div()
+            .debug_selector(|| "plugins-access".to_owned())
+            .child(section(&p, "Plugin Access"))
+            .children(
+                disclosures
+                    .iter()
+                    .map(|found| crate::plugins::disclosure::card(found, &p, on_toggle.clone())),
+            )
+            .into_any_element(),
+    )
+}
+
 pub fn plugin_title(view: &SettingsWindowView) -> Option<SharedString> {
     let Some(Detail::Plugin(name)) = view.sub.detail.as_ref() else {
         return None;
@@ -1477,6 +1508,12 @@ pub fn run(
             }
         }
         "off" => view.host.turn_plugin_off(argument.to_owned()),
+        "access" => {
+            if let Some(change) = crate::plugins::disclosure::parse_toggle_command(argument) {
+                ardia_telemetry::counts::count("plugin_access_toggled");
+                view.host.set_access_toggle(change);
+            }
+        }
         "log" => view.host.plugin_command(argument, PluginCommand::ShowLog),
         "restart" => view.host.plugin_command(argument, PluginCommand::Restart),
         "remove" => remove_plugin(view, argument.to_owned(), window, cx),

@@ -494,7 +494,10 @@ impl Folder {
                 .custom_flags(flags)
                 .open(path)?,
         )?;
-        if !file.metadata()?.is_dir() || (owner && !ours(&file)) {
+        if !file.metadata()?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        if owner && !ours(&file) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(Self::new(file))
@@ -569,7 +572,13 @@ impl Folder {
         Ok(hydrating)
     }
 
-    fn open_entry(&self, name: &str, access: u32, disposition: u32, kind: u32) -> io::Result<File> {
+    fn open_entry_raw(
+        &self,
+        name: &str,
+        access: u32,
+        disposition: u32,
+        kind: u32,
+    ) -> io::Result<File> {
         let mut name = name_utf16(name)?;
         let byte_len = (2 * name.len()) as u16;
         let name = win::UNICODE_STRING {
@@ -601,7 +610,11 @@ impl Folder {
                 0,
             )
         })?;
-        checked_file(unsafe { File::from_raw_handle(handle) })
+        Ok(unsafe { File::from_raw_handle(handle) })
+    }
+
+    fn open_entry(&self, name: &str, access: u32, disposition: u32, kind: u32) -> io::Result<File> {
+        checked_file(self.open_entry_raw(name, access, disposition, kind)?)
     }
 
     pub fn folder_at(&self, name: &str) -> io::Result<Self> {
@@ -681,6 +694,21 @@ impl Folder {
         absent(self.entry(name, fs::FILE_READ_ATTRIBUTES, nt::FILE_OPEN, 0))?
             .map(|file| file.metadata())
             .transpose()
+    }
+
+    pub(crate) fn symlink_metadata_at(&self, name: &str) -> io::Result<Option<std::fs::Metadata>> {
+        let Some(file) =
+            absent(self.open_entry_raw(name, fs::FILE_READ_ATTRIBUTES, nt::FILE_OPEN, 0))?
+        else {
+            return Ok(None);
+        };
+        if unsafe { fs::GetFileType(file.as_raw_handle()) } != fs::FILE_TYPE_DISK {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "not a real disk entry",
+            ));
+        }
+        file.metadata().map(Some)
     }
 
     pub fn regular_size(&self, name: &str) -> io::Result<Option<u64>> {

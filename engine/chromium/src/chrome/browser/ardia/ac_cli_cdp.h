@@ -40,6 +40,7 @@ using CdpEventSink = base::RepeatingCallback<void(const std::string& method,
 
 struct CdpAccess {
   bool local_files = false;
+  bool allow_file_pages = true;
   size_t max_event_bytes = 16 * 1024 * 1024;
   size_t max_reply_bytes = 256 * 1024 * 1024;
   size_t max_queued_bytes = 256 * 1024 * 1024;

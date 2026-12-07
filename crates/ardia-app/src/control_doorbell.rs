@@ -111,6 +111,7 @@ pub fn prompt_text(text: &str, limit: usize) -> String {
     let kept: Vec<char> = text
         .chars()
         .filter(|c| !CONTROLS.iter().any(|(lo, hi)| (lo..=hi).contains(&c)))
+        .take(limit.saturating_add(1))
         .collect();
     if kept.len() > limit {
         let mut cut: String = kept[..limit.saturating_sub(1)].iter().collect();
