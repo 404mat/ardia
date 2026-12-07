@@ -2612,7 +2612,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         let window = match self.attach_window(NativeWindowHandle(native as usize as *mut c_void)) {
             Ok(window) => window,
             Err(error) => {
-                self.destroy_hidden(native);
+                let _ = self.destroy_hidden(native);
                 return Err(error);
             }
         };
