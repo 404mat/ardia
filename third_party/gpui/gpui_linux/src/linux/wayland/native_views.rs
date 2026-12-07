@@ -35,6 +35,11 @@ thread_local! {
         RefCell::default();
     static SHELLS: RefCell<HashMap<u64, WaylandShellSurfaces>> = RefCell::default();
     static HOST: RefCell<Option<Rc<dyn HostLoop>>> = RefCell::default();
+    static LAST_SEQ: Cell<u64> = const { Cell::new(0) };
+}
+
+fn upcoming_seq() -> u64 {
+    LAST_SEQ.get().wrapping_add(1).max(1)
 }
 
 pub(crate) fn set_attached_host(host: Option<Rc<dyn HostLoop>>) {
@@ -424,7 +429,6 @@ pub(crate) struct WaylandNativeViews {
     generations: Cell<u64>,
     keyboard_released: RefCell<Option<KeyboardReleased>>,
     page_committed: RefCell<Option<PageCommitted>>,
-    last_seq: Cell<u64>,
     resize_waits_gave_up: Cell<u32>,
 }
 
@@ -469,7 +473,6 @@ impl WaylandNativeViews {
             generations: Cell::new(0),
             keyboard_released: RefCell::new(None),
             page_committed: RefCell::new(None),
-            last_seq: Cell::new(0),
             resize_waits_gave_up: Cell::new(0),
         })
     }
@@ -521,8 +524,8 @@ impl WaylandNativeViews {
     }
 
     fn next_seq(&self) -> u64 {
-        let seq = self.last_seq.get().wrapping_add(1).max(1);
-        self.last_seq.set(seq);
+        let seq = upcoming_seq();
+        LAST_SEQ.set(seq);
         seq
     }
 
@@ -735,12 +738,10 @@ impl WaylandNativeViews {
                     continue;
                 };
                 let shown = attached.placement.map(PageShape::of);
-                match attached.resize.step(
-                    shown,
-                    PageShape::of(placement),
-                    self.last_seq.get().wrapping_add(1).max(1),
-                    now,
-                ) {
+                match attached
+                    .resize
+                    .step(shown, PageShape::of(placement), upcoming_seq(), now)
+                {
                     ResizeStep::Present => {}
                     ResizeStep::GaveUp => {
                         self.resize_waits_gave_up
@@ -750,7 +751,7 @@ impl WaylandNativeViews {
                         deadline = Some(deadline.map_or(until, |earliest| earliest.min(until)));
                     }
                     ResizeStep::Place(seq) => {
-                        self.last_seq.set(seq);
+                        LAST_SEQ.set(seq);
                         attached.placements_sent = seq;
                         attached.sent = Some(placement);
                         to_place.push((attached.key as u64, placement, seq));
@@ -1611,6 +1612,37 @@ mod tests {
         assert!(
             !views.views.borrow()[0].resize.synced,
             "a commit of the cancelled size never synchronizes the page"
+        );
+    }
+
+    #[test]
+    fn a_page_moved_to_another_window_never_takes_a_sequence_a_notice_from_its_old_window_could_release()
+     {
+        let first_host = Rc::new(RecordingHost {
+            placed: RefCell::new(Vec::new()),
+        });
+        let second_host = Rc::new(RecordingHost {
+            placed: RefCell::new(Vec::new()),
+        });
+        let (first, id, _first_server) = views_with_one_page(first_host.clone());
+        let (second, _, _second_server) = views_with_one_page(second_host.clone());
+        let start = std::time::Instant::now();
+        for width in [800, 900, 1000, 1100] {
+            first.place_pages(placed_at(id, width));
+        }
+        let old_window = first_host.placed.borrow().last().unwrap().2;
+        second.place_pages(placed_at(id, 800));
+        assert_eq!(
+            second.hold_pages(placed_at(id, 1000), start),
+            Some(start + RESIZE_WAIT_CAP)
+        );
+        let new_window = second_host.placed.borrow().last().unwrap().2;
+        assert!(new_window > old_window);
+        second.note_committed(id, old_window);
+        assert_eq!(
+            second.hold_pages(placed_at(id, 1000), start),
+            Some(start + RESIZE_WAIT_CAP),
+            "a commit the old window placed never releases the new window's hold"
         );
     }
 
