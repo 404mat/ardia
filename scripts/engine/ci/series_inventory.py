@@ -31,7 +31,7 @@ def load(platform, cpu):
     return series
 
 
-def inventory(platform, cpu=None):
+def inventory(platform, cpu=None, src=None):
     series = load(platform, cpu)
     steps = series.read_series()
     paths = series.touched(steps)
@@ -44,6 +44,7 @@ def inventory(platform, cpu=None):
         "created": sorted(created),
         "patches": [step.name for step in steps if step.kind == "chromium"],
         "last": steps[-1].name if steps else "",
+        "roots": sorted(series.ardia_roots(src, series.layer_written(steps))) if src else [],
     }
 
 

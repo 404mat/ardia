@@ -284,9 +284,13 @@ def cmd_apply(args):
     run([os.path.join(HERE, "build", "game-resource.sh"), "--apply"], HERE, env=dict(os.environ, CHROMIUM_SRC=SRC), check=True)
 
 
-def tracked_in(src, paths):
+def git_toplevel(src):
     top = subprocess.run(["git", "-C", src, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-    if top.returncode or os.path.realpath(top.stdout.strip()) != os.path.realpath(src):
+    return None if top.returncode else os.path.realpath(top.stdout.strip())
+
+
+def tracked_in(src, paths):
+    if git_toplevel(src) != os.path.realpath(src):
         return None
     listed = subprocess.run(["git", "-C", src, "ls-files", "-z", "--", *sorted(paths)], capture_output=True)
     if listed.returncode:
@@ -294,27 +298,71 @@ def tracked_in(src, paths):
     return {entry.decode("utf-8", "surrogateescape") for entry in listed.stdout.split(b"\0") if entry}
 
 
+def ancestors(path, is_dir):
+    parts = path.split("/") if is_dir else path.split("/")[:-1]
+    return ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
+
+
+def ardia_roots(src, layer_paths):
+    candidates = sorted({a for path, is_dir in layer_paths for a in ancestors(path, is_dir)})
+    tracked = tracked_in(src, candidates) if candidates else set()
+    if tracked is None:
+        return set()
+    holds_tracked = {a for a in candidates for t in tracked if t == a or t.startswith(a + "/")}
+    roots = set()
+    for path, is_dir in layer_paths:
+        for a in ancestors(path, is_dir):
+            if a in holds_tracked:
+                continue
+            nested = os.path.isdir(os.path.join(src, a)) and git_toplevel(os.path.join(src, a)) != os.path.realpath(src)
+            if not nested:
+                roots.add(a)
+            break
+    return roots
+
+
+def under(path, roots):
+    return any(path == root or path.startswith(root + "/") for root in roots)
+
+
+def layer_written(steps):
+    return [entry for s in steps if s.kind == "layer" for entry in s.paths()]
+
+
 def layer_outputs(steps):
     patched = {path for s in steps if s.kind == "chromium" for path, is_dir in s.paths() if not is_dir}
-    layered = {path for s in steps if s.kind == "layer" for path, is_dir in s.paths() if not is_dir}
+    layered = {path for path, is_dir in layer_written(steps) if not is_dir}
     only = layered - patched
     tracked = tracked_in(SRC, only) if only else set()
     return set() if tracked is None else only - tracked
 
 
+def files_in(root, rel):
+    top = os.path.join(root, rel)
+    if os.path.islink(top) or not os.path.isdir(top):
+        return [rel] if os.path.lexists(top) and not os.path.isdir(top) else []
+    found = []
+    for dirpath, dirnames, names in os.walk(top):
+        for name in names + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
+            found.append(os.path.relpath(os.path.join(dirpath, name), root))
+    return found
+
+
 def cmd_capture_base(args):
     steps = read_series()
     created = set().union(*(s.created() for s in steps))
+    roots = ardia_roots(SRC, layer_written(steps))
     generated = layer_outputs(steps)
     os.makedirs(BASE, exist_ok=True)
     pathlib.Path(BASE, '.ardia-series-target').write_text(json.dumps({'platform': TARGET_OS, 'cpu': TARGET_CPU}, sort_keys=True) + '\n')
-    for path in sorted(generated):
+    stale = set(generated) | {path for root in roots for path in files_in(BASE, root)}
+    for path in sorted(stale):
         if os.path.lexists(os.path.join(BASE, path)):
             os.unlink(os.path.join(BASE, path))
             print(f"dropped {path} from the base: a layer makes it, so it has no Chromium original")
     count = 0
     for path, is_dir in touched(steps):
-        if is_dir or path in created or path in generated:
+        if is_dir or path in created or path in generated or under(path, roots):
             continue
         if os.path.exists(os.path.join(BASE, path)) and not args.force:
             continue

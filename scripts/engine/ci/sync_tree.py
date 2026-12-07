@@ -7,7 +7,8 @@ symlink target and bytes already match, so siso rebuilds only what the change to
 1. Refuses a series with a patch series.py can't inventory (one that deletes, renames, copies or only changes a mode:
    series.py reads only +++ lines, so capture-base and check can't cover it either), and, before it writes anything,
    a tree or base where a directory it would write in is a symlink out of it or reaches the real ~/chromium-build
-   without the chromium lock (pathguard.py), so a write never lands in a linked checkout.
+   without the chromium lock (pathguard.py), so a write never lands in a linked checkout; --preflight stops there,
+   for Step 4 to run before capture-base writes the base. The ledger is written through a new temporary file.
 2. Adds to the base each file the series now changes that the base lacks and the series never touched on this tree
    (not in the ledger; a seed captures every file its series touched), copied from the tree, where it is still as step
    3 left it. A warm tree's base was captured for the series it was seeded with, so a newer patch's file would
@@ -17,8 +18,9 @@ symlink target and bytes already match, so siso rebuilds only what the change to
 4. Reconciles the tree over the union of what the series touches now, what it touched last time (the ledger,
    .ardia-ci-touched.json beside src) and what sits under the layers' directories: writes a path only when it differs,
    removes what the series no longer makes there, and puts a path the series stopped touching back to the base (or
-   chromium's git HEAD), or removes it when neither has it. A directory under a layer's own directories left empty
-   and not in the series goes too, so dropping a layer subdirectory leaves nothing for check to trip on.
+   chromium's git HEAD), or removes it when neither has it; a path under an Ardia-only root (series.py ardia_roots)
+   is never put back, since it has no Chromium original. Removals and empty layer directories go before any write, so
+   a layer subdirectory can become a file and a file a subdirectory, and nothing is left for check to trip on.
 5. Runs series.py check (the tree must equal the series from the base, byte for byte), then writes the ledger.
 """
 
@@ -124,31 +126,44 @@ def prune_empty_dirs(tree, want, owned):
     return pruned
 
 
+def under_roots(rel, roots):
+    return any(rel == root or rel.startswith(root + "/") for root in roots)
+
+
 def reconcile(tree, want, inventory, previous, original_of):
     desired = set(inventory["files"]) | files_under(want, inventory["dirs"])
     owned_now = files_under(tree, inventory["dirs"])
     earlier = set(previous["paths"]) if previous else set()
+    roots = inventory.get("roots", [])
     changed, removed, restored = [], [], []
+    writes, restores = [], []
     for rel in sorted(desired | owned_now | earlier):
         target, wanted = pathlib.Path(tree, rel), pathlib.Path(want, rel)
         if rel in desired or rel in owned_now:
             if rel in desired and os.path.lexists(wanted):
-                if not same(wanted, target):
-                    place(wanted, target)
-                    changed.append(rel)
+                writes.append(rel)
             elif os.path.lexists(target):
                 remove(target)
                 removed.append(rel)
             continue
-        original = original_of(rel)
+        original = None if under_roots(rel, roots) else original_of(rel)
         if original is None:
             if os.path.lexists(target):
                 remove(target)
                 removed.append(rel)
-        elif not same(original, target):
+        else:
+            restores.append((rel, original))
+    removed += prune_empty_dirs(tree, want, inventory["dirs"])
+    for rel in writes:
+        target, wanted = pathlib.Path(tree, rel), pathlib.Path(want, rel)
+        if not same(wanted, target):
+            place(wanted, target)
+            changed.append(rel)
+    for rel, original in restores:
+        target = pathlib.Path(tree, rel)
+        if not same(original, target):
             place(original, target)
             restored.append(rel)
-    removed += prune_empty_dirs(tree, want, inventory["dirs"])
     return {"paths": sorted(desired), "changed": changed, "removed": removed, "restored": restored}
 
 
@@ -175,9 +190,15 @@ def write_ledger(ledger, paths, complete=True):
     record = {"paths": sorted(paths)}
     if not complete:
         record["complete"] = False
-    tmp_ledger = ledger.with_name(ledger.name + ".tmp")
-    tmp_ledger.write_text(json.dumps(record) + "\n")
-    os.replace(tmp_ledger, ledger)
+    handle, tmp_ledger = tempfile.mkstemp(prefix=ledger.name + ".", suffix=".tmp", dir=ledger.parent)
+    try:
+        with os.fdopen(handle, "w") as f:
+            f.write(json.dumps(record) + "\n")
+        os.replace(tmp_ledger, ledger)
+    except BaseException:
+        if os.path.lexists(tmp_ledger):
+            os.unlink(tmp_ledger)
+        raise
 
 
 def hydrate_base(tree, base, inventory, previous, is_tracked=None):
@@ -186,6 +207,8 @@ def hydrate_base(tree, base, inventory, previous, is_tracked=None):
     hydrated = []
     for rel in inventory["files"]:
         if rel in created or rel in earlier or os.path.lexists(pathlib.Path(base, rel)):
+            continue
+        if under_roots(rel, inventory.get("roots", [])):
             continue
         if is_tracked is not None and not is_tracked(rel):
             continue
@@ -210,6 +233,8 @@ def main():
     p.add_argument("--base", required=True)
     p.add_argument("--platform", choices=["mac", "linux"], required=True)
     p.add_argument("--cpu", choices=["arm64", "x64"])
+    p.add_argument("--preflight", action="store_true",
+                   help="only check that every directory the sync would write in is safe to write, and write nothing")
     a = p.parse_args()
     try:
         target = configuration(a.platform, a.cpu)
@@ -221,7 +246,7 @@ def main():
     env = dict(os.environ, CHROMIUM_SRC=str(src), AC_SERIES_BASE=str(base), AC_TARGET_OS=target_os,
                AC_TARGET_CPU=target_cpu, AC_CHROMIUM_BUILD=str(src.parents[2]))
     platform_args = ["--platform", target_os, "--cpu", target_cpu]
-    inventory = series_inventory.inventory(target_os, target_cpu)
+    inventory = series_inventory.inventory(target_os, target_cpu, src=str(src))
     for patch in inventory["patches"]:
         text = (REPO / "engine" / "patches" / patch).read_text(encoding="utf-8", errors="surrogateescape")
         if UNSUPPORTED.search(text):
@@ -229,6 +254,10 @@ def main():
     check_base_target(base, target_os, target_cpu)
     previous = json.loads(ledger.read_text()) if ledger.exists() else None
     guard_writes(src, base, inventory, previous)
+    pathguard.require_tree_writable(str(src.parent), [ledger.name], "sync_tree.py")
+    if a.preflight:
+        print(f"sync: {src} and {base} are safe to write")
+        return
     had_complete_ledger = previous is not None and previous.get("complete", True)
     hydrated = hydrate_base(
         src,
