@@ -225,8 +225,7 @@ test("known gaps turn a failure showing the known symptom into XFAIL, never an u
   assert.deepEqual(failed(classified).map((result) => result.id), ["extensions.page", "adblock.blocks", "updates.configured"]);
   assert.deepEqual(knownGaps("windows", { enforceAll: true }), {});
   assert.deepEqual(knownGaps("macos", { extra: ["extensions.page"] }), { "extensions.page": "--known" });
-  assert.equal(gapOf(knownGaps("windows")["extensions.page"]).issue, "#7487");
-  assert.equal(knownGaps("windows")["copy.platform"], undefined, "#7450 is fixed, so Sync copy is enforced on Windows");
+  assert.deepEqual(knownGaps("windows"), {}, "Windows enforces every check: #7450 is fixed and chrome://extensions renders");
   assert.equal(knownGaps("linux")["copy.platform"], undefined, "#7450 is fixed, so Sync copy is enforced on Linux");
 });
 
