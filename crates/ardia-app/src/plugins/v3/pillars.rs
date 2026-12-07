@@ -160,10 +160,16 @@ impl Pillars {
 
     pub fn modules(self: &Arc<Self>) -> Vec<HostModule> {
         let mut out = Vec::new();
-        if self.bridge.is_some() || !self.manifest.contributions.extensions.is_empty() {
+        let declared = self.ctx.upgrade().map(|ctx| ctx.manifest.clone());
+        if declared.as_ref().is_some_and(|manifest| {
+            needs_bridge(manifest) || !manifest.contributions.extensions.is_empty()
+        }) {
             out.push(super::host::extensions::module(self));
         }
-        if self.manifest.capabilities.scripts.is_some() {
+        if declared
+            .as_ref()
+            .is_some_and(|manifest| manifest.capabilities.scripts.is_some())
+        {
             out.push(super::host::scripts::module(self));
         }
         out

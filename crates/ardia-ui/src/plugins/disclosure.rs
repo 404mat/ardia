@@ -253,8 +253,13 @@ fn group_row(id: &str, blast: Blast, items: &[&AccessItem], p: &Palette) -> AnyE
         .map(|item| item.detail.as_str())
         .filter(|detail| !detail.is_empty())
         .collect();
-    let hidden = details.len().saturating_sub(MAX_DETAILS_SHOWN);
-    details.truncate(MAX_DETAILS_SHOWN);
+    let limit = if blast == Blast::PageScripts {
+        details.len()
+    } else {
+        MAX_DETAILS_SHOWN
+    };
+    let hidden = details.len().saturating_sub(limit);
+    details.truncate(limit);
     let mut description = blast.summary().to_owned();
     if !details.is_empty() {
         description.push('\n');

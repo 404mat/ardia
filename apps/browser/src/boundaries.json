@@ -2986,7 +2986,7 @@
     {
       "id": "programmable-plugin:bundled-extension-access",
       "source": "plugin",
-      "guard": "Discovery reads bundled unpacked or CRX3 extension manifests through confined paths, caps packages at 64 MiB and manifest.json at 256 KiB before ZIP extraction, and includes permissions, host permissions, optional permissions and content-script matches in the reviewed capability hash and disclosure. Staging checks the copied manifest against reviewed permissions before injecting the bridge. Independent extension and script grants remove their runtime contributions, modules and bridge access while retaining plugin UI grants; reconciliation removes owned extensions through the existing journal.",
+      "guard": "Discovery reads bundled unpacked or CRX3 extension manifests through confined paths, caps packages at 64 MiB and manifest.json at 256 KiB before ZIP extraction, and includes permissions, host permissions, optional permissions and content-script matches in the reviewed capability hash and disclosure. Staging checks the copied manifest against reviewed permissions before injecting the bridge. Independent extension and script grants remove their runtime contributions and bridge access while retaining importable modules and plugin UI grants; reconciliation removes owned extensions through the existing journal.",
       "checks": [
         "crates/ardia-app/src/plugins/v3/extension_access.rs#pub fn permissions(",
         "crates/ardia-app/src/plugins/v3/extension_access.rs#pub fn load(",

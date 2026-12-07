@@ -1418,10 +1418,10 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
         "page-access",
         json!({
             "manifest": 3, "id": "page-access", "name": "Page Access", "main": "main.ts",
-            "capabilities": { "extensions": true, "scripts": true, "uiOverrides": true },
-            "contributes": { "extensions": [{ "name": "companion", "path": "extension" }] }
+            "capabilities": { "extensions": true, "scripts": true, "uiOverrides": true, "chrome": true, "storage": true },
+            "contributes": { "extensions": [{ "name": "companion", "path": "extension" }], "docks": [{"id":"page-panel", "title":"Page Panel", "edge":"right", "view":"panel.tsx"}] }
         }),
-        &[("main.ts", ""), ("extension/manifest.json", r#"{"manifest_version":3,"name":"Companion","version":"1","permissions":["tabs"],"host_permissions":["https://example.com/*"],"content_scripts":[{"matches":["https://example.org/*"],"js":["content.js"]}]}"#), ("extension/content.js", "")],
+        &[("main.ts", "import { list as extensions } from 'ardia/extensions'; import { list as scripts, registerStyle } from 'ardia/scripts'; import { set } from 'ardia/storage'; extensions(); scripts(); let allowed = true; try { registerStyle({matches:['https://example.com/*'],css:'body{}'}); } catch { allowed = false; } set('allowed', allowed);"), ("extension/manifest.json", r#"{"manifest_version":3,"name":"Companion","version":"1","permissions":["tabs"],"host_permissions":["https://example.com/*"],"content_scripts":[{"matches":["https://example.org/*"],"js":["content.js"]}]}"#), ("extension/content.js", ""), ("panel.tsx", "export default () => null;")],
     );
     let reviewed = world.shown("page-access");
     let card = world.manager.disclosures().remove(0);
@@ -1439,7 +1439,16 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
             Ok(true)
         );
     }
+    world.sink.take();
     world.manager.reconcile("page-access").unwrap();
+    assert_eq!(world.storage("page-access")["allowed"], json!(false));
+    assert!(
+        world
+            .sink
+            .take()
+            .iter()
+            .any(|op| matches!(op, UiOp::Dock(..)))
+    );
     let ctx = world.manager.running("page-access").unwrap();
     assert!(ctx.effective.enabled && ctx.effective.ui_overrides);
     assert!(!ctx.effective.extensions && !ctx.effective.scripts);
@@ -1447,7 +1456,7 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
     let pillars = super::pillars::Pillars::new(&ctx, &shared).unwrap();
     assert!(pillars.bridge().is_none());
     assert!(pillars.manifest().contributions.extensions.is_empty());
-    assert!(pillars.modules().is_empty());
+    assert_eq!(pillars.modules().len(), 2);
     std::fs::write(
         dir.join("extension/manifest.json"),
         r#"{"manifest_version":3,"name":"Companion","version":"1","permissions":["cookies"]}"#,
