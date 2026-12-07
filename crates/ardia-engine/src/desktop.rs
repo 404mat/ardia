@@ -112,6 +112,9 @@ pub trait DesktopTransport: Send + Sync + 'static {
     fn destroy_hidden_window(&self, _window_handle: u64) -> EngineResult<()> {
         Ok(())
     }
+    fn close_hidden_window_later(&self, _window_handle: u64) -> EngineResult<()> {
+        Ok(())
+    }
     fn speaks_v2(&self) -> bool {
         false
     }
@@ -121,7 +124,10 @@ pub trait DesktopTransport: Send + Sync + 'static {
 const NO_HIDDEN_WINDOWS: &str = "create engine windows here: attach the app's window instead";
 
 #[cfg(target_os = "windows")]
-use crate::windows::{create_hidden_window as make_hidden, destroy_hidden_window as unmake_hidden};
+use crate::windows::{
+    close_hidden_window_later as unmake_hidden_later, create_hidden_window as make_hidden,
+    destroy_hidden_window as unmake_hidden,
+};
 
 #[cfg(not(target_os = "windows"))]
 fn make_hidden(_frame: Rect) -> EngineResult<u64> {
@@ -130,6 +136,11 @@ fn make_hidden(_frame: Rect) -> EngineResult<u64> {
 
 #[cfg(not(target_os = "windows"))]
 fn unmake_hidden(_window_handle: u64) -> EngineResult<()> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn unmake_hidden_later(_window_handle: u64) -> EngineResult<()> {
     Ok(())
 }
 
@@ -600,6 +611,13 @@ impl DesktopTransport for ApiTransport {
     fn destroy_hidden_window(&self, window_handle: u64) -> EngineResult<()> {
         match self.backend {
             EngineBackend::Windows => unmake_hidden(window_handle),
+            _ => Ok(()),
+        }
+    }
+
+    fn close_hidden_window_later(&self, window_handle: u64) -> EngineResult<()> {
+        match self.backend {
+            EngineBackend::Windows => unmake_hidden_later(window_handle),
             _ => Ok(()),
         }
     }
@@ -1670,6 +1688,12 @@ impl DesktopShared {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Teardown {
+    Retryable,
+    Final,
+}
+
 pub struct DesktopEngine<T: DesktopTransport> {
     shared: Arc<DesktopShared>,
     transport: Arc<T>,
@@ -1685,7 +1709,7 @@ impl<T: DesktopTransport> Drop for DesktopEngine<T> {
         if self.on_owner().is_ok() {
             let _detached = Finally::new(|| self.transport.remove_sink());
             let _unasked = Finally::new(|| self.transport.remove_questions());
-            self.release_windows();
+            self.release_windows(Teardown::Final);
             let open: Vec<(String, u64)> = {
                 let mut state = self.shared.state.lock();
                 state.keys.clear();
@@ -1822,7 +1846,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         }
         self.transport.remove_questions();
         self.transport.remove_sink();
-        self.release_windows();
+        self.release_windows(Teardown::Retryable);
         {
             let mut state = self.shared.state.lock();
             state.keys.clear();
@@ -1837,7 +1861,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.shared.bus.close();
     }
 
-    fn release_windows(&self) {
+    fn release_windows(&self, teardown: Teardown) {
         let (closing, hidden, attached) = {
             let mut state = self.shared.state.lock();
             let hidden_ids: Vec<EngineWindowId> = state
@@ -1885,8 +1909,25 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             );
         }
         for native in hidden {
-            if let Err(error) = self.destroy_hidden(native) {
-                log::warn!("a hidden page window outlived the engine: {error}");
+            let Err(error) = self.destroy_hidden(native) else {
+                continue;
+            };
+            if teardown == Teardown::Retryable {
+                log::warn!("a hidden page window stays until the engine is dropped: {error}");
+                continue;
+            }
+            self.shared
+                .state
+                .lock()
+                .undestroyed
+                .retain(|kept| *kept != native);
+            match self.transport.close_hidden_window_later(native) {
+                Ok(()) => log::warn!(
+                    "a hidden page window wouldn't be destroyed ({error}); it was asked to close itself"
+                ),
+                Err(late) => log::error!(
+                    "a hidden page window outlives the engine: destroying failed ({error}) and so did asking it to close ({late})"
+                ),
             }
         }
         for native in attached {
@@ -3401,6 +3442,8 @@ mod tests {
         unmade_hidden: Mutex<Vec<u64>>,
         keeps_hidden: Mutex<bool>,
         detached: Mutex<Vec<u64>>,
+        closed_later: Mutex<Vec<u64>>,
+        trace: Mutex<Vec<String>>,
     }
 
     struct FakeTransport(Arc<FakeHost>);
@@ -3427,6 +3470,12 @@ mod tests {
                 .calls
                 .lock()
                 .push((verb.to_owned(), args.clone(), window));
+            if verb == "tab.close" {
+                self.0.trace.lock().push(format!(
+                    "tab.close {} in {window:#x}",
+                    args["key"].as_str().unwrap_or_default()
+                ));
+            }
             if self.0.refuse.lock().iter().any(|v| v == verb) {
                 return done(Err(EngineError::Service {
                     service: verb.into(),
@@ -3561,6 +3610,15 @@ mod tests {
                 return Err(EngineError::failed("DestroyWindow failed"));
             }
             self.0.unmade_hidden.lock().push(window_handle);
+            self.0
+                .trace
+                .lock()
+                .push(format!("destroy {window_handle:#x}"));
+            Ok(())
+        }
+
+        fn close_hidden_window_later(&self, window_handle: u64) -> EngineResult<()> {
+            self.0.closed_later.lock().push(window_handle);
             Ok(())
         }
 
@@ -4840,15 +4898,57 @@ mod tests {
     }
 
     fn closed_before_destroying(host: &FakeHost, key: &str) {
+        assert_closed_before_destroying(&host.trace.lock(), key);
+    }
+
+    fn assert_closed_before_destroying(trace: &[String], key: &str) {
+        let closed = trace
+            .iter()
+            .position(|event| *event == format!("tab.close {key} in 0x9000"));
+        let destroyed = trace.iter().position(|event| event == "destroy 0x9000");
+        match (closed, destroyed) {
+            (Some(closed), Some(destroyed)) => assert!(
+                closed < destroyed,
+                "the hidden page closes before its window is destroyed: {trace:?}"
+            ),
+            _ => panic!("the page closed and its window was destroyed: {trace:?}"),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "closes before its window is destroyed")]
+    fn the_teardown_order_check_refuses_a_window_destroyed_before_its_page() {
+        assert_closed_before_destroying(
+            &["destroy 0x9000".into(), "tab.close page in 0x9000".into()],
+            "page",
+        );
+    }
+
+    #[test]
+    fn a_hidden_window_that_wont_be_destroyed_at_final_teardown_is_asked_to_close_itself() {
+        let (engine, host, _, key) = with_hidden_page();
+        *host.keeps_hidden.lock() = true;
+        engine.stop();
         assert!(
-            host.calls
+            host.closed_later.lock().is_empty(),
+            "stop() keeps it for Drop to retry"
+        );
+        assert_eq!(engine.shared.state.lock().undestroyed, vec![0x9000]);
+        let shared = engine.shared.clone();
+        drop(engine);
+        assert!(
+            host.trace
                 .lock()
                 .iter()
-                .any(|(verb, args, native)| verb == "tab.close"
-                    && args["key"] == json!(key)
-                    && *native == 0x9000),
-            "the hidden page closes while the host still answers"
+                .any(|event| *event == format!("tab.close {key} in 0x9000"))
         );
+        assert!(host.unmade_hidden.lock().is_empty());
+        assert_eq!(
+            *host.closed_later.lock(),
+            vec![0x9000],
+            "the final teardown hands the window a close it runs on its own thread"
+        );
+        assert!(shared.state.lock().undestroyed.is_empty());
     }
 
     #[test]
