@@ -274,6 +274,9 @@ impl Shared {
         } else {
             self.resume_deferred(path);
         }
+        if self.is_safe() {
+            self.reconcile_suspension();
+        }
         let Some(plugin) = plugin else {
             return;
         };
@@ -355,9 +358,9 @@ impl Shared {
     pub fn reconcile_suspension(self: &Arc<Self>) {
         let host = self.host();
         let problems = if self.is_safe() {
-            suspension::suspend(&host, &self.journal, &self.suspensions)
+            suspension::suspend(&host, &self.journal, &self.suspensions, &self.data_dir)
         } else {
-            suspension::resume(&host, &self.suspensions)
+            suspension::resume(&host, &self.journal, &self.suspensions, &self.data_dir)
         };
         for problem in problems {
             log::warn!(target: "ardia_app::plugins::v3", "Safe Mode extensions: {problem}");

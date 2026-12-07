@@ -5,8 +5,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::extensions::{ExtensionHost, NOT_INSTALLED, listed};
-use super::staging::{Journal, root, valid_extension_id, write_atomic};
+use super::extensions::{ExtensionHost, Listed, NOT_INSTALLED, listed};
+use super::extensions_round::taken_over;
+use super::staging::{Journal, Owned, plugin_dir, root, valid_extension_id, write_atomic};
 
 pub const SET_ENABLED: &str = "ac_extensions_set_enabled";
 pub const SUSPENDED_FILE: &str = "suspended.json";
@@ -68,21 +69,27 @@ impl Suspensions {
     }
 
     fn change(&mut self, entry: Suspended, held: bool) -> Result<(), String> {
+        let mut next = self.held.clone();
         let changed = if held {
-            self.held.insert(entry)
+            next.insert(entry)
         } else {
-            self.held.remove(&entry)
+            next.remove(&entry)
         };
-        if changed { self.save() } else { Ok(()) }
+        if !changed {
+            return Ok(());
+        }
+        self.save(&next)?;
+        self.held = next;
+        Ok(())
     }
 
-    fn save(&self) -> Result<(), String> {
+    fn save(&self, held: &BTreeSet<Suspended>) -> Result<(), String> {
         let Some(path) = self.path.as_ref() else {
             return Ok(());
         };
         let stored = Stored {
             version: 1,
-            suspended: self.held.iter().cloned().collect(),
+            suspended: held.iter().cloned().collect(),
         };
         let bytes = serde_json::to_vec_pretty(&stored).map_err(|error| error.to_string())?;
         write_atomic(path, &bytes)
@@ -90,20 +97,49 @@ impl Suspensions {
     }
 }
 
+fn still_ours(data_dir: &Path, owner: Option<&Owned>, item: Option<&Listed>) -> bool {
+    let (Some(owner), Some(item)) = (owner, item) else {
+        return false;
+    };
+    plugin_dir(data_dir, &owner.plugin)
+        .is_some_and(|owned_root| !taken_over(&owned_root, owner.crx, &owner.name, item))
+}
+
+fn owners(journal: &Mutex<Journal>) -> Vec<Owned> {
+    let journal = journal.lock();
+    let landed = journal
+        .pending()
+        .iter()
+        .filter(|entry| entry.landed && !entry.discard)
+        .filter_map(|entry| {
+            Some(Owned {
+                plugin: entry.plugin.clone(),
+                name: entry.name.clone(),
+                profile: entry.profile.clone(),
+                id: entry.expected_id.clone()?,
+                digest: entry.digest.clone(),
+                crx: entry.crx,
+            })
+        });
+    journal.all().iter().cloned().chain(landed).collect()
+}
+
+fn owner_of<'o>(owned: &'o [Owned], profile: &str, id: &str) -> Option<&'o Owned> {
+    owned
+        .iter()
+        .find(|owned| owned.profile == profile && owned.id == id)
+}
+
 pub fn suspend(
     host: &dyn ExtensionHost,
     journal: &Mutex<Journal>,
     book: &Mutex<Suspensions>,
+    data_dir: &Path,
 ) -> Vec<String> {
     let mut problems = Vec::new();
-    let owned = journal.lock().all().to_vec();
+    let owned = owners(journal);
     for profile in host.profiles() {
-        let ours: BTreeSet<&str> = owned
-            .iter()
-            .filter(|owned| owned.profile == profile)
-            .map(|owned| owned.id.as_str())
-            .collect();
-        if ours.is_empty() {
+        if !owned.iter().any(|owned| owned.profile == profile) {
             continue;
         }
         let list = match listed(host, &profile) {
@@ -113,14 +149,23 @@ pub fn suspend(
                 continue;
             }
         };
-        for item in list.iter().filter(|item| ours.contains(item.id.as_str())) {
-            if !item.enabled {
+        for item in &list {
+            let Some(owner) = owner_of(&owned, &profile, &item.id) else {
                 continue;
-            }
+            };
             let entry = Suspended {
                 profile: profile.clone(),
                 id: item.id.clone(),
             };
+            if !still_ours(data_dir, Some(owner), Some(item)) {
+                if let Err(problem) = book.lock().change(entry, false) {
+                    problems.push(problem);
+                }
+                continue;
+            }
+            if !item.enabled {
+                continue;
+            }
             if let Err(problem) = book.lock().change(entry.clone(), true) {
                 problems.push(problem);
                 continue;
@@ -135,25 +180,47 @@ pub fn suspend(
     problems
 }
 
-pub fn resume(host: &dyn ExtensionHost, book: &Mutex<Suspensions>) -> Vec<String> {
+pub fn resume(
+    host: &dyn ExtensionHost,
+    journal: &Mutex<Journal>,
+    book: &Mutex<Suspensions>,
+    data_dir: &Path,
+) -> Vec<String> {
     let mut problems = Vec::new();
-    let profiles = host.profiles();
     let held = book.lock().held();
-    for entry in held
-        .into_iter()
-        .filter(|entry| profiles.contains(&entry.profile))
-    {
-        let args = json!({ "id": entry.id, "enabled": true });
-        match host.call(&entry.profile, SET_ENABLED, args) {
-            Ok(_) => {}
-            Err(problem) if problem.contains(NOT_INSTALLED) => {}
+    let owned = owners(journal);
+    for profile in host.profiles() {
+        let mine: Vec<Suspended> = held
+            .iter()
+            .filter(|entry| entry.profile == profile)
+            .cloned()
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let list = match listed(host, &profile) {
+            Ok(list) => list,
             Err(problem) => {
-                problems.push(format!("{} in {}: {problem}", entry.id, entry.profile));
+                problems.push(format!("{profile}: {problem}"));
                 continue;
             }
-        }
-        if let Err(problem) = book.lock().change(entry, false) {
-            problems.push(problem);
+        };
+        for entry in mine {
+            let item = list.iter().find(|item| item.id == entry.id);
+            if still_ours(data_dir, owner_of(&owned, &profile, &entry.id), item) {
+                let args = json!({ "id": entry.id, "enabled": true });
+                match host.call(&profile, SET_ENABLED, args) {
+                    Ok(_) => {}
+                    Err(problem) if problem.contains(NOT_INSTALLED) => {}
+                    Err(problem) => {
+                        problems.push(format!("{} in {profile}: {problem}", entry.id));
+                        continue;
+                    }
+                }
+            }
+            if let Err(problem) = book.lock().change(entry, false) {
+                problems.push(problem);
+            }
         }
     }
     problems

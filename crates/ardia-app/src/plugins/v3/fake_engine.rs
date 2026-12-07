@@ -26,6 +26,7 @@ pub struct FakeEngine {
     pub calls: Mutex<Vec<(String, String)>>,
     pub reloaded: Mutex<Vec<String>>,
     pub disabled: Mutex<BTreeSet<(String, String)>>,
+    pub locations: Mutex<BTreeMap<String, String>>,
     pub held: Mutex<Option<Held>>,
 }
 
@@ -99,7 +100,12 @@ impl FakeEngine {
         };
         match service {
             extensions::LIST => Ok(json!({
-                "extensions": list.iter().map(|(id, path)| json!({ "id": id, "path": path, "enabled": self.enabled(profile, id) })).collect::<Vec<_>>()
+                "extensions": list.iter().map(|(id, path)| json!({
+                    "id": id,
+                    "path": path,
+                    "location": self.locations.lock().get(id).cloned().unwrap_or_default(),
+                    "enabled": self.enabled(profile, id),
+                })).collect::<Vec<_>>()
             })),
             extensions::INSTALL | extensions::INSTALL_CRX => {
                 let path = text("path");

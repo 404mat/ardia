@@ -47,6 +47,18 @@ pub fn in_crx_store(loaded: &str, id: &str) -> bool {
         .any(|pair| pair[0] == "Extensions" && pair[1] == id)
 }
 
+pub fn taken_over(owned_root: &Path, crx: bool, name: &str, item: &Listed) -> bool {
+    if crx {
+        let unpacked = item.location.eq_ignore_ascii_case("UNPACKED");
+        let stray_path = !item.path.is_empty()
+            && !in_crx_store(&item.path, &item.id)
+            && !under(owned_root, &item.path);
+        unpacked || stray_path
+    } else {
+        !same_path(&item.path, &owned_root.join(name))
+    }
+}
+
 fn installed_id(reply: &Value) -> Result<String, String> {
     if reply.get("canceled").and_then(Value::as_bool) == Some(true) {
         return Err("the install was canceled".into());
@@ -112,15 +124,7 @@ impl<'a> Round<'a> {
     }
 
     pub fn taken_over(&self, crx: bool, name: &str, item: &Listed) -> bool {
-        if crx {
-            let unpacked = item.location.eq_ignore_ascii_case("UNPACKED");
-            let stray_path = !item.path.is_empty()
-                && !in_crx_store(&item.path, &item.id)
-                && !under(self.owned_root, &item.path);
-            unpacked || stray_path
-        } else {
-            !same_path(&item.path, &self.owned_root.join(name))
-        }
+        taken_over(self.owned_root, crx, name, item)
     }
 
     fn pending(&self, profile: &str, wanted: &Wanted, expected: Option<String>) -> Pending {

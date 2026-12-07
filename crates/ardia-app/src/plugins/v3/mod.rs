@@ -65,6 +65,8 @@ mod safe_mode_tests;
 #[cfg(test)]
 mod settle_tests;
 #[cfg(test)]
+mod suspension_guard_tests;
+#[cfg(test)]
 mod suspension_tests;
 #[cfg(test)]
 mod tests;
