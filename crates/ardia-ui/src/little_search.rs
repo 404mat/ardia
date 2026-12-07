@@ -448,6 +448,7 @@ impl LittleSearchView {
         query_providers(
             &host,
             profile,
+            self.state.settings.bangs,
             &mut self.panel,
             window,
             cx,

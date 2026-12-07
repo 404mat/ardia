@@ -10,6 +10,7 @@ pub const CONFIG_SETTING_KEYS: &[&str] = &[
     "separateDownloadFolders",
     "searchEngine",
     "searchSuggestions",
+    "bangs",
     "commandBarHistory",
     "commandBarSwitchToTab",
     "showSelectionSearch",

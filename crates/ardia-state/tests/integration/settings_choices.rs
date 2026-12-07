@@ -51,7 +51,22 @@ fn the_three_new_settings_take_mains_defaults_values_and_sync_rules() {
     assert_eq!(odd.sleep_unused_tabs_after, SleepUnusedTabsAfter::FourHours);
     assert_eq!(odd.page_scroll_bars, PageScrollBars::Thin);
     assert!(odd.pinned_tabs_reopen_at_pinned_url);
-    assert_eq!(SETTINGS.len(), 165);
+    assert_eq!(SETTINGS.len(), 166);
+}
+
+#[test]
+fn bangs_are_on_by_default_synced_and_settable_from_a_config_file() {
+    let mut settings = Settings::default();
+    assert!(settings.bangs);
+    let info = SETTINGS
+        .iter()
+        .find(|info| info.key == "bangs")
+        .expect("listed");
+    assert!(info.synced, "bangs syncs");
+    assert!(info.config_file, "config.json can set it");
+    settings.set("bangs", &json!(false)).expect("a boolean");
+    assert!(!settings.bangs);
+    assert_eq!(settings.get("bangs"), Some(json!(false)));
 }
 
 #[test]
