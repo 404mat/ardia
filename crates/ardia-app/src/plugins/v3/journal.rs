@@ -10,6 +10,7 @@ use super::staging::{
     clean_profile, root, valid_extension_id, write_atomic,
 };
 
+pub const MAX_VERSION_BYTES: usize = 64;
 pub const TOO_LARGE: &str = "the plugin extension journal would grow past its size limit";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +24,8 @@ pub struct Owned {
     pub digest: String,
     #[serde(default)]
     pub crx: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +85,7 @@ impl Owned {
             && clean_profile(&self.profile)
             && valid_extension_id(&self.id)
             && self.digest.len() <= 64
+            && self.version.len() <= MAX_VERSION_BYTES
     }
 }
 

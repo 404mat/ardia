@@ -9,71 +9,19 @@ use super::extensions::{
     ALREADY_HAD, ExtensionHost, INSTALL, INSTALL_CRX, Listed, NOT_INSTALLED, OTHER_ID,
     STILL_RELOADING, Synced, UNINSTALL, Wanted, drop_attempt, listed, snapshot_crx, timed_out,
 };
-use super::staging::{Journal, Owned, Pending, valid_extension_id};
+use super::staging::{Journal, Owned, Pending};
+
+pub use super::extensions_identity::{
+    OFF_STORE_PACKED, in_crx_store, installed_like_ours, now_ms, path_text, same_path, taken_over,
+    under,
+};
+use super::extensions_identity::{installed_id, landed_version, trimmed};
 
 pub const MISMATCH: &str = "the engine installed a different extension than the package names";
 pub const STILL_INSTALLING: &str =
     "the engine is still installing it, so Ardia waits for that to finish";
 pub const FORMAT_CHANGED: &str =
     "changing an installed extension between .crx and unpacked isn't supported; remove it first";
-
-pub fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-fn trimmed(text: &str) -> String {
-    text.strip_prefix("/private")
-        .filter(|rest| rest.starts_with("/var/") || rest.starts_with("/tmp/"))
-        .unwrap_or(text)
-        .to_owned()
-}
-
-pub fn under(base: &Path, loaded: &str) -> bool {
-    !loaded.is_empty() && Path::new(&trimmed(loaded)).starts_with(trimmed(&path_text(base)))
-}
-
-pub fn same_path(loaded: &str, staged: &Path) -> bool {
-    let staged = trimmed(&path_text(staged));
-    !loaded.is_empty() && trimmed(loaded).trim_end_matches('/') == staged.trim_end_matches('/')
-}
-
-pub fn in_crx_store(loaded: &str, id: &str) -> bool {
-    let parts: Vec<_> = Path::new(loaded)
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    parts
-        .windows(2)
-        .any(|pair| pair[0] == "Extensions" && pair[1] == id)
-}
-
-pub fn taken_over(owned_root: &Path, crx: bool, name: &str, item: &Listed) -> bool {
-    if crx {
-        let unpacked = item.location.eq_ignore_ascii_case("UNPACKED");
-        let stray_path = !item.path.is_empty()
-            && !in_crx_store(&item.path, &item.id)
-            && !under(owned_root, &item.path);
-        unpacked || stray_path
-    } else {
-        !same_path(&item.path, &owned_root.join(name))
-    }
-}
-
-fn installed_id(reply: &Value) -> Result<String, String> {
-    if reply.get("canceled").and_then(Value::as_bool) == Some(true) {
-        return Err("the install was canceled".into());
-    }
-    reply
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| valid_extension_id(id))
-        .map(str::to_owned)
-        .ok_or_else(|| "the extension didn't load".into())
-}
-
-pub fn now_ms() -> i64 {
-    ardia_state::store::now_ms()
-}
 
 pub struct Commit {
     pub owned: Owned,
@@ -123,8 +71,8 @@ impl<'a> Round<'a> {
         self.problem(profile, name, problem);
     }
 
-    pub fn taken_over(&self, crx: bool, name: &str, item: &Listed) -> bool {
-        taken_over(self.owned_root, crx, name, item)
+    pub fn taken_over(&self, crx: bool, name: &str, version: &str, item: &Listed) -> bool {
+        taken_over(self.owned_root, crx, name, version, item)
     }
 
     fn pending(&self, profile: &str, wanted: &Wanted, expected: Option<String>) -> Pending {
@@ -193,7 +141,7 @@ impl<'a> Round<'a> {
         profile: &str,
         wanted: &Wanted,
         expected: Option<String>,
-    ) -> Result<(Pending, String), String> {
+    ) -> Result<(Pending, String, String), String> {
         let path = path_text(&wanted.path);
         if self.journal.lock().flying(profile, &path) {
             return Err(STILL_INSTALLING.into());
@@ -206,6 +154,10 @@ impl<'a> Round<'a> {
         if let Some(attempt) = &attempt {
             slot.digest = super::staging::digest(attempt);
         }
+        let version = attempt
+            .as_deref()
+            .and_then(super::crx_manifest::version_from_file)
+            .unwrap_or_default();
         if let Err(problem) = self.journal.lock().begin(slot.clone()) {
             if let Some(attempt) = &attempt {
                 drop_attempt(attempt);
@@ -234,7 +186,7 @@ impl<'a> Round<'a> {
             }
         }
         match reply.and_then(|reply| installed_id(&reply)) {
-            Ok(id) => Ok((slot, id)),
+            Ok(id) => Ok((slot, id, version)),
             Err(problem) => {
                 if !timed_out(&problem) {
                     self.settle(&slot);
@@ -255,7 +207,7 @@ impl<'a> Round<'a> {
         {
             return self.problem(profile, &wanted.name, ALREADY_HAD);
         }
-        let (slot, id) = match self.launch(profile, wanted, expected.clone()) {
+        let (slot, id, version) = match self.launch(profile, wanted, expected.clone()) {
             Ok(launched) => launched,
             Err(problem) => return self.unsettled(profile, &wanted.name, &problem),
         };
@@ -280,6 +232,7 @@ impl<'a> Round<'a> {
             id: id.clone(),
             digest: String::new(),
             crx: wanted.crx,
+            version,
         };
         let recorded = self.journal.lock().record(owned.clone());
         match recorded {
@@ -309,28 +262,28 @@ impl<'a> Round<'a> {
         wanted: &Wanted,
         owned: &Owned,
         list: &[Listed],
-    ) -> bool {
+    ) -> Option<String> {
         match self.expected(wanted) {
             Err(problem) => {
                 self.problem(profile, &wanted.name, &problem);
-                return false;
+                return None;
             }
             Ok(Some(expected)) if expected == owned.id => {}
             Ok(_) => {
                 self.problem(profile, &wanted.name, OTHER_ID);
-                return false;
+                return None;
             }
         }
-        let (slot, id) = match self.launch(profile, wanted, Some(owned.id.clone())) {
+        let (slot, id, version) = match self.launch(profile, wanted, Some(owned.id.clone())) {
             Ok(launched) => launched,
             Err(problem) => {
                 self.problem(profile, &wanted.name, &problem);
-                return false;
+                return None;
             }
         };
         if id == owned.id {
             self.settle(&slot);
-            return true;
+            return Some(version);
         }
         if list.iter().any(|item| item.id == id) {
             self.settle(&slot);
@@ -338,7 +291,7 @@ impl<'a> Round<'a> {
         } else {
             self.rollback(profile, wanted, &id, MISMATCH);
         }
-        false
+        None
     }
 
     fn refresh_unpacked(&mut self, profile: &str, wanted: &Wanted, owned: &Owned) -> bool {
@@ -374,7 +327,8 @@ impl<'a> Round<'a> {
 
     pub fn refresh(&mut self, profile: &str, wanted: &Wanted, owned: Owned, list: &[Listed]) {
         let current = list.iter().find(|item| item.id == owned.id);
-        if current.is_some_and(|item| self.taken_over(owned.crx, &owned.name, item)) {
+        if current.is_some_and(|item| self.taken_over(owned.crx, &owned.name, &owned.version, item))
+        {
             let _ = self.journal.lock().forget(|known| *known != owned);
             return self.problem(profile, &wanted.name, ALREADY_HAD);
         }
@@ -386,14 +340,16 @@ impl<'a> Round<'a> {
             self.refresh_crx(profile, wanted, &owned, list)
         } else {
             self.refresh_unpacked(profile, wanted, &owned)
+                .then(String::new)
         };
-        if !refreshed {
+        let Some(version) = refreshed else {
             return self.out.failed.push(wanted.name.clone());
-        }
+        };
         self.commits.push(Commit {
             owned: Owned {
                 digest: wanted.digest.clone(),
                 crx: wanted.crx,
+                version,
                 ..owned
             },
             refreshed: true,
@@ -416,7 +372,13 @@ impl<'a> Round<'a> {
             || self.journal.lock().owns(&entry.profile, &item.id)
     }
 
-    fn adopt_attempt(&mut self, entry: &Pending, id: &str, wanted: &[Wanted], refreshed: bool) {
+    fn adopt_attempt(
+        &mut self,
+        entry: &Pending,
+        item: &Listed,
+        wanted: &[Wanted],
+        refreshed: bool,
+    ) {
         let current = wanted.iter().any(|item| {
             item.name == entry.name && item.crx == entry.crx && item.digest == entry.digest
         });
@@ -428,9 +390,10 @@ impl<'a> Round<'a> {
                 plugin: self.plugin.to_owned(),
                 name: entry.name.clone(),
                 profile: entry.profile.clone(),
-                id: id.to_owned(),
+                id: item.id.clone(),
                 digest: entry.digest.clone(),
                 crx: entry.crx,
+                version: landed_version(entry, item),
             },
             refreshed,
         });
@@ -485,7 +448,7 @@ impl<'a> Round<'a> {
             let foreign_path = if entry.discard && !entry.crx {
                 !same_path(&item.path, Path::new(&entry.path))
             } else {
-                self.taken_over(entry.crx, &entry.name, item)
+                self.taken_over(entry.crx, &entry.name, "", item)
             };
             if owns || foreign_path {
                 let same = self
@@ -494,7 +457,7 @@ impl<'a> Round<'a> {
                     .find(self.plugin, &entry.name, profile)
                     .is_some_and(|owned| owned.id == id);
                 if same && !entry.discard {
-                    self.adopt_attempt(&entry, &id, wanted, true);
+                    self.adopt_attempt(&entry, item, wanted, true);
                 }
                 self.settle(&entry);
                 continue;
@@ -511,9 +474,10 @@ impl<'a> Round<'a> {
                     plugin: self.plugin.to_owned(),
                     name: entry.name.clone(),
                     profile: profile.to_owned(),
-                    id: id.clone(),
+                    id,
                     digest: String::new(),
                     crx: entry.crx,
+                    version: landed_version(&entry, item),
                 };
                 changed = true;
                 match self.journal.lock().record(owned.clone()) {
@@ -523,7 +487,7 @@ impl<'a> Round<'a> {
                         continue;
                     }
                 }
-                self.adopt_attempt(&entry, &id, wanted, false);
+                self.adopt_attempt(&entry, item, wanted, false);
                 self.settle(&entry);
                 continue;
             }

@@ -29,6 +29,8 @@ pub const MAX_INSTALL_FILES: usize = 4096;
 
 #[path = "manager_ops.rs"]
 mod ops;
+#[path = "manager_park.rs"]
+mod park;
 #[path = "manager_safe.rs"]
 mod safe;
 
@@ -227,9 +229,7 @@ impl Manager {
             }
         }
         for id in &stale {
-            if self.disable_locked(id) {
-                log::warn!(target: "ardia_app::plugins::v3", "{id} stopped: its plugin.json changed, so it needs a fresh review");
-            }
+            self.stop_stale(id);
         }
         if !stale.is_empty() {
             self.plugins
@@ -453,29 +453,6 @@ impl Manager {
         self.disable_locked(id)
     }
 
-    fn disable_locked(&self, id: &str) -> bool {
-        let stopped = self.stop_locked(id, true);
-        if !stopped {
-            self.retire_leftovers(id);
-        }
-        stopped
-    }
-
-    fn retire_leftovers(&self, id: &str) {
-        if self.pillar_shared.holds(id) {
-            self.pillar_shared
-                .retire_plugin(id, pillars::latest_generation());
-        }
-    }
-
-    fn start_or_retire(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let started = self.enable_locked(id);
-        if started.is_err() || !self.is_running(id) {
-            self.retire_leftovers(id);
-        }
-        started
-    }
-
     fn stop_locked(&self, id: &str, retire: bool) -> bool {
         let running = self
             .plugins
@@ -551,36 +528,6 @@ impl Manager {
             telemetry::note(Event::GrantChanged);
         }
         changed
-    }
-
-    pub fn reconcile(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let _serial = self.lifecycle.lock();
-        self.reconcile_locked(id)
-    }
-
-    fn reconcile_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let wanted = self
-            .manifest(id)
-            .and_then(|manifest| Some((self.effective(id)?, manifest)))
-            .filter(|(effective, _)| effective.enabled);
-        match (wanted, self.running(id)) {
-            (Some((effective, manifest)), Some(ctx)) => {
-                if ctx.effective == effective && ctx.manifest == manifest {
-                    return Ok(());
-                }
-                self.stop_locked(id, false);
-                self.start_or_retire(id)
-            }
-            (Some(_), None) => self.enable_locked(id),
-            (None, Some(_)) => {
-                self.disable_locked(id);
-                Ok(())
-            }
-            (None, None) => {
-                self.retire_leftovers(id);
-                Ok(())
-            }
-        }
     }
 
     fn closing(&self) -> bool {

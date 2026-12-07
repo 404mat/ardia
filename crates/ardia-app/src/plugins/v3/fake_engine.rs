@@ -27,6 +27,7 @@ pub struct FakeEngine {
     pub reloaded: Mutex<Vec<String>>,
     pub disabled: Mutex<BTreeSet<(String, String)>>,
     pub locations: Mutex<BTreeMap<String, String>>,
+    pub versions: Mutex<BTreeMap<String, String>>,
     pub held: Mutex<Option<Held>>,
 }
 
@@ -105,6 +106,7 @@ impl FakeEngine {
                     "path": path,
                     "location": self.locations.lock().get(id).cloned().unwrap_or_default(),
                     "enabled": self.enabled(profile, id),
+                    "version": self.versions.lock().get(id).cloned().unwrap_or_default(),
                 })).collect::<Vec<_>>()
             })),
             extensions::INSTALL | extensions::INSTALL_CRX => {

@@ -64,6 +64,7 @@ pub struct Listed {
     pub location: String,
     pub name: String,
     pub enabled: bool,
+    pub version: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -99,6 +100,7 @@ pub fn listed(host: &dyn ExtensionHost, profile: &str) -> Result<Vec<Listed>, St
                         location: text("location"),
                         name: text("name"),
                         enabled: item.get("enabled").and_then(Value::as_bool) == Some(true),
+                        version: text("version"),
                     })
                 })
                 .collect()

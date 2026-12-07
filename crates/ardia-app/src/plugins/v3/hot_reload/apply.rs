@@ -28,7 +28,17 @@ enum Step {
 
 fn begin(manager: &Arc<Manager>, id: &str, plan: &Plan) -> Step {
     if plan.restarts_runtime() {
-        return Step::Done(manager.reload(id));
+        if let Err(problem) = manager.reload(id) {
+            return Step::Done(Err(problem));
+        }
+        return match manager.pillars(id).filter(|_| !plan.extensions.is_empty()) {
+            Some(pillars) => Step::Extensions {
+                pillars,
+                names: plan.extensions.clone(),
+                assets: Ok(()),
+            },
+            None => Step::Done(Ok(())),
+        };
     }
     let Some(pillars) = manager.pillars(id) else {
         return Step::Done(if plan.is_empty() {

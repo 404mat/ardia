@@ -97,7 +97,7 @@ fn roll_back(
 impl Round<'_> {
     pub fn remove(&mut self, owned: &Owned, list: &[Listed]) {
         let item = list.iter().find(|item| item.id == owned.id);
-        if item.is_some_and(|item| self.taken_over(owned.crx, &owned.name, item)) {
+        if item.is_some_and(|item| self.taken_over(owned.crx, &owned.name, &owned.version, item)) {
             if let Err(problem) = self.journal.lock().forget(|known| known != owned) {
                 self.out.problems.push(problem);
             }

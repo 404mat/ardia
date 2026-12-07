@@ -4,6 +4,8 @@ pub mod plan;
 pub mod settle;
 
 #[cfg(test)]
+mod mixed_tests;
+#[cfg(test)]
 mod recover_tests;
 #[cfg(test)]
 mod tests;
@@ -49,6 +51,8 @@ struct Watched {
     manifest: Option<ManifestV3>,
     prints: Option<Fingerprint>,
     epoch: u64,
+    scanning: bool,
+    dirty: bool,
 }
 
 struct State {
@@ -165,6 +169,8 @@ impl HotReloader {
                             manifest: tracked.manifest,
                             prints: None,
                             epoch: state.epochs,
+                            scanning: false,
+                            dirty: false,
                         }
                     }
                 };
@@ -243,6 +249,11 @@ impl HotReloader {
                 .collect();
             for id in &ids {
                 state.settle.note(id, now);
+                if let Some(watched) = state.watched.get_mut(id)
+                    && (watched.scanning || watched.prints.is_none())
+                {
+                    watched.dirty = true;
+                }
             }
             if ids.is_empty() || state.armed || !self.auto {
                 return;
@@ -274,6 +285,10 @@ impl HotReloader {
             .watched
             .get_mut(id)
             .filter(|watched| watched.dir == dir)?;
+        if watched.scanning || watched.prints.is_none() {
+            watched.dirty = true;
+            return None;
+        }
         let older = watched.prints.replace(fresh)?;
         let changed = watched.prints.as_ref()?.changed_since(&older);
         let plan = match &watched.manifest {
@@ -285,16 +300,32 @@ impl HotReloader {
 
     fn baseline(&self, id: &str, dir: &Path, epoch: u64) {
         let seen = shown(dir);
+        {
+            let mut state = self.state.lock();
+            let Some(watched) = state
+                .watched
+                .get_mut(id)
+                .filter(|watched| watched.epoch == epoch)
+            else {
+                return;
+            };
+            watched.shown = Some(seen);
+            watched.scanning = true;
+        }
+        self.rewatch();
         let prints = (self.scanner)(dir);
         let mut state = self.state.lock();
-        if let Some(watched) = state
+        let Some(watched) = state
             .watched
             .get_mut(id)
             .filter(|watched| watched.epoch == epoch)
-        {
-            watched.shown = Some(seen);
-            watched.prints = Some(prints);
-            state.rewatch = true;
+        else {
+            return;
+        };
+        watched.prints = Some(prints);
+        watched.scanning = false;
+        if std::mem::take(&mut watched.dirty) && !self.stopped() {
+            state.queue.insert(id.to_owned());
         }
     }
 

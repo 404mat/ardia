@@ -54,9 +54,9 @@ fn tracking_never_scans_on_the_caller_and_stopping_never_waits_for_a_baseline() 
     assert_eq!(thread, WORKER, "the caller never scans");
     assert_eq!(hot.tracked(), vec![PLUGIN.to_owned()]);
     assert_eq!(
-        hot.owner_of(&shown(&dir)),
-        None,
-        "the watch waits for the worker to resolve its path"
+        hot.owner_of(&shown(&dir)).as_deref(),
+        Some(PLUGIN),
+        "the watch is registered before its baseline scan starts"
     );
 
     let (enabled, enabling) = channel();
@@ -182,4 +182,59 @@ fn a_style_edit_that_spends_the_read_budget_never_restarts_unchanged_code() {
     );
     assert!(manager.settle_extensions(WAIT));
     manager.shutdown();
+}
+
+fn saved_during_the_baseline(auto: bool) {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    started(&manager, PLUGIN);
+    let before = manager.running(PLUGIN).unwrap();
+    let (scanned, read) = channel();
+    let (resume, resumed) = channel::<()>();
+    let resumed = Mutex::new(resumed);
+    let first = Mutex::new(true);
+    let hot = HotReloader::build(
+        &manager,
+        auto,
+        Arc::new(move |dir: &Path| {
+            let prints = Fingerprint::scan(dir);
+            if std::mem::take(&mut *first.lock()) {
+                let _ = scanned.send(());
+                let _ = resumed.lock().recv_timeout(WAIT);
+            }
+            prints
+        }),
+    );
+    manager.install_hot(Arc::clone(&hot));
+    let dir = before.dir.clone();
+
+    hot.track(vec![tracked(&manager, PLUGIN)]);
+    read.recv_timeout(WAIT)
+        .expect("the baseline scan read the folder");
+    std::fs::write(dir.join("main.ts"), "export const saved = 1;\n").unwrap();
+    hot.noticed(&[shown(&dir)], Instant::now());
+    resume.send(()).unwrap();
+
+    until("the save made during the baseline scan reloaded", || {
+        manager
+            .running(PLUGIN)
+            .is_some_and(|now| !Arc::ptr_eq(&now, &before))
+            && manager.last_reload_ms(PLUGIN).is_some()
+    });
+    assert!(hot.idle(WAIT));
+    hot.stop();
+    manager.shutdown();
+}
+
+#[test]
+fn an_edit_saved_while_the_baseline_is_scanned_is_reloaded_once_the_scan_ends() {
+    saved_during_the_baseline(true);
+}
+
+#[test]
+fn a_baseline_that_saw_an_edit_land_mid_scan_rescans_without_waiting_for_another_save() {
+    saved_during_the_baseline(false);
 }

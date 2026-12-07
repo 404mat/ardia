@@ -5,9 +5,11 @@ pub mod capabilities;
 pub mod contributions;
 pub mod crash_guard;
 pub mod crx;
+pub mod crx_manifest;
 pub mod discovery;
 pub mod env;
 pub mod extensions;
+pub mod extensions_identity;
 pub mod extensions_round;
 pub mod grants;
 pub mod host;
@@ -51,6 +53,8 @@ mod late_tests;
 #[cfg(test)]
 mod page_assets_tests;
 #[cfg(test)]
+mod park_tests;
+#[cfg(test)]
 mod pillars_tests;
 #[cfg(test)]
 mod reply_tests;
@@ -66,6 +70,8 @@ mod safe_mode_tests;
 mod settle_tests;
 #[cfg(test)]
 mod suspension_guard_tests;
+#[cfg(test)]
+mod suspension_identity_tests;
 #[cfg(test)]
 mod suspension_tests;
 #[cfg(test)]

@@ -9,7 +9,7 @@ use super::safe_mode::SafeModeReason;
 use super::staging::{self, Journal, Owned, root};
 use super::suspension::{SET_ENABLED, SUSPENDED_FILE, Suspended, Suspensions, resume, suspend};
 
-const PROFILE: &str = "Default";
+pub(super) const PROFILE: &str = "Default";
 const USERS_COPY: &str = "/Users/me/my-own-copy";
 
 fn bundled(data: &Path, crx: bool) -> (Owned, String) {
@@ -27,7 +27,10 @@ fn bundled(data: &Path, crx: bool) -> (Owned, String) {
     (record, path)
 }
 
-fn setup(data: &Path, crx: bool) -> (std::sync::Arc<FakeEngine>, Mutex<Journal>, String) {
+pub(super) fn setup(
+    data: &Path,
+    crx: bool,
+) -> (std::sync::Arc<FakeEngine>, Mutex<Journal>, String) {
     let engine = FakeEngine::with_profiles(&[PROFILE]);
     let (record, path) = bundled(data, crx);
     let id = record.id.clone();
@@ -36,10 +39,7 @@ fn setup(data: &Path, crx: bool) -> (std::sync::Arc<FakeEngine>, Mutex<Journal>,
         .lock()
         .insert(PROFILE.into(), vec![(id.clone(), path)]);
     if crx {
-        engine
-            .locations
-            .lock()
-            .insert(id.clone(), "INTERNAL".into());
+        engine.locations.lock().insert(id.clone(), "UNKNOWN".into());
     }
     let journal = Mutex::new(Journal::in_memory());
     journal.lock().record(record).unwrap();

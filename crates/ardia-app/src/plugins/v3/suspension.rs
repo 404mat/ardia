@@ -13,6 +13,9 @@ pub const SET_ENABLED: &str = "ac_extensions_set_enabled";
 pub const SUSPENDED_FILE: &str = "suspended.json";
 pub const MAX_SUSPENDED_BYTES: u64 = 256 * 1024;
 pub const MAX_SUSPENDED: usize = 4096;
+pub const TOO_MANY: &str = "Safe Mode can't remember any more paused extensions";
+pub const TOO_LARGE: &str =
+    "Safe Mode's record of paused extensions would grow past its size limit";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Suspended {
@@ -84,25 +87,39 @@ impl Suspensions {
     }
 
     fn save(&self, held: &BTreeSet<Suspended>) -> Result<(), String> {
-        let Some(path) = self.path.as_ref() else {
-            return Ok(());
-        };
+        if held.len() > MAX_SUSPENDED {
+            return Err(TOO_MANY.into());
+        }
         let stored = Stored {
             version: 1,
             suspended: held.iter().cloned().collect(),
         };
-        let bytes = serde_json::to_vec_pretty(&stored).map_err(|error| error.to_string())?;
+        let bytes = serde_json::to_vec(&stored).map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > MAX_SUSPENDED_BYTES {
+            return Err(TOO_LARGE.into());
+        }
+        let Some(path) = self.path.as_ref() else {
+            return Ok(());
+        };
         write_atomic(path, &bytes)
             .map_err(|error| format!("couldn't save which extensions Safe Mode paused ({error})"))
     }
 }
 
-fn still_ours(data_dir: &Path, owner: Option<&Owned>, item: Option<&Listed>) -> bool {
-    let (Some(owner), Some(item)) = (owner, item) else {
-        return false;
-    };
-    plugin_dir(data_dir, &owner.plugin)
-        .is_some_and(|owned_root| !taken_over(&owned_root, owner.crx, &owner.name, item))
+fn still_ours(data_dir: &Path, owned: &[Owned], profile: &str, item: &Listed) -> bool {
+    owned
+        .iter()
+        .filter(|owner| owner.profile == profile && owner.id == item.id)
+        .any(|owner| {
+            plugin_dir(data_dir, &owner.plugin).is_some_and(|owned_root| {
+                !taken_over(&owned_root, owner.crx, &owner.name, &owner.version, item)
+            })
+        })
+}
+
+fn gone(host: &dyn ExtensionHost, profile: &str, id: &str, problem: &str) -> bool {
+    problem.contains(NOT_INSTALLED)
+        || listed(host, profile).is_ok_and(|list| list.iter().all(|item| item.id != id))
 }
 
 fn owners(journal: &Mutex<Journal>) -> Vec<Owned> {
@@ -119,15 +136,10 @@ fn owners(journal: &Mutex<Journal>) -> Vec<Owned> {
                 id: entry.expected_id.clone()?,
                 digest: entry.digest.clone(),
                 crx: entry.crx,
+                version: String::new(),
             })
         });
     journal.all().iter().cloned().chain(landed).collect()
-}
-
-fn owner_of<'o>(owned: &'o [Owned], profile: &str, id: &str) -> Option<&'o Owned> {
-    owned
-        .iter()
-        .find(|owned| owned.profile == profile && owned.id == id)
 }
 
 pub fn suspend(
@@ -150,14 +162,17 @@ pub fn suspend(
             }
         };
         for item in &list {
-            let Some(owner) = owner_of(&owned, &profile, &item.id) else {
+            if !owned
+                .iter()
+                .any(|owner| owner.profile == profile && owner.id == item.id)
+            {
                 continue;
-            };
+            }
             let entry = Suspended {
                 profile: profile.clone(),
                 id: item.id.clone(),
             };
-            if !still_ours(data_dir, Some(owner), Some(item)) {
+            if !still_ours(data_dir, &owned, &profile, item) {
                 if let Err(problem) = book.lock().change(entry, false) {
                     problems.push(problem);
                 }
@@ -172,7 +187,11 @@ pub fn suspend(
             }
             let args = json!({ "id": item.id, "enabled": false });
             if let Err(problem) = host.call(&profile, SET_ENABLED, args) {
-                let _ = book.lock().change(entry, false);
+                if gone(host, &profile, &item.id, &problem)
+                    && let Err(dropped) = book.lock().change(entry, false)
+                {
+                    problems.push(dropped);
+                }
                 problems.push(format!("{} in {profile}: {problem}", item.id));
             }
         }
@@ -206,14 +225,17 @@ pub fn resume(
             }
         };
         for entry in mine {
-            let item = list.iter().find(|item| item.id == entry.id);
-            if still_ours(data_dir, owner_of(&owned, &profile, &entry.id), item) {
+            let item = list
+                .iter()
+                .find(|item| item.id == entry.id)
+                .filter(|item| still_ours(data_dir, &owned, &profile, item));
+            if let Some(item) = item.filter(|item| !item.enabled) {
                 let args = json!({ "id": entry.id, "enabled": true });
                 match host.call(&profile, SET_ENABLED, args) {
                     Ok(_) => {}
                     Err(problem) if problem.contains(NOT_INSTALLED) => {}
                     Err(problem) => {
-                        problems.push(format!("{} in {profile}: {problem}", entry.id));
+                        problems.push(format!("{} in {profile}: {problem}", item.id));
                         continue;
                     }
                 }
