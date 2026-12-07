@@ -90,11 +90,13 @@ class TabInterceptorHost
 
   const TabInterceptorPolicy& policy() const { return policy_; }
   uint64_t BeginPolicyUpdate() { return policy_gate_.BeginUpdate(); }
-  uint64_t policy_seq() const { return policy_gate_.seq; }
-  bool IsCurrentPolicySeq(uint64_t seq) const { return policy_gate_.IsCurrent(seq); }
+  bool IsCurrentPolicySeq(uint64_t seq) const { return policy_gate_.IsCurrentRequest(seq); }
+  uint64_t applied_policy_version() const { return policy_gate_.applied_version; }
+  bool IsCurrentAppliedPolicyVersion(uint64_t v) const { return policy_gate_.IsCurrentApplied(v); }
 
   void SetPolicy(TabInterceptorPolicy policy) {
     policy_ = std::move(policy);
+    policy_gate_.MarkApplied();
     if (policy_.dialog.mode != DialogPolicyMode::kQueue)
       CancelAllPendingDialogs("policy_changed");
     EnsureDownloadNotifier();
@@ -154,7 +156,7 @@ class TabInterceptorHost
       (*listener)->FileSelectionCanceled();
       return true;
     }
-    const uint64_t expected_seq = policy_gate_.seq;
+    const uint64_t expected_version = applied_policy_version();
     const bool was_once = policy_.file_chooser.once;
     std::vector<std::string> armed_files = policy_.file_chooser.files;
     std::vector<std::string> raw_files = armed_files;
@@ -169,7 +171,7 @@ class TabInterceptorHost
         base::BindOnce(&ResolveChooserPathsOnPool, std::move(raw_files)),
         base::BindOnce(&TabInterceptorHost::FinishFileChooser,
                        weak_factory_.GetWeakPtr(), frame->GetGlobalId(),
-                       std::move(taken), params.mode, expected_seq, was_once,
+                       std::move(taken), params.mode, expected_version, was_once,
                        std::move(armed_files)));
     return true;
   }
@@ -179,7 +181,7 @@ class TabInterceptorHost
       content::GlobalRenderFrameHostId frame_id,
       scoped_refptr<content::FileSelectListener> listener,
       blink::mojom::FileChooserParams::Mode mode,
-      uint64_t expected_seq,
+      uint64_t expected_version,
       bool was_once,
       std::vector<std::string> armed_files,
       std::vector<std::string> canonical_paths) {
@@ -192,7 +194,7 @@ class TabInterceptorHost
             CanOpenSelectFileForContents(contents),
             EnterpriseFileAttachedScanActive(contents),
             FileChooserFrameAllowed(contents, live),
-            host->IsCurrentPolicySeq(expected_seq), was_once,
+            host->IsCurrentAppliedPolicyVersion(expected_version), was_once,
             host->policy_.file_chooser, armed_files)) {
       listener->FileSelectionCanceled();
       return;

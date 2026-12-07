@@ -8,13 +8,6 @@
 #include <filesystem>
 #include <string>
 
-#if defined(__APPLE__)
-#include <stdio.h>
-#elif defined(__linux__)
-#include <linux/fs.h>
-#include <sys/syscall.h>
-#endif
-
 #include "chrome/browser/ardia/ac_cli_tab_interceptors_fs.h"
 
 namespace ardia {
@@ -25,31 +18,7 @@ struct DownloadRelocateResult {
   std::string error;
 };
 
-#if !defined(_WIN32)
-inline int AtomicRenameNoOverwrite(int src_dir_fd,
-                                   const char* src_base,
-                                   int dir_fd,
-                                   const char* candidate) {
-#if defined(__APPLE__)
-  return ::renameatx_np(src_dir_fd, src_base, dir_fd, candidate, RENAME_EXCL);
-#elif defined(__linux__) && defined(SYS_renameat2)
-#ifndef RENAME_NOREPLACE
-  constexpr unsigned int kRenameNoReplace = 1u << 0;
-#else
-  constexpr unsigned int kRenameNoReplace = RENAME_NOREPLACE;
-#endif
-  return static_cast<int>(::syscall(SYS_renameat2, src_dir_fd, src_base, dir_fd,
-                                    candidate, kRenameNoReplace));
-#else
-  (void)src_dir_fd;
-  (void)src_base;
-  (void)dir_fd;
-  (void)candidate;
-  errno = ENOSYS;
-  return -1;
-#endif
-}
-#else
+#if defined(_WIN32)
 inline bool VerifyWindowsHandleParent(
     HANDLE target_h,
     const std::wstring& dir_prefix,
@@ -93,9 +62,10 @@ inline bool CopyWindowsZoneIdentifier(const std::wstring& src_final,
     return FailFs(error, "could not read Zone.Identifier metadata");
   }
   const std::wstring dst_ads = dst_final + L":Zone.Identifier";
-  HANDLE out = ::CreateFileW(dst_ads.c_str(), GENERIC_WRITE,
-                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE out = ::CreateFileW(
+      dst_ads.c_str(), GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (out == INVALID_HANDLE_VALUE) {
     ::CloseHandle(in);
     return FailFs(error, "could not write Zone.Identifier metadata");
@@ -122,11 +92,10 @@ inline bool CopyWindowsZoneIdentifier(const std::wstring& src_final,
 }
 #endif
 
-inline DownloadRelocateResult RelocateDownloadFileNoOverwriteImpl(
+inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
     const std::string& src_path,
     const std::string& dst_dir_path,
-    const std::string& suggested_name,
-    bool force_copy_fallback) {
+    const std::string& suggested_name) {
   DownloadRelocateResult out;
   const std::filesystem::path src(src_path);
   const std::string safe_name = SanitizeDownloadFilename(
@@ -134,30 +103,10 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwriteImpl(
 #if !defined(_WIN32)
   int dir_fd = OpenValidatedDirectoryFd(dst_dir_path, false, &out.error);
   if (dir_fd < 0) return out;
-  struct stat dir_st;
-  if (::fstat(dir_fd, &dir_st) != 0) {
-    out.error = std::strerror(errno);
-    ::close(dir_fd);
-    return out;
-  }
-  const std::filesystem::path src_parent = src.parent_path();
-  const std::string src_base = src.filename().string();
-  if (src_parent.empty() || src_base.empty()) {
-    out.error = "invalid downloaded source path";
-    ::close(dir_fd);
-    return out;
-  }
-  int src_dir_fd = ::open(src_parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (src_dir_fd < 0) {
-    out.error = std::strerror(errno);
-    ::close(dir_fd);
-    return out;
-  }
-  int src_fd = ::openat(src_dir_fd, src_base.c_str(),
-                        O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+  int src_fd = ::open(src_path.c_str(),
+                      O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   if (src_fd < 0) {
     out.error = std::strerror(errno);
-    ::close(src_dir_fd);
     ::close(dir_fd);
     return out;
   }
@@ -165,121 +114,103 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwriteImpl(
   if (::fstat(src_fd, &src_st) != 0 || !S_ISREG(src_st.st_mode)) {
     out.error = "downloaded source must be a regular file";
     ::close(src_fd);
-    ::close(src_dir_fd);
     ::close(dir_fd);
     return out;
   }
   const int src_flags = ::fcntl(src_fd, F_GETFL, 0);
   if (src_flags >= 0) ::fcntl(src_fd, F_SETFL, src_flags & ~O_NONBLOCK);
   const std::string canonical_dir = FdToCanonicalPath(dir_fd, dst_dir_path);
-  bool try_copy = force_copy_fallback || (src_st.st_dev != dir_st.st_dev);
-  if (!try_copy) {
-    for (int attempt = 0; attempt < 1000; ++attempt) {
-      const std::string candidate =
-          attempt == 0 ? safe_name : (std::to_string(attempt) + "-" + safe_name);
-      if (AtomicRenameNoOverwrite(src_dir_fd, src_base.c_str(), dir_fd,
-                                  candidate.c_str()) == 0) {
-        ::close(src_fd);
-        ::close(src_dir_fd);
-        ::close(dir_fd);
-        out.ok = true;
-        out.final_path =
-            (std::filesystem::path(canonical_dir) / candidate).string();
-        return out;
-      }
-      const int err = errno;
-      if (err == EEXIST) continue;
-      if (err == EXDEV || err == ENOSYS || err == EINVAL || err == ENOTSUP) {
-        try_copy = true;
-        break;
-      }
-      out.error = std::strerror(err);
+  for (int attempt = 0; attempt < 1000; ++attempt) {
+    const std::string candidate =
+        attempt == 0 ? safe_name : (std::to_string(attempt) + "-" + safe_name);
+    int dst_fd = ::openat(dir_fd, candidate.c_str(),
+                          O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                          0600);
+    if (dst_fd < 0) {
+      if (errno == EEXIST) continue;
+      out.error = std::strerror(errno);
       break;
     }
-  }
-  if (try_copy) {
-    for (int attempt = 0; attempt < 1000; ++attempt) {
-      const std::string candidate =
-          attempt == 0 ? safe_name : (std::to_string(attempt) + "-" + safe_name);
-      int dst_fd = ::openat(dir_fd, candidate.c_str(),
-                            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                            0600);
-      if (dst_fd < 0) {
-        if (errno == EEXIST) continue;
-        out.error = std::strerror(errno);
-        break;
+    struct stat dst_st;
+    const bool have_dst_st = (::fstat(dst_fd, &dst_st) == 0);
+    bool write_ok = have_dst_st && ::lseek(src_fd, 0, SEEK_SET) >= 0;
+    if (!write_ok) out.error = std::strerror(errno);
+    char buf[65536];
+    uint64_t total_written = 0;
+    ssize_t n = 0;
+    while (write_ok && (n = ::read(src_fd, buf, sizeof(buf))) > 0) {
+      for (ssize_t off = 0; off < n;) {
+        const ssize_t w = ::write(dst_fd, buf + off, static_cast<size_t>(n - off));
+        if (w <= 0) {
+          write_ok = false;
+          out.error = std::strerror(errno);
+          break;
+        }
+        off += w;
+        total_written += static_cast<uint64_t>(w);
       }
-      bool write_ok = ::lseek(src_fd, 0, SEEK_SET) >= 0;
-      if (!write_ok) out.error = std::strerror(errno);
-      char buf[65536];
-      uint64_t total_written = 0;
-      ssize_t n = 0;
-      while (write_ok && (n = ::read(src_fd, buf, sizeof(buf))) > 0) {
-        for (ssize_t off = 0; off < n;) {
-          const ssize_t w = ::write(dst_fd, buf + off, static_cast<size_t>(n - off));
-          if (w <= 0) {
-            write_ok = false;
-            out.error = std::strerror(errno);
-            break;
-          }
-          off += w;
-          total_written += static_cast<uint64_t>(w);
+    }
+    if (write_ok && n < 0) {
+      write_ok = false;
+      out.error = std::strerror(errno);
+    } else if (write_ok && total_written != static_cast<uint64_t>(src_st.st_size)) {
+      write_ok = false;
+      out.error = "incomplete download copy";
+    }
+    if (write_ok && !PreservePosixXattrs(src_fd, dst_fd, &out.error)) {
+      write_ok = false;
+    }
+    if (write_ok && ::fsync(dst_fd) != 0) {
+      write_ok = false;
+      out.error = std::strerror(errno);
+    }
+    if (!write_ok) {
+      if (have_dst_st) {
+        struct stat cur_st;
+        if (::fstatat(dir_fd, candidate.c_str(), &cur_st, AT_SYMLINK_NOFOLLOW) ==
+                0 &&
+            cur_st.st_dev == dst_st.st_dev && cur_st.st_ino == dst_st.st_ino) {
+          ::unlinkat(dir_fd, candidate.c_str(), 0);
         }
       }
-      if (write_ok && n < 0) {
-        write_ok = false;
-        out.error = std::strerror(errno);
-      } else if (write_ok && total_written != static_cast<uint64_t>(src_st.st_size)) {
-        write_ok = false;
-        out.error = "incomplete download copy";
-      }
-      if (write_ok && !PreservePosixXattrs(src_fd, dst_fd, &out.error)) {
-        write_ok = false;
-      }
-      if (write_ok && ::fsync(dst_fd) != 0) {
-        write_ok = false;
-        out.error = std::strerror(errno);
-      }
-      struct stat dst_st;
-      if (write_ok && ::fstat(dst_fd, &dst_st) != 0) {
-        write_ok = false;
-        out.error = std::strerror(errno);
-      }
-      const int close_rc = ::close(dst_fd);
-      if (write_ok && close_rc != 0) {
-        write_ok = false;
-        out.error = std::strerror(errno);
-      }
-      if (!write_ok) {
-        ::unlinkat(dir_fd, candidate.c_str(), 0);
-        break;
-      }
-      struct stat verify_st;
-      if (::fstatat(dir_fd, candidate.c_str(), &verify_st,
-                    AT_SYMLINK_NOFOLLOW) != 0 ||
-          verify_st.st_dev != dst_st.st_dev ||
-          verify_st.st_ino != dst_st.st_ino ||
-          verify_st.st_size != src_st.st_size) {
-        out.error = "redirected download verification failed";
-        break;
-      }
-      ::close(src_fd);
-      ::close(src_dir_fd);
-      ::close(dir_fd);
-      out.ok = true;
-      out.final_path = (std::filesystem::path(canonical_dir) / candidate).string();
-      return out;
+      ::close(dst_fd);
+      break;
     }
+    const int close_rc = ::close(dst_fd);
+    if (close_rc != 0) {
+      out.error = std::strerror(errno);
+      if (have_dst_st) {
+        struct stat cur_st;
+        if (::fstatat(dir_fd, candidate.c_str(), &cur_st, AT_SYMLINK_NOFOLLOW) ==
+                0 &&
+            cur_st.st_dev == dst_st.st_dev && cur_st.st_ino == dst_st.st_ino) {
+          ::unlinkat(dir_fd, candidate.c_str(), 0);
+        }
+      }
+      break;
+    }
+    struct stat verify_st;
+    if (::fstatat(dir_fd, candidate.c_str(), &verify_st, AT_SYMLINK_NOFOLLOW) !=
+            0 ||
+        verify_st.st_dev != dst_st.st_dev ||
+        verify_st.st_ino != dst_st.st_ino ||
+        verify_st.st_size != src_st.st_size) {
+      out.error = "redirected download verification failed";
+      break;
+    }
+    ::close(src_fd);
+    ::close(dir_fd);
+    out.ok = true;
+    out.final_path = (std::filesystem::path(canonical_dir) / candidate).string();
+    return out;
   }
   ::close(src_fd);
-  ::close(src_dir_fd);
   ::close(dir_fd);
   if (out.error.empty()) {
     out.error = "too many colliding filenames in download directory";
   }
   return out;
 #else
-  (void)force_copy_fallback;
   if (!ValidateInterceptorPathSyntax(dst_dir_path, &out.error)) return out;
   const std::filesystem::path raw_dir(dst_dir_path);
   if (HasDisallowedSymlinkInPath(raw_dir, &out.error)) return out;
@@ -335,8 +266,8 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwriteImpl(
     const std::filesystem::path dst =
         std::filesystem::path(verified_dir) / candidate;
     HANDLE dst_h = ::CreateFileW(
-        dst.c_str(), GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_NEW,
+        dst.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ,
+        nullptr, CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (dst_h == INVALID_HANDLE_VALUE) {
       if (::GetLastError() == ERROR_FILE_EXISTS) continue;
@@ -345,9 +276,8 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwriteImpl(
     }
     BY_HANDLE_FILE_INFORMATION dst_info;
     std::wstring dst_final;
-    const bool parent_verified = VerifyWindowsHandleParent(
-        dst_h, dir_prefix, dir_info, &dst_info, &dst_final);
-    bool ok = parent_verified;
+    bool ok = VerifyWindowsHandleParent(dst_h, dir_prefix, dir_info, &dst_info,
+                                        &dst_final);
     if (!ok) {
       out.error = "destination directory changed during relocation";
     }
@@ -412,10 +342,10 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwriteImpl(
       }
     }
     if (!ok) {
+      FILE_DISPOSITION_INFO disp = {TRUE};
+      ::SetFileInformationByHandle(dst_h, FileDispositionInfo, &disp,
+                                   sizeof(disp));
       ::CloseHandle(dst_h);
-      if (parent_verified && !dst_final.empty()) {
-        ::DeleteFileW(dst_final.c_str());
-      }
       break;
     }
     ::CloseHandle(src_h);
@@ -433,14 +363,6 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwriteImpl(
   }
   return out;
 #endif
-}
-
-inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
-    const std::string& src_path,
-    const std::string& dst_dir_path,
-    const std::string& suggested_name) {
-  return RelocateDownloadFileNoOverwriteImpl(src_path, dst_dir_path,
-                                             suggested_name, false);
 }
 
 }

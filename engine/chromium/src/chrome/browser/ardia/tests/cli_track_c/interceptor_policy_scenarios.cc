@@ -71,7 +71,11 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
       src_dl.string(), dl_dir.string(), "../../evil/report.pdf");
   assert(moved.ok);
   assert(moved.final_path.find("1-report.pdf") != std::string::npos);
+#if !defined(_WIN32)
+  assert(std::filesystem::exists(src_dl));
+#else
   assert(!std::filesystem::exists(src_dl));
+#endif
   {
     std::ifstream in(existing);
     std::string keep;
@@ -85,21 +89,15 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
     assert(content == "new-download");
   }
 
-  const std::filesystem::path cross_src = dir / "cross-fs.tmp";
+  auto second = ardia::RelocateDownloadFileNoOverwrite(
+      moved.final_path, dl_dir.string(), "report.pdf");
+  assert(second.ok);
+  assert(second.final_path.find("2-report.pdf") != std::string::npos);
   {
-    std::ofstream out(cross_src);
-    out << "cross-fs-payload";
-  }
-  auto cross_copied = ardia::RelocateDownloadFileNoOverwriteImpl(
-      cross_src.string(), dl_dir.string(), "cross.bin", true);
-  assert(cross_copied.ok);
-  assert(std::filesystem::exists(cross_src));
-  assert(std::filesystem::exists(cross_copied.final_path));
-  {
-    std::ifstream in(cross_copied.final_path);
+    std::ifstream in(second.final_path);
     std::string content;
     in >> content;
-    assert(content == "cross-fs-payload");
+    assert(content == "new-download");
   }
 
   auto sym_dst = ardia::RelocateDownloadFileNoOverwrite(
@@ -266,10 +264,20 @@ void TestInterceptorPolicyParsingAndSafePermissions() {
 
   ardia::InterceptorPolicyGate gate;
   const uint64_t async_seq = gate.BeginUpdate();
-  assert(gate.IsCurrent(async_seq));
+  assert(gate.IsCurrentRequest(async_seq));
   const uint64_t sync_cancel_seq = gate.BeginUpdate();
-  assert(gate.IsCurrent(sync_cancel_seq));
-  assert(!gate.IsCurrent(async_seq));
+  assert(gate.IsCurrentRequest(sync_cancel_seq));
+  assert(!gate.IsCurrentRequest(async_seq));
+
+  const uint64_t committed_ver = gate.MarkApplied();
+  const uint64_t inflight_async_req = gate.BeginUpdate();
+  assert(gate.IsCurrentRequest(inflight_async_req));
+  const uint64_t chooser_captured_ver = gate.applied_version;
+  assert(chooser_captured_ver == committed_ver);
+  assert(gate.IsCurrentApplied(chooser_captured_ver));
+  const uint64_t newer_committed_ver = gate.MarkApplied();
+  assert(newer_committed_ver != chooser_captured_ver);
+  assert(!gate.IsCurrentApplied(chooser_captured_ver));
 
   assert(ardia::FileChooserOriginAllowed(true, false, false, true));
   assert(ardia::FileChooserOriginAllowed(true, true, true, false));
@@ -284,6 +292,9 @@ void TestInterceptorPolicyParsingAndSafePermissions() {
   consumed_once.once = true;
   assert(ardia::ShouldFinishFileChooser(true, false, true, true, true,
                                         consumed_once, armed));
+  assert(!ardia::ShouldFinishFileChooser(
+      true, false, true, gate.IsCurrentApplied(chooser_captured_ver), true,
+      consumed_once, armed));
   assert(!ardia::ShouldFinishFileChooser(false, false, true, true, true,
                                          consumed_once, armed));
   assert(!ardia::ShouldFinishFileChooser(true, true, true, true, true,

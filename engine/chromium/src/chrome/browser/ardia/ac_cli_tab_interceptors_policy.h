@@ -71,10 +71,17 @@ struct TabInterceptorPolicy {
 };
 
 struct InterceptorPolicyGate {
-  uint64_t seq = 0;
+  uint64_t request_seq = 0;
+  uint64_t applied_version = 0;
 
-  uint64_t BeginUpdate() { return ++seq; }
-  bool IsCurrent(uint64_t expected_seq) const { return expected_seq == seq; }
+  uint64_t BeginUpdate() { return ++request_seq; }
+  bool IsCurrentRequest(uint64_t expected_seq) const {
+    return expected_seq == request_seq;
+  }
+  uint64_t MarkApplied() { return ++applied_version; }
+  bool IsCurrentApplied(uint64_t expected_version) const {
+    return expected_version == applied_version;
+  }
 };
 
 inline bool FileChooserOriginAllowed(bool is_primary_main_frame,
