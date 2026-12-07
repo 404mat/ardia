@@ -811,6 +811,7 @@
   "restoreTabsUnloaded": false,
   "searchEngine": "google",
   "searchSuggestions": true,
+  "bangs": true,
   "selectedTabGlow": "off",
   "selectedTopApp": "ring",
   "separateDownloadFolders": false,

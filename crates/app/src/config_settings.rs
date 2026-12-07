@@ -30,6 +30,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("separateDownloadFolders", "must be true or false"),
     ("searchEngine", "must be a string"),
     ("searchSuggestions", "must be true or false"),
+    ("bangs", "must be true or false"),
     ("commandBarHistory", "must be true or false"),
     ("commandBarSwitchToTab", "must be true or false"),
     ("showSelectionSearch", "must be true or false"),

@@ -333,6 +333,7 @@ impl BrowserWindowView {
         crate::omnibox::provider_queries::query_providers(
             &host,
             profile,
+            self.state.settings.bangs,
             &mut self.panel,
             window,
             cx,
