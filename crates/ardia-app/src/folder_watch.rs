@@ -212,6 +212,8 @@ mod platform {
         stream: usize,
         last_event: u64,
         roots: Vec<Root>,
+        #[cfg(test)]
+        streams: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     pub struct FolderWatcher {
@@ -329,6 +331,10 @@ mod platform {
             FSEventStreamRelease(stream);
         }
         state.stream = 0;
+        #[cfg(test)]
+        state
+            .streams
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 
     fn keeps_history(path: &Path) -> bool {
@@ -401,6 +407,10 @@ mod platform {
         }
         stop_stream(state);
         state.stream = stream as usize;
+        #[cfg(test)]
+        state
+            .streams
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         true
     }
 
@@ -416,6 +426,8 @@ mod platform {
                     stream: 0,
                     last_event: SINCE_NOW,
                     roots: Vec::new(),
+                    #[cfg(test)]
+                    streams: Arc::default(),
                 }),
             });
             FolderWatcher {
@@ -448,6 +460,17 @@ mod platform {
                 let _ = held.recv();
             });
             release
+        }
+
+        #[cfg(test)]
+        pub(super) fn on_its_queue(&self, job: impl FnOnce() + Send + 'static) {
+            self.post(false, move |_| job());
+        }
+
+        #[cfg(test)]
+        pub(super) fn live_streams(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+            let inner = unsafe { &*self.inner };
+            Arc::clone(&inner.state.lock().streams)
         }
 
         pub fn watch(&self, paths: Vec<String>) {
@@ -1348,6 +1371,81 @@ mod tests {
         drain(&rx);
         fs::write(folder.join("b.webloc"), "y").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(800)).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_watch_queued_before_the_last_handle_drops_on_its_queue_starts_no_stream() {
+        let (_dir, folder) = tmp_sub("Shared");
+        let (watcher, rx, watched) = channel_watcher(&folder);
+        let watcher = Arc::new(watcher);
+        let streams = watcher.live_streams();
+        let release = watcher.hold_queue();
+        let last = Arc::clone(&watcher);
+        watcher.on_its_queue(move || {
+            last.watch(vec![watched]);
+            drop(last);
+        });
+        drop(watcher);
+        release.send(()).unwrap();
+        assert_eq!(
+            rx.recv_timeout(EVENT_CEILING),
+            Err(mpsc::RecvTimeoutError::Disconnected),
+            "the change handler outlived its watcher"
+        );
+        assert_eq!(
+            streams.load(std::sync::atomic::Ordering::Acquire),
+            0,
+            "a stream outlived its watcher and points at freed memory"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dropping_watchers_on_and_off_their_queue_under_writes_leaves_no_stream() {
+        let (_dir, folder) = tmp_sub("Shared");
+        let watched = folder.to_str().unwrap().to_owned();
+        let writer_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = std::thread::spawn({
+            let folder = folder.clone();
+            let writer_stop = Arc::clone(&writer_stop);
+            move || {
+                for touch in 0u64.. {
+                    if writer_stop.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    let _ = fs::write(folder.join(format!("{}.webloc", touch % 8)), "x");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        });
+        let mut counters = Vec::new();
+        for round in 0..64u32 {
+            let (watcher, _rx, _) = channel_watcher(&folder);
+            let watcher = Arc::new(watcher);
+            counters.push(watcher.live_streams());
+            watcher.watch(vec![watched.clone()]);
+            if round.is_multiple_of(2) {
+                let last = Arc::clone(&watcher);
+                let again = watched.clone();
+                watcher.on_its_queue(move || {
+                    last.watch(vec![again]);
+                    last.rearm();
+                    drop(last);
+                });
+            } else {
+                watcher.rearm();
+            }
+            drop(watcher);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        writer_stop.store(true, std::sync::atomic::Ordering::Release);
+        writer.join().unwrap();
+        let live: usize = counters
+            .iter()
+            .map(|c| c.load(std::sync::atomic::Ordering::Acquire))
+            .sum();
+        assert_eq!(live, 0, "streams outlived their watchers");
     }
 
     #[cfg(not(target_os = "macos"))]
