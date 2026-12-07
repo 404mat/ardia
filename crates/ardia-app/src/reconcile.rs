@@ -3539,7 +3539,7 @@ mod little_frame_tests {
         let alias = create_profile(&shared, "Unloaded alias");
         share_profile(&shared, &alias, &loaded);
         let mut state = (*shared.store().snapshot()).clone();
-        state.profile_order = vec![alias.clone(), loaded.clone()];
+        state.profile_order = vec![alias.clone(), loaded.clone()].into();
         let folder = canonical_profile_folder(&state, &loaded);
         shared.store().replace_settled(state);
         assert!(shared.engine_profile(&alias).is_none());
