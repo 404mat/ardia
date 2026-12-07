@@ -48,7 +48,27 @@ pub trait V3Env: Send + Sync {
     fn changed(&self);
 
     fn toast(&self, title: &str, message: &str);
+
+    fn engine_call(&self, _profile: &str, _service: &str, _args: Value, done: Done) {
+        done(Err(NO_ENGINE.into()));
+    }
+
+    fn extension_profiles(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn engine_wait(&self) -> std::time::Duration {
+        super::lane::ENGINE_WAIT
+    }
+
+    fn theme_overlay(&self, _overlay: Option<ardia_theme::plugin_overlay::Overlay>) {}
+
+    fn webkit_scripts(&self, _owner: &str, _plan: super::webkit_bridge::WebKitPlan) {}
+
+    fn webkit_bridge(&self, _owner: &str, _frame: Value) {}
 }
+
+pub const NO_ENGINE: &str = "Ardia's engine isn't running";
 
 pub struct CoordinatorV3Env {
     coordinator: Weak<AppCoordinator>,
@@ -323,6 +343,73 @@ impl V3Env for CoordinatorV3Env {
             c.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
             c.wake();
         });
+    }
+
+    fn engine_call(&self, profile: &str, service: &str, args: Value, done: Done) {
+        let Some(coordinator) = self.coordinator.upgrade() else {
+            return done(Err("Ardia is closing".into()));
+        };
+        let (profile, service) = (profile.to_owned(), service.to_owned());
+        coordinator.post(move |c| {
+            let Some(engine) = c.engine() else {
+                return done(Err(NO_ENGINE.into()));
+            };
+            let reply = engine.call_service(&service, &profile, &args.to_string());
+            c.spawn(async move { done(reply.await.map_err(|error| error.to_string())) });
+        });
+    }
+
+    fn extension_profiles(&self) -> Vec<String> {
+        self.with(|c| {
+            let state = c.store().snapshot();
+            let mut folders: Vec<String> = state
+                .profile_order
+                .iter()
+                .filter(|id| !id.is_incognito() && state.profiles.contains_key(*id))
+                .filter(|id| c.engine_profile(id).is_some())
+                .map(|id| crate::reconcile::canonical_profile_folder(&state, id))
+                .collect();
+            folders.sort();
+            folders.dedup();
+            folders
+        })
+        .unwrap_or_default()
+    }
+
+    fn theme_overlay(&self, overlay: Option<ardia_theme::plugin_overlay::Overlay>) {
+        if ardia_theme::plugin_overlay::set_overlay(overlay) {
+            super::window_opened();
+            self.with(|c| {
+                c.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
+                c.wake();
+            });
+        }
+    }
+
+    fn webkit_scripts(&self, owner: &str, plan: super::webkit_bridge::WebKitPlan) {
+        #[cfg(target_os = "macos")]
+        {
+            let owner = owner.to_owned();
+            self.with(|c| c.post(move |_| crate::webkit::plugin_scripts::set(&owner, plan)));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (owner, plan);
+        }
+    }
+
+    fn webkit_bridge(&self, owner: &str, frame: Value) {
+        #[cfg(target_os = "macos")]
+        {
+            let owner = owner.to_owned();
+            self.with(|c| {
+                c.post(move |_| crate::webkit::plugin_scripts::bridge_frame(&owner, &frame))
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (owner, frame);
+        }
     }
 
     fn toast(&self, title: &str, message: &str) {

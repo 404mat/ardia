@@ -313,6 +313,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("plugins/service.rs commits", "token-captured"),
     ("plugins/service.rs outbox", "token-captured"),
     ("plugins/v3/host/cdp.rs closed_unseen", "data"),
+    ("plugins/v3/journal.rs pending", "data"),
     ("power_up.rs frames", "data"),
     ("program_control.rs queue", "token-captured"),
     ("strip_follow.rs echoes", "data"),
@@ -352,6 +353,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("webkit/page.rs held_decisions", "no-telemetry"),
     ("webkit/page_safety.rs PENDING_EXTERNAL", "no-telemetry"),
     ("webkit/permissions.rs pending", "per-event"),
+    ("webkit/plugin_scripts.rs pending", "data"),
     ("webkit/tabs.rs pending_moves", "token-captured"),
 ];
 

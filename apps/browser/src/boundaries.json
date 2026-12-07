@@ -16,7 +16,8 @@
     "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
     "voice-files": "the Talk to Me voice files a lab build names with ArdiaTalkToMeModels (the checked download later), copied into the app's private store before Phonon's Rust parsers read them",
     "voice-download": "the Talk to Me voice pack Android downloads from the pinned GitHub release address (or a lab build's ArdiaTalkToMeVoiceUrl), with every server it is redirected to, and the ZIP's entries",
-    "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text"
+    "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text",
+    "plugin-extension": "a plugin's bundled Chrome extension or its synthesized page-script extension, connecting to the plugin over the loopback bridge; its content scripts run beside pages a site controls"
   },
   "customEvents": {
     "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -1387,6 +1388,20 @@
       "checks": [
         "crates/ardia-app/src/webkit/page.rs#fn route_message",
         "crates/ardia-app/src/webkit/page.rs#pub fn page_message"
+      ],
+      "count": 1
+    },
+    {
+      "id": "rust-webkit-handler:ardia-app/src/webkit/plugin_scripts.rs",
+      "source": "plugin-extension",
+      "guard": "The WebKit plugin script bridge (a reply handler named ardiaPluginBridge): it is added only in a running plugin's own isolated content world (ardia-plugin:<id>), never the page world, so only that plugin's ISOLATED scripts reach it, and only on web views whose controller is not private unless the plugin holds the private windows grant. received maps the world name back to its owner (owner_of_world), page_frame takes only a JSON text of at most 1 MiB that is a send or a request with a 1 to 128 byte topic and no control characters, the source is forced to content, at most 256 requests per plugin wait for an answer and each is answered exactly once (an Answer gives the fallback when the plugin stops); replies go only to the request id the same owner made",
+      "checks": [
+        "crates/ardia-app/src/webkit/plugin_scripts.rs#fn received(",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#pub fn page_frame(",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#pub fn admits(",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#pub fn owner_of_world(",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#MAX_PENDING",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#the_webkit_bridge_reaches_only_isolated_scripts_and_validates_frames"
       ],
       "count": 1
     },
@@ -2964,7 +2979,98 @@
       "checks": [
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn chord_starts_with_modifier(",
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn dispatch_live(",
-        "crates/ardia-app/src/plugins/v3/manager.rs#pub fn fire("
+        "crates/ardia-app/src/plugins/v3/manager_ops.rs#pub fn fire("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:bridge",
+      "source": "plugin-extension",
+      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s of connecting, or the accept loop shuts the socket at that deadline even if the handshake or frame is still trickling in; no timer is scheduled per arrival. A socket that times out mid-handshake keeps waiting until that deadline. At most 32 connections wait to authenticate, each served by one of at most 32 handshake workers: when more arrive the oldest waiting socket is shut and the accept loop waits for its worker to end before it starts another, so a flood never grows threads past 32 handshakes plus 8 clients, and waiting sockets hold no client slot: one of the 8 client slots is claimed only once the secret checks out, so silent sockets from another extension can never lock the plugin out. 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret, and only it, extension pages and ISOLATED-world content scripts get ardiaPluginBridge: content scripts reach the worker through chrome.runtime ports from content.js, which adds no window listener and never posts to the page, and every port message is reported as source content. MAIN-world scripts run in the page's own JavaScript, so they get no bridge, no shim and no window.postMessage relay at all (as with WebKit and Chrome's own chrome.runtime), and a frame claiming source main is reported as background, so page JavaScript can never reach or speak for a plugin. Each extension's content core is keyed by a marker scoped to the plugin and the extension, so two bundled extensions never share one. Before the secret is written, every web_accessible_resources entry is percent-decoded until stable (at most 8 rounds), lowercased and stripped of leading / and ./ and doubled slashes; one that mentions __ardia, or whose glob (* spans folders, ? any one character) matches a shim file, refuses the extension. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn handshake_refusal(",
+        "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn same_secret(",
+        "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn extension_origin(",
+        "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub struct Patient",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_CLIENTS",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_WAITING",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_QUEUE_BYTES",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#fn evict_oldest(",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn incoming(",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn close(",
+        "crates/ardia-app/src/plugins/v3/bridge_resources.rs#pub fn exposes_shim(",
+        "crates/ardia-app/src/plugins/v3/bridge_resources.rs#pub fn normalize_resource(",
+        "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn mark(",
+        "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn content_js(",
+        "crates/ardia-app/src/plugins/v3/bridge_local.rs#pub fn admit(",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#fn expire("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:bundled-extensions",
+      "source": "plugin",
+      "guard": "contributes.extensions lists at most 8 extensions with unique names of 1 to 40 lowercase letters, digits, dashes or underscores and relative paths with no .., ~, backslash, colon, wildcard or control characters, and needs capabilities.extensions. Staging walks every path component refusing symbolic links, canonicalizes the source inside the plugin folder, copies at most 4096 files, 64 MB and 16 levels into <data>/PluginExtensions/<plugin>/<name>.next, where the manifest is checked and the shims written before it is promoted over <name> (the old tree waits in <name>.prev until every loaded profile that runs the extension has confirmed the reload or install, and is restored if the swap fails, any such profile can't be listed or any of them fails or times out; Chromium answers a reload of an unpacked extension only once it has loaded again under the same id), so a failed restage leaves the last working copy in place, and only folders or .crx files are taken. Before promotion the candidate's effective Chromium id is computed (the manifest key's id, or, with no key, Chromium's id for the final staged path: SHA-256 of the resolved absolute path, its first 16 bytes as a-p letters) and refused when it differs from the journaled id; a user-owned extension with that id refuses staging only when every loaded profile has one, and otherwise only the profiles holding a user copy are skipped. The bridge shim patches only Manifest V3 extensions and refuses one whose web_accessible_resources would expose __ardia/, and the secret files are written 0600. The ownership journal (journal.json, 1 MiB, atomic temp+rename) keeps only records with valid plugin ids, names, profile folders and 32-letter a-p extension ids; only journaled extensions are ever reloaded or uninstalled, an unpacked one is reloaded or uninstalled only while Chromium still loads it from the plugin's own folder (a user install that took the id is let go untouched) and only if its manifest key still names the journaled id, a CRX whose id the user already had is never adopted, every install is journaled as pending before the engine is asked so one that finishes after a timeout is adopted while wanted and uninstalled otherwise, CRX refreshes are tracked the same way, an install the journal can't record is uninstalled again and a failed rollback replaces its pending record with a cleanup record in one journal write (so a write over the cap keeps the original record), a cleanup record for an unpacked extension keeps the staged path and is uninstalled only while Chromium lists it at exactly that path, an install reply and its timeout are settled under one lock so a reply that lands at the deadline is either returned or handed to late tracking, never lost, records for profiles that aren't loaded are kept rather than forgotten, orphans from plugins no longer on are uninstalled at startup, background.service_worker must be a relative path inside the extension (no .., backslash, drive, root, NUL or empty segment) and every bridge file is created exclusively so a file the extension ships is never overwritten, every CRX install or refresh hands the engine its own immutable attempt file under .attempts that no rollback touches until the engine answers (stale ones are swept when nothing is in flight) and a late answer commits that file's digest, a failed update leaves both the staged tree and its last copy untouched while any reload of that folder is in flight and restores the last copy and reloads it back (after re-checking ownership and the listed folder) only once the last of those reloads settles, a rollback stays owed until the last copy is actually renamed back or confirmed missing and a restore that fails on I/O is retried on a timer and on every sync, an extension whose staged folder still has a reload, install or rollback in flight is never uninstalled, removed with its plugin or deleted from disk (stale-record cleanup, plugin removal and the orphan sweep defer it, and a late install in another profile for that folder is neither adopted against nor uninstalled) until the final reply settles and the deferred sync or cleanup runs, digests are recorded only after the last copy is renamed to <name>.drop and deleted (recovery only ever deletes a leftover .drop, never restores it), and the engine reloads an unpacked extension by parsing the folder itself, refusing another id or folder before anything registers, and refusing a reload whose extension no longer loads from the canonical staged folder the request names, both before the reload starts and again before it registers and reporting success only when the registry holds the new object in place of the prior one",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/contributions.rs#pub fn valid_relative(",
+        "crates/ardia-app/src/plugins/v3/staging.rs#pub fn stage(",
+        "crates/ardia-app/src/plugins/v3/staging.rs#fn refuse_link(",
+        "crates/ardia-app/src/plugins/v3/staging.rs#MAX_STAGE_BYTES",
+        "crates/ardia-app/src/plugins/v3/staging.rs#pub fn valid_extension_id(",
+        "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn reconcile_orphans(",
+        "crates/ardia-app/src/plugins/v3/extensions.rs#PROFILE_NOT_LOADED",
+        "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn patch_manifest(",
+        "crates/ardia-app/src/plugins/v3/staging.rs#pub fn stage_prepared(",
+        "crates/ardia-app/src/plugins/v3/extensions_round.rs#fn taken_over(",
+        "crates/ardia-app/src/plugins/v3/extensions_round.rs#pub fn reconcile_pending(",
+        "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn vet(",
+        "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn finish_staging(",
+        "crates/ardia-app/src/plugins/v3/crx.rs#pub fn id_for_path(",
+        "crates/ardia-app/src/plugins/v3/journal.rs#pub fn swap_pending(",
+        "crates/ardia-app/src/plugins/v3/lane.rs#pub struct ReplySlot",
+        "engine/chromium/src/chrome/browser/ardia/ac_extensions_reload.cc#AC_PROFILE_CALL(ac_extensions_reload)",
+        "engine/chromium/src/chrome/browser/ardia/ac_extensions_reload.cc#ParsedReload ParseForReload(",
+        "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn worker_inside(",
+        "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn write_new(",
+        "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn snapshot_crx(",
+        "crates/ardia-app/src/plugins/v3/inflight.rs#pub fn reload_settled(",
+        "crates/ardia-app/src/plugins/v3/inflight.rs#pub fn finish_rollback(",
+        "crates/ardia-app/src/plugins/v3/inflight.rs#pub fn hold_busy(",
+        "crates/ardia-app/src/plugins/v3/journal.rs#pub fn busy_under(",
+        "crates/ardia-app/src/plugins/v3/staging.rs#pub fn confirm(",
+        "crates/ardia-app/src/plugins/v3/journal.rs#pub fn rollback_owed(",
+        "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn reload_args("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:page-scripts",
+      "source": "plugin",
+      "guard": "Userscripts and userstyles from contributes.scripts, contributes.styles and ardia/scripts need capabilities.scripts, and every match pattern must be an http, https or * scheme with a host of letters, digits, dots and dashes (optionally *. or a port) and a path, so file:, chrome:, chrome-untrusted:, devtools:, ardia:, chrome-extension: and <all_urls> are refused. Runtime registrations must use a pattern the manifest lists (or any web site when capabilities.scripts is true), patterns hold at most 16 wildcards, ids are 1 to 64 letters, digits, dashes or underscores and unique among scripts and among styles, code and css are at most 1 MB each and 8 MB in all, at most 32 scripts and 32 styles. Plugin files are read with read_plugin_file (no symbolic link anywhere on the path, 1 MB cap). The synthesized extension lives in <data>/PluginExtensions/<plugin>/_ardia_scripts outside Chromium's Scripts folder; its styles are tagged <style> elements managed by an isolated content script that removes them when the extension reloads or unloads. WebKit tabs get the same scripts guarded by a linear-time matcher built from the validated patterns (literal scheme, host and port checks and indexOf over the path's literal segments, never a regular expression), in a per-plugin content world unless the script asks for MAIN, and an iframe's bridge registration is its own user script under the same URL guard and injection time so plugin code keeps a clean lexical scope; every WebKit update carries its plugin instance's generation and one older than the last applied or cleared update is dropped, and every script and style is removed when the plugin stops; plugin messages reach only iframes whose URL matches an isolated allFrames script, kept in their own 256-frame list so unmatched iframes can never push them out",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/contributions.rs#pub fn valid_match(",
+        "crates/ardia-app/src/plugins/v3/scripts.rs#pub fn allowed(",
+        "crates/ardia-app/src/plugins/v3/url_match.rs#pub fn compile(",
+        "crates/ardia-app/src/plugins/v3/url_match.rs#pub fn matches_url(",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#pub fn frame_matches(",
+        "crates/ardia-app/src/plugins/v3/contributions.rs#MAX_MATCH_STARS",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#pub fn admit(",
+        "crates/ardia-app/src/plugins/v3/scripts.rs#MAX_TOTAL_BYTES",
+        "crates/ardia-app/src/plugins/v3/staging.rs#pub fn read_plugin_file(",
+        "crates/ardia-app/src/webkit/plugin_scripts.rs#pub fn set("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:theme-overrides",
+      "source": "plugin",
+      "guard": "Theme overrides from contributes.themes and ardia/theme.apply/applyForSite take only mode, tokens, glass and backdrop; tokens are the aliases accent, surface, ink, border and radius or a known role name, every colour passes theme_color and every number its role's range (checked by theme_file::checked), radius is 0 to the widest corner and clamped per corner, glass intensity, grain and shadow are 0 to 1, sites are host names (example.com or *.example.com) and a plugin keeps at most 64 site rules. Nothing applies unless the user's UI Overrides grant is on, overrides layer above the user's theme without replacing it, and disabling, reloading or uninstalling the plugin clears its layer at once",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/themes.rs#pub fn parse_override(",
+        "crates/ardia-app/src/plugins/v3/themes.rs#MAX_SITE_RULES",
+        "crates/ardia-app/src/plugins/v3/host/theme.rs#UI_OVERRIDES_OFF",
+        "crates/ardia-theme/src/plugin_overlay.rs#pub fn role_value(",
+        "crates/ardia-app/src/plugins/v3/pillars.rs#fn stop_live("
       ],
       "detected": false
     }

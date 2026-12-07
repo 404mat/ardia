@@ -1761,6 +1761,7 @@ mod mac {
                 &NSString::from_str("ardia"),
             );
             crate::webkit::content_rules::attach(&controller);
+            crate::webkit::plugin_scripts::attach(&controller, private);
             crate::webkit::services::install(&controller);
             config.setUserContentController(&controller);
             config.setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name(
@@ -1792,6 +1793,7 @@ mod mac {
             }
         }
         delegate.watch(web);
+        crate::webkit::plugin_scripts::attach_view(web);
         stamp_history(delegate);
     }
 

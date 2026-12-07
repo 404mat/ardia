@@ -45,6 +45,7 @@
 #include "extensions/browser/user_script_manager.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/common/extension.h"
+#include "extensions/common/manifest.h"
 
 namespace ardia {
 namespace {
@@ -449,16 +450,6 @@ AC_PROFILE_CALL(ac_extensions_uninstall) {
     return call.TakeReply().Error(error.empty() ? std::string("Not removed")
                                                 : base::UTF16ToUTF8(error));
   }
-  call.TakeReply().Ok();
-}
-
-AC_PROFILE_CALL(ac_extensions_reload) {
-  const std::string id = call.String("id");
-  if (!ardia::Find(call.profile(), id)) {
-    return call.TakeReply().Error("No such extension");
-  }
-  extensions::ExtensionRegistrar::Get(call.profile())
-      ->ReloadExtensionWithQuietFailure(id);
   call.TakeReply().Ok();
 }
 

@@ -423,9 +423,16 @@ fn publish_radii(look: Option<&ThemeLook>) {
 }
 
 pub fn themed_radius(name: &str) -> Option<f32> {
+    if let Some(radius) = crate::plugin_overlay::radius(name) {
+        return Some(radius);
+    }
     let index = RADII.iter().position(|(n, _, _)| *n == name)?;
     let bits = RADII_SET[index].load(Ordering::Relaxed);
     (bits != UNTHEMED).then(|| f32::from_bits(bits))
+}
+
+pub fn radius_limits() -> impl Iterator<Item = (&'static str, f32)> {
+    RADII.iter().map(|(name, _, max)| (*name, *max))
 }
 
 pub fn set_active_look(look: Option<ThemeLook>) -> bool {

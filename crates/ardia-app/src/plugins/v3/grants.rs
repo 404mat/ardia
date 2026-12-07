@@ -303,6 +303,70 @@ pub fn access_items(manifest: &ManifestV3) -> Vec<AccessItem> {
             detail: origin.clone(),
         });
     }
+    items.extend(page_items(manifest));
+    items
+}
+
+fn listed(items: &[String], limit: usize) -> String {
+    let shown: Vec<&str> = items.iter().take(limit).map(String::as_str).collect();
+    match items.len().saturating_sub(limit) {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+pub fn page_items(manifest: &ManifestV3) -> Vec<AccessItem> {
+    let contributions = &manifest.contributions;
+    let mut items = Vec::new();
+    if manifest.capabilities.extensions || !contributions.extensions.is_empty() {
+        let names: Vec<String> = contributions
+            .extensions
+            .iter()
+            .map(|decl| decl.name.clone())
+            .collect();
+        items.push(AccessItem {
+            blast: Blast::PageScripts,
+            detail: if names.is_empty() {
+                "installs its own Chrome extensions in your profiles".to_owned()
+            } else {
+                format!(
+                    "installs Chrome extensions in your profiles: {} (removed when turned off; your own extensions are never touched)",
+                    listed(&names, 6)
+                )
+            },
+        });
+    }
+    if let Some(declared) = manifest.capabilities.scripts.as_ref() {
+        let mut sites = contributions.page_matches();
+        sites.extend(declared.iter().cloned());
+        sites.sort();
+        sites.dedup();
+        items.push(AccessItem {
+            blast: Blast::PageScripts,
+            detail: if declared.is_empty() {
+                "runs scripts and styles on any http(s) site, and talks to them over a private local bridge".to_owned()
+            } else {
+                format!(
+                    "runs scripts and styles on {}, and talks to them over a private local bridge",
+                    listed(&sites, 6)
+                )
+            },
+        });
+    }
+    if !contributions.themes.is_empty() || manifest.capabilities.ui_overrides {
+        let sites = contributions.theme_sites();
+        items.push(AccessItem {
+            blast: Blast::ChromeOverrides,
+            detail: if sites.is_empty() {
+                "restyles Ardia's colors, glass and corners".to_owned()
+            } else {
+                format!(
+                    "restyles Ardia's colors, glass and corners, with its own look on {}",
+                    listed(&sites, 6)
+                )
+            },
+        });
+    }
     items
 }
 

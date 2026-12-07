@@ -1,11 +1,58 @@
+pub mod bridge;
+pub mod bridge_resources;
+pub mod bridge_shim;
+pub mod capabilities;
+pub mod contributions;
+pub mod crx;
 pub mod discovery;
 pub mod env;
+pub mod extensions;
+pub mod extensions_round;
 pub mod grants;
 pub mod host;
+pub mod inflight;
+pub mod journal;
+pub mod lane;
 pub mod manager;
 pub mod manifest;
+pub mod pillars;
+pub mod pillars_shared;
+pub mod scripts;
+pub mod staging;
+pub mod style_shim;
+pub mod themes;
 pub mod ui;
+pub mod url_match;
+pub mod webkit_bridge;
 
+#[cfg(test)]
+mod attempt_tests;
+#[cfg(test)]
+mod bridge_tests;
+#[cfg(test)]
+mod cleanup_tests;
+#[cfg(test)]
+mod confine_tests;
+#[cfg(test)]
+mod defer_tests;
+#[cfg(test)]
+mod hardening_tests;
+#[cfg(test)]
+mod inflight_tests;
+#[cfg(test)]
+mod late_tests;
+#[cfg(test)]
+mod pillars_tests;
+#[cfg(test)]
+mod reply_tests;
+#[cfg(test)]
+mod review_live_tests;
+#[cfg(test)]
+mod review_tests;
+#[cfg(test)]
+mod rollback_tests;
+#[cfg(test)]
+mod settle_tests;
 #[cfg(test)]
 mod tests;
 

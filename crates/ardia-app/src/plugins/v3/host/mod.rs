@@ -2,6 +2,7 @@ pub mod browser;
 pub mod cdp;
 pub mod chrome;
 pub mod clipboard;
+pub mod extensions;
 pub mod fs;
 pub mod fs_guard;
 pub mod fs_ops;
@@ -9,6 +10,7 @@ pub mod fs_ops;
 pub mod fs_ops_windows;
 pub mod net;
 pub mod process;
+pub mod scripts;
 pub mod secrets;
 pub mod shortcuts;
 pub mod storage;
@@ -308,9 +310,15 @@ pub fn options_arg(args: &[Value], index: usize) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-pub fn modules(ctx: &Arc<PluginCtx>) -> Vec<HostModule> {
+pub fn modules(
+    ctx: &Arc<PluginCtx>,
+    pillars: Option<&Arc<super::pillars::Pillars>>,
+) -> Vec<HostModule> {
     let caps = &ctx.manifest.capabilities;
-    let mut out = vec![storage::module(ctx), theme::module(ctx)];
+    let mut out = vec![storage::module(ctx), theme::module(ctx, pillars)];
+    if let Some(pillars) = pillars {
+        out.extend(pillars.modules());
+    }
     if caps.process.is_some() {
         out.push(process::module(ctx));
     }

@@ -38,6 +38,7 @@ ac_extension_sites_internal.h
 ac_extensions.cc
 ac_extensions_install_crx.cc
 ac_extensions_load_health.cc
+ac_extensions_reload.cc
 ac_extensions_sync.cc
 ac_extensions_sync_apply.cc
 ac_extensions_sync_approval.cc
