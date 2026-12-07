@@ -305,8 +305,18 @@ mod tests {
         assert!(dragged_file("").is_none());
         assert!(dragged_file("report.pdf").is_none());
         assert!(dragged_file("./report.pdf").is_none());
-        assert!(!plain_path(Path::new("/downloads/./report.pdf")));
-        assert!(!plain_path(Path::new("/downloads/../report.pdf")));
+        for dotted in ["./", "../", ".\\", "..\\"] {
+            let mixed = PathBuf::from(format!(
+                "{}{}{dotted}report.pdf",
+                dir.display(),
+                std::path::MAIN_SEPARATOR
+            ));
+            assert_eq!(
+                plain_path(&mixed),
+                !cfg!(windows) && dotted.ends_with('\\'),
+                "{dotted}"
+            );
+        }
         let through_current = PathBuf::from(format!(
             "{}{}.{}report.pdf",
             dir.display(),
@@ -315,10 +325,12 @@ mod tests {
         ));
         assert!(dragged_file(&through_current.to_string_lossy()).is_none());
         assert!(verified_file(&through_current, None).is_none());
-        let through_parent = dir
-            .join("..")
-            .join(dir.file_name().unwrap())
-            .join("report.pdf");
+        let through_parent = PathBuf::from(format!(
+            "{}{sep}..{sep}{}{sep}report.pdf",
+            dir.display(),
+            dir.file_name().unwrap().to_string_lossy(),
+            sep = std::path::MAIN_SEPARATOR
+        ));
         assert!(dragged_file(&through_parent.to_string_lossy()).is_none());
         assert!(verified_file(&through_parent, None).is_none());
         assert!(dragged_file(&file.to_string_lossy()).is_some());
@@ -436,11 +448,11 @@ mod tests {
         }
         assert!(!draggable_download(&download("finished", "")));
         assert!(!draggable_download(&download("finished", "photo.png")));
-        let dotted = dir
-            .join("..")
-            .join("photo.png")
-            .to_string_lossy()
-            .into_owned();
+        let dotted = format!(
+            "{}{sep}..{sep}photo.png",
+            dir.display(),
+            sep = std::path::MAIN_SEPARATOR
+        );
         assert!(!draggable_download(&download("finished", &dotted)));
         let _ = std::fs::remove_dir_all(&dir);
     }

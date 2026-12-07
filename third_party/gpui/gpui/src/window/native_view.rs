@@ -427,7 +427,11 @@ impl Window {
     /// and the element that holds it.
     pub(super) fn hit_test_native_view(&self, position: Point<Pixels>) -> Option<NativeViewId> {
         let mut see_through: Option<HitboxId> = None;
-        for hitbox in self.rendered_frame.hitboxes.iter().rev() {
+        let drag_previews = self.rendered_frame.drag_preview_hitboxes.clone();
+        for (index, hitbox) in self.rendered_frame.hitboxes.iter().enumerate().rev() {
+            if drag_previews.contains(&index) {
+                continue;
+            }
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             if !bounds.contains(&position) {
                 continue;
@@ -2183,6 +2187,15 @@ mod tests {
         payload: crate::ExternalDragPayload,
         resolved: Rc<Cell<usize>>,
         ready: Rc<Cell<bool>>,
+        ghost_occludes: Rc<Cell<bool>>,
+    }
+
+    struct DragGhost(bool);
+
+    impl Render for DragGhost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(100.)).when(self.0, |ghost| ghost.occlude())
+        }
     }
 
     impl Render for DragOverNativeView {
@@ -2190,6 +2203,7 @@ mod tests {
             let payload = self.payload.clone();
             let resolved = self.resolved.clone();
             let ready = self.ready.clone();
+            let ghost_occludes = self.ghost_occludes.clone();
             div()
                 .size_full()
                 .child(
@@ -2199,7 +2213,10 @@ mod tests {
                         .top_0()
                         .left_0()
                         .size(px(50.))
-                        .on_drag((), |_, _, _, cx| cx.new(|_| crate::Empty))
+                        .on_drag((), move |_, _, _, cx| {
+                            let occludes = ghost_occludes.get();
+                            cx.new(|_| DragGhost(occludes))
+                        })
                         .map(move |source| match payload {
                             crate::ExternalDragPayload::Files(files) => source
                                 .external_file_drag_payload(move |_: &(), _, _| {
@@ -2240,6 +2257,7 @@ mod tests {
                 payload,
                 resolved,
                 ready: Rc::new(Cell::new(true)),
+                ghost_occludes: Rc::new(Cell::new(false)),
             }
         });
         let platform_window = cx.test_window(window.into());
@@ -2346,6 +2364,59 @@ mod tests {
         window
             .update(cx, |_, _, cx| assert!(!cx.has_active_drag()))
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_drag_preview_with_a_hitbox_never_hides_the_native_view_beneath(cx: &mut TestAppContext) {
+        use crate::{InputEvent as _, MouseDownEvent, MouseMoveEvent};
+        let path = std::path::PathBuf::from("/tmp/report.pdf");
+        let window = cx.add_window(|window, cx| DragOverNativeView {
+            native_view: new_native_view(window, cx),
+            payload: crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(
+                path.clone(),
+                false,
+            )])),
+            resolved: Rc::new(Cell::new(0)),
+            ready: Rc::new(Cell::new(true)),
+            ghost_occludes: Rc::new(Cell::new(true)),
+        });
+        let platform_window = cx.test_window(window.into());
+        platform_window.set_start_external_drag_result(true);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    MouseDownEvent {
+                        position: point(px(10.), px(10.)),
+                        button: MouseButton::Left,
+                        modifiers: Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: point(px(20.), px(20.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::none(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                assert!(cx.has_active_drag());
+            })
+            .unwrap();
+        drag_to(cx, window, point(px(90.), px(50.)));
+        cx.run_until_parked();
+        assert!(platform_window.external_drag_files().is_empty());
+        drag_to(cx, window, point(px(150.), px(50.)));
+        assert_eq!(
+            platform_window.external_drag_files(),
+            vec![(path, false)],
+            "the preview drawn under the pointer doesn't count as covering the page"
+        );
     }
 
     #[gpui::test]
