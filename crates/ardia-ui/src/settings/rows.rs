@@ -232,6 +232,7 @@ pub enum When {
     MemorySaver,
     CalendarSource,
     Calendar,
+    MeetingTabs,
     AppIcons,
     WindowButtons,
     SyncOn,
@@ -336,6 +337,7 @@ impl Row {
             | When::SeparateDownloads
             | When::KeptSites
             | When::MemorySaver
+            | When::MeetingTabs
             | When::SyncOn
             | When::ExtensionSearch => true,
         }
@@ -393,6 +395,7 @@ impl Row {
                 .any(|e| e.is_default),
             When::SeparateDownloads => settings.separate_download_folders,
             When::Calendar => system.calendar,
+            When::MeetingTabs => !system.calendar_source || system.calendar,
             When::SyncOn => system.sync_on,
             When::AutomaticEngine => settings.engine_mode == EngineMode::Automatic,
             When::WebKitInUse => settings.engine_mode != EngineMode::Chromium,
@@ -1064,7 +1067,7 @@ pub const ROWS: &[Row] = &[
     row("automations.groupMeetingTabs", Automations, "Calendar", "Group tabs for meetings", Toggle("autoGroupMeetingTabs"))
         .says("Joining a call puts its tabs in a group.")
         .keys("zoom meet call tab groups automatically group tabs for meetings calendar")
-        .when(When::Calendar, NEEDS_CALENDAR),
+        .when(When::MeetingTabs, NEEDS_CALENDAR),
     row("automations.liveFolders", Automations, "Live folders", "Live folders", Note)
         .explains("Right-click the sidebar and choose New Live Folder.")
         .keys("new live folder hidden refresh stack stacked pull requests group stacked pull requests completed merged closed show completed pull requests"),
@@ -1762,7 +1765,6 @@ mod tests {
             "automations.meetingAlert",
             "automations.countdown",
             "automations.calendarPreview",
-            "automations.groupMeetingTabs",
         ] {
             let r = row(id);
             assert!(found_by_title(r, &settings, &mac), "{id} on macOS");
@@ -1778,6 +1780,14 @@ mod tests {
         let alert = row("automations.meetingAlert");
         assert!(!alert.shown_in(&settings, &no_access));
         assert!(alert.searchable_in(&settings, &no_access));
+        let meeting_tabs = row("automations.groupMeetingTabs");
+        assert!(meeting_tabs.shown_in(&settings, &mac));
+        assert!(!meeting_tabs.shown_in(&settings, &no_access));
+        assert!(meeting_tabs.searchable_in(&settings, &no_access));
+        for other in [linux_system(), windows_system()] {
+            assert!(meeting_tabs.shown_in(&settings, &other), "{other:?}");
+            assert!(found_by_title(meeting_tabs, &settings, &other), "{other:?}");
+        }
         for system in [linux_system(), windows_system()] {
             for id in [
                 "general.version",
