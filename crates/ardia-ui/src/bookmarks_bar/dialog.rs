@@ -86,6 +86,7 @@ pub struct Fields {
 pub enum Dialog {
     Added {
         bookmark: BookmarkId,
+        editing: bool,
         fields: Fields,
     },
     AllTabs {
@@ -241,7 +242,13 @@ pub fn open_editor(
     set_dialog(ctx, dialog, &name, window, cx);
 }
 
-pub fn open_added(ctx: &BarCtx, bookmark: BookmarkId, window: &mut Window, cx: &mut App) {
+pub fn open_added(
+    ctx: &BarCtx,
+    bookmark: BookmarkId,
+    editing: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let tree = ctx.tree();
     let node = tree
         .as_deref()
@@ -253,6 +260,7 @@ pub fn open_added(ctx: &BarCtx, bookmark: BookmarkId, window: &mut Window, cx: &
     let subscriptions = vec![listen(ctx, &name, done, done, cx)];
     let dialog = Dialog::Added {
         bookmark,
+        editing,
         fields: Fields {
             expanded: expanded_for(tree.as_deref(), folder.as_ref()),
             name: name.clone(),
@@ -364,7 +372,9 @@ pub fn done(ctx: &BarCtx, cx: &mut App) {
         ui.dialog.take()
     });
     match taken {
-        Some(Dialog::Added { bookmark, fields }) => {
+        Some(Dialog::Added {
+            bookmark, fields, ..
+        }) => {
             let name = fields.name.read(cx).text().trim().to_owned();
             let folder = fields.folder;
             let node = ctx
@@ -820,7 +830,16 @@ pub fn render(
     let template = template(ctx);
     let mut body: Vec<AnyElement> = Vec::new();
     let (title, width, placed): (SharedString, f32, bool) = match dialog {
-        Dialog::Added { .. } => ("Bookmark Added".into(), ADDED_WIDTH, true),
+        Dialog::Added { editing, .. } => (
+            if *editing {
+                "Edit Bookmark"
+            } else {
+                "Bookmark Added"
+            }
+            .into(),
+            ADDED_WIDTH,
+            true,
+        ),
         Dialog::AllTabs { tabs, .. } => (
             format!("Bookmark {} Tabs", tabs.len()).into(),
             ADDED_WIDTH,
@@ -987,14 +1006,16 @@ pub fn render(
     .w(px(width))
     .p(px(space::XL))
     .on_click(|_, _, cx| cx.stop_propagation())
-    .child(
+    .child({
+        let named = title.clone();
         div()
+            .debug_selector(move || format!("bookmark-dialog-title:{named}"))
             .text_size(px(title_size))
             .line_height(px(if title_size > 13. { 20. } else { 16. }))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.text)
-            .child(title),
-    )
+            .child(title)
+    })
     .children(body);
     let escape = ctx.clone();
     let panel = crate::primitives::sheets::SheetFocus::new("bookmark-dialog", panel).on_dismiss(

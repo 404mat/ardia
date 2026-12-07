@@ -575,6 +575,17 @@ fn popover_is(c: &Chrome, popover: &Popover) -> bool {
 
 fn page_button(bar: &Bar, tab: &Tab) -> AnyElement {
     let c = bar.c;
+    let on_this_tab = |command: &'static str| {
+        let activate = (!c.is_active(&tab.id)).then(|| {
+            Msg::Store(ardia_state::Action::ActivateTab {
+                tab: tab.id.clone(),
+            })
+        });
+        activate
+            .into_iter()
+            .chain([Msg::command(command)])
+            .collect::<Vec<_>>()
+    };
     if c.state.settings.show_bookmarks {
         let bookmarked = crate::bookmarks_bar::tab_is_bookmarked(c.state, tab);
         bar.field(
@@ -593,7 +604,7 @@ fn page_button(bar: &Bar, tab: &Tab) -> AnyElement {
                 crate::keybindings::hint(c.state, "bookmarkPage"),
             ),
             false,
-            vec![Msg::command("bookmarkPage")],
+            on_this_tab("bookmarkPage"),
         )
     } else {
         bar.field(
@@ -604,7 +615,7 @@ fn page_button(bar: &Bar, tab: &Tab) -> AnyElement {
                 crate::keybindings::hint(c.state, "copyUrl"),
             ),
             false,
-            vec![Msg::command("copyUrl")],
+            on_this_tab("copyUrl"),
         )
     }
 }

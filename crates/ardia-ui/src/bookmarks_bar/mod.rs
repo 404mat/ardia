@@ -1982,10 +1982,11 @@ pub fn bookmark_page(ctx: &BarCtx, window_ref: &mut Window, cx: &mut App) {
         .and_then(|tree| page_bookmark(tree, &tab.url));
     let title = tab.display_title();
     let url = tab.url.clone();
+    let editing = existing.is_some();
     let id =
         existing.or_else(|| edits::add_url_to_bar(ctx.host.store(), &ctx.profile, &title, &url));
     if let Some(id) = id {
-        dialog::open_added(ctx, id, window_ref, cx);
+        dialog::open_added(ctx, id, editing, window_ref, cx);
     }
 }
 
