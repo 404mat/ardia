@@ -3,6 +3,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -53,6 +54,36 @@ class CompressionTest(unittest.TestCase):
     def test_release_sh_never_packages_fast(self):
         release = (pathlib.Path(__file__).resolve().parent / 'release.sh').read_text()
         self.assertNotIn('--fast', release)
+        self.assertNotIn('--flatpak-repo', release)
+
+
+class FlatpakExportTest(unittest.TestCase):
+    def build(self, scratch, bundle):
+        destination = pathlib.Path(scratch) / ('ardia.flatpak' if bundle else 'repo')
+        with mock.patch.dict(linux_formats.os.environ, {'ARDIA_FLATPAK_STATE_DIR': str(pathlib.Path(scratch) / 'state'), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/bus'}), \
+                mock.patch.object(linux_formats.shutil, 'which', return_value='/usr/bin/tool'), \
+                mock.patch.object(linux_formats, 'write_flatpak_manifest', return_value=pathlib.Path(scratch) / 'manifest.json'), \
+                mock.patch.object(linux_formats, 'run_flatpak_builder') as builder, \
+                mock.patch.object(linux_formats.subprocess, 'run') as run:
+            if bundle:
+                linux_formats.build_flatpak_from_dir(scratch, destination, '0.3.0', work=scratch)
+            else:
+                linux_formats.export_flatpak_repo_from_dir(scratch, destination, '0.3.0', work=scratch)
+        commands = [call.args[0] for call in run.call_args_list]
+        return destination, builder.call_args.args[0], commands
+
+    def test_the_release_bundle_is_the_standard_build_bundle_of_the_exported_repo(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            destination, builder, commands = self.build(scratch, bundle=True)
+            repo = next(arg for arg in builder if arg.startswith('--repo='))[len('--repo='):]
+            self.assertNotEqual(pathlib.Path(repo), destination)
+            self.assertIn(['flatpak', 'build-bundle', f'--runtime-repo={linux_formats.FLATHUB}', repo, str(destination), linux_formats.FLATPAK_ID, 'stable'], commands)
+
+    def test_the_ci_repo_export_skips_the_bundle_compression(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            destination, builder, commands = self.build(scratch, bundle=False)
+            self.assertIn(f'--repo={destination}', builder)
+            self.assertFalse([command for command in commands if 'build-bundle' in command])
 
 
 if __name__ == '__main__':

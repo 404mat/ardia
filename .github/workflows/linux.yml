@@ -412,7 +412,7 @@ jobs:
             args+=(--rpm "$out/Ardia-$VERSION-linux-x64.rpm")
           fi
           if [ "$FULL" = true ] && [ "${{ steps.build.outputs.has_loader }}" = true ]; then
-            args+=(--flatpak "$out/Ardia-$VERSION-linux-x64.flatpak")
+            args+=(--flatpak-repo "$out/flatpak-repo")
           fi
           timeout -k 1m 25m python3 scripts/linux/package.py "${args[@]}"
       - name: Smoke test GPUI on X11 and native Wayland in parallel
@@ -560,8 +560,10 @@ jobs:
             timeout -k 1m 25m scripts/linux/rpm-install-test.sh "$out/Ardia-$VERSION-linux-x64.rpm" >"$logs/rpm.log" 2>&1 &
             rpm_pid=$!
           fi
-          if [ -f "$out/Ardia-$VERSION-linux-x64.flatpak" ]; then
-            flatpak_args=("$out/Ardia-$VERSION-linux-x64.flatpak")
+          flatpak_package="$out/Ardia-$VERSION-linux-x64.flatpak"
+          [ "$RELEASE_MODE" = true ] || flatpak_package="$out/flatpak-repo"
+          if [ -e "$flatpak_package" ]; then
+            flatpak_args=("$flatpak_package")
             flatpak_limit=15m
             if [ "$DRM_CHECK" = true ] && [ "$TARBALL_DRM" = success ]; then
               flatpak_args=(--drm "${flatpak_args[@]}")

@@ -887,13 +887,14 @@ def run_flatpak_builder(command):
     print(f'flatpak-builder: done in {time.monotonic() - started:.1f}s', file=sys.stderr, flush=True)
 
 
-def build_flatpak_from_source(source, destination, version, work=None, screenshots_ref=None):
+def build_flatpak_from_source(source, destination, version, work=None, screenshots_ref=None, bundle=True):
     for tool in ('flatpak', 'flatpak-builder'):
         if shutil.which(tool) is None:
             raise ValueError(f'{tool} is required to build the Flatpak (apt install flatpak flatpak-builder)')
     bus = [] if os.environ.get('DBUS_SESSION_BUS_ADDRESS') or shutil.which('dbus-run-session') is None else ['dbus-run-session', '--']
     with tempfile.TemporaryDirectory(prefix='ardia-flatpak-', dir=work) as scratch:
         folder = pathlib.Path(scratch)
+        repo = folder / 'repo' if bundle else pathlib.Path(destination)
         state_env = os.environ.get('ARDIA_FLATPAK_STATE_DIR')
         state_dir = pathlib.Path(state_env).absolute() if state_env else folder / 'state'
         state_dir.mkdir(parents=True, exist_ok=True)
@@ -903,11 +904,12 @@ def build_flatpak_from_source(source, destination, version, work=None, screensho
             manifest = write_flatpak_manifest(manifest_folder, version, source, screenshots_ref)
             subprocess.run(['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', FLATHUB], check=True)
             run_flatpak_builder([*bus, 'flatpak-builder', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',
-                                 '--rebuild-on-sdk-change', f'--state-dir={state_dir}', f'--repo={folder}/repo', str(folder / 'build'), str(manifest)])
-        started = time.monotonic()
-        subprocess.run(['flatpak', 'build-bundle', f'--runtime-repo={FLATHUB}', str(folder / 'repo'), str(destination), FLATPAK_ID, 'stable'],
-                       check=True, stdout=subprocess.DEVNULL)
-        print(f'flatpak build-bundle: done in {time.monotonic() - started:.1f}s', file=sys.stderr)
+                                 '--rebuild-on-sdk-change', f'--state-dir={state_dir}', f'--repo={repo}', str(folder / 'build'), str(manifest)])
+        if bundle:
+            started = time.monotonic()
+            subprocess.run(['flatpak', 'build-bundle', f'--runtime-repo={FLATHUB}', str(repo), str(destination), FLATPAK_ID, 'stable'],
+                           check=True, stdout=subprocess.DEVNULL)
+            print(f'flatpak build-bundle: done in {time.monotonic() - started:.1f}s', file=sys.stderr)
     return destination
 
 
@@ -920,6 +922,11 @@ def build_flatpak(tarball, destination, version, work=None, screenshots_ref=None
 def build_flatpak_from_dir(root, destination, version, work=None, screenshots_ref=None):
     root = pathlib.Path(root).resolve()
     return build_flatpak_from_source({'dir': str(root)}, destination, version, work=work, screenshots_ref=screenshots_ref)
+
+
+def export_flatpak_repo_from_dir(root, repo, version, work=None):
+    root = pathlib.Path(root).resolve()
+    return build_flatpak_from_source({'dir': str(root)}, repo, version, work=work, bundle=False)
 
 
 def appimage_tools(cache=None):
