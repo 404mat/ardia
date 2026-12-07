@@ -422,9 +422,9 @@ impl<'a> Round<'a> {
     }
 
     fn adopt_attempt(&mut self, entry: &Pending, id: &str, wanted: &[Wanted], refreshed: bool) {
-        let current = wanted
-            .iter()
-            .any(|item| item.name == entry.name && item.digest == entry.digest);
+        let current = wanted.iter().any(|item| {
+            item.name == entry.name && item.crx == entry.crx && item.digest == entry.digest
+        });
         if !entry.landed || entry.digest.is_empty() || !current {
             return;
         }
@@ -453,7 +453,9 @@ impl<'a> Round<'a> {
         for entry in entries {
             if !entry.discard && self.journal.lock().flying(profile, &entry.path) {
                 self.held.insert((profile.to_owned(), entry.name.clone()));
-                self.unsettled(profile, &entry.name, STILL_INSTALLING);
+                if wanted.iter().any(|known| known.name == entry.name) {
+                    self.unsettled(profile, &entry.name, STILL_INSTALLING);
+                }
                 self.out.waiting.insert(entry.path.clone());
                 continue;
             }
@@ -491,7 +493,9 @@ impl<'a> Round<'a> {
                 continue;
             }
             let wants = !entry.discard
-                && wanted.iter().any(|known| known.name == entry.name)
+                && wanted
+                    .iter()
+                    .any(|known| known.name == entry.name && known.crx == entry.crx)
                 && self
                     .journal
                     .lock()

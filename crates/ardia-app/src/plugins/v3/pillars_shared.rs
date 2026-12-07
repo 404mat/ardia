@@ -138,18 +138,6 @@ impl Shared {
         }
     }
 
-    fn install_settled(self: &Arc<Self>, path: &str) {
-        let me = Arc::clone(self);
-        let slot = path.to_owned();
-        self.lane.push(Box::new(move || {
-            let host = me.host();
-            if let Some(problem) = extensions::finish_rollback(&host, &me.journal, &slot) {
-                log::warn!(target: "ardia_app::plugins::v3", "{slot}: {problem}");
-            }
-            me.after_rollback(&slot);
-        }));
-    }
-
     fn after_rollback(self: &Arc<Self>, path: &str) {
         if self.journal.lock().rollback_stuck(path) {
             return self.retry_rollback(path);
@@ -247,6 +235,21 @@ impl Shared {
                 .filter(|id| !canceled && super::staging::valid_extension_id(id))
                 .map(str::to_owned)
         });
+        let me = Arc::clone(self);
+        let (who, slot) = (profile.to_owned(), path.to_owned());
+        let id_lane = id.clone();
+        let pushed = self.lane.push(Box::new(move || {
+            me.finish_late_install(&who, &slot, id_lane.as_deref());
+        }));
+        if !pushed
+            && let Err(problem) =
+                extensions::settle_late(&self.journal, profile, path, id.as_deref())
+        {
+            log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
+        }
+    }
+
+    fn finish_late_install(self: &Arc<Self>, profile: &str, path: &str, id: Option<&str>) {
         let plugin = self
             .journal
             .lock()
@@ -254,11 +257,15 @@ impl Shared {
             .iter()
             .find(|entry| !entry.discard && entry.profile == profile && entry.path == path)
             .map(|entry| entry.plugin.clone());
-        if let Err(problem) = extensions::settle_late(&self.journal, profile, path, id.as_deref()) {
+        if let Err(problem) = extensions::settle_late(&self.journal, profile, path, id) {
             log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
         }
         if self.journal.lock().owes_rollback(path) {
-            self.install_settled(path);
+            let host = self.host();
+            if let Some(problem) = extensions::finish_rollback(&host, &self.journal, path) {
+                log::warn!(target: "ardia_app::plugins::v3", "{path}: {problem}");
+            }
+            self.after_rollback(path);
         } else {
             self.resume_deferred(path);
         }

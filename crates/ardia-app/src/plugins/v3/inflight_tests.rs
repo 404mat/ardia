@@ -516,8 +516,7 @@ fn switching_from_crx_to_unpacked_waits_for_same_profile_crx_install() {
     let staged = Staged::new();
     let engine = FakeEngine::with_profiles(&["A"]);
     let journal = Mutex::new(Journal::load(staged.data.path()));
-    let crx_path = staged.target.with_extension("crx");
-    let crx_slot = path_text(&crx_path);
+    let crx_slot = path_text(&staged.target.with_extension("crx"));
     let crx_id = fake_id("crx");
     journal
         .lock()
@@ -535,22 +534,40 @@ fn switching_from_crx_to_unpacked_waits_for_same_profile_crx_install() {
         })
         .unwrap();
     journal.lock().fly("A", &crx_slot);
+    let sync = || {
+        extensions::sync(
+            engine.as_ref(),
+            &journal,
+            staged.data.path(),
+            "p",
+            &staged.wanted(),
+            &BTreeSet::new(),
+        )
+    };
 
-    let synced = extensions::sync(
-        engine.as_ref(),
-        &journal,
-        staged.data.path(),
-        "p",
-        &staged.wanted(),
-        &BTreeSet::new(),
-    );
+    let synced = sync();
     assert_eq!(calls(&engine, "A", extensions::INSTALL), 0);
     assert!(synced.waiting.contains(&crx_slot), "{synced:?}");
     let pending = journal.lock().pending_of("p");
     assert_eq!(pending.len(), 1);
-    assert!(pending[0].crx);
-    assert_eq!(pending[0].path, crx_slot);
+    assert!(pending[0].crx && pending[0].path == crx_slot);
     assert_eq!(pending[0].expected_id.as_deref(), Some(crx_id.as_str()));
+
+    let loaded_at = format!("/profiles/A/Extensions/{crx_id}/1.0");
+    engine
+        .installed
+        .lock()
+        .insert("A".into(), vec![(crx_id.clone(), loaded_at)]);
+    extensions::settle_late(&journal, "A", &crx_slot, Some(&crx_id)).unwrap();
+    let after = sync();
+    assert!(after.problems.is_empty(), "{after:?}");
+    assert_eq!(calls(&engine, "A", extensions::UNINSTALL), 1);
+    assert_eq!(calls(&engine, "A", extensions::INSTALL), 1);
+    assert!(!engine.ids("A").contains(&crx_id));
+    let owned = journal.lock().of("p");
+    assert_eq!(owned.len(), 1);
+    assert!(!owned[0].crx && owned[0].id != crx_id);
+    assert!(journal.lock().pending_of("p").is_empty());
 }
 
 #[test]
