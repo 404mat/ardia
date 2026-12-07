@@ -16,10 +16,12 @@ role=banner masthead with delegated click and mouse listeners on the root, body,
 header rendered into a short full-width React root, SvelteKit's display:contents mount, and controls a press must
 keep (a button, a link, text, a role=slider, a full-width scrubber with its own pointerdown, a touch-action:none
 track, a narrow wrapper with a mousedown listener, a display:contents wrapper with one, a page top whose html or
-body has its own listener). For each case it asks test.pageWindowDrag, which runs the same page script and Blink
-listener check a real press runs, at page zooms from 75 % to 150 %. It fails unless each zoom took effect and one
-of them made the page's clientWidth round above its true width. The window, band and layout checks around it need
-a real mouse in an active window and aren't covered. Prints one JSON line per case.
+body has its own listener, a blank child of a touch-action:none body with its own pointerdown, and html and body
+hit directly with touch-action:none, which keeps the press, or pan-x pan-y, which doesn't). For each case it asks
+test.pageWindowDrag, which runs the same page script and Blink listener check a real press runs, at page
+zooms from 75 % to 150 %. It fails unless each zoom took effect and one of them made the page's clientWidth round
+above its true width. The window, band and layout checks around it need a real mouse in an active window and
+aren't covered. Prints one JSON line per case.
 Exits 0 when every case answers as expected, 1 when any doesn't, and 2 on a usage error. macOS only.`;
 
 const parsed = (() => {
@@ -88,6 +90,20 @@ const PAGES = {
 <script>${delegate("window")}${delegate("document")}for (const type of ["click", "mouseup", "pointerup"]) document.body.addEventListener(type, () => {});</script>`,
   touchroot: `<!doctype html><meta charset=utf-8><title>touchroot</title><style>html,body{touch-action:none}body{margin:0;padding-top:80px}</style><main style="height:2000px"></main>
 <script>${delegate("window")}${delegate("document")}</script>`,
+  touchpage: page("touchpage",
+    "body{touch-action:none}header{height:54px}",
+    "<header id=touchgap></header>",
+    ""),
+  panroot: page("panroot",
+    "html,body{touch-action:pan-x pan-y}header{height:54px}",
+    "<header id=pangap></header>",
+    ""),
+  panhtml: `<!doctype html><meta charset=utf-8><title>panhtml</title><style>html{touch-action:pan-x pan-y}body{margin:0;margin-top:80px}</style><main style="height:2000px"></main>
+<script>${delegate("window")}${delegate("document")}for (const type of ["click", "mouseup", "pointerup"]) document.documentElement.addEventListener(type, () => {});</script>`,
+  panbody: `<!doctype html><meta charset=utf-8><title>panbody</title><style>html,body{touch-action:pan-x pan-y}body{margin:0;padding-top:80px}</style><main style="height:2000px"></main>
+<script>${delegate("window")}${delegate("document")}for (const type of ["click", "mouseup", "pointerup"]) document.body.addEventListener(type, () => {});</script>`,
+  touchhtml: `<!doctype html><meta charset=utf-8><title>touchhtml</title><style>html{touch-action:none}body{margin:0;margin-top:80px}</style><main style="height:2000px"></main>
+<script>${delegate("window")}${delegate("document")}</script>`,
   roottop: page("roottop",
     "body{margin-top:80px}",
     "",
@@ -117,6 +133,11 @@ const CASES = [
   ["bodytop", "body", false, "blank page top on a body with its own listeners"],
   ["bodyclick", "body", true, "blank page top on a body with only click and release listeners (a boxed layout's gutter)"],
   ["touchroot", "body", false, "blank page top on a body with touch-action:none"],
+  ["touchpage", "#touchgap", false, "blank child of a body with touch-action:none and its own pointerdown (a whole-page canvas)"],
+  ["panroot", "#pangap", true, "blank header under html and body with touch-action:pan-x pan-y (pinch zoom off) and delegated listeners"],
+  ["panhtml", "html", true, "blank page top on html with touch-action:pan-x pan-y and only click and release listeners"],
+  ["panbody", "body", true, "blank page top on a body with touch-action:pan-x pan-y and only click and release listeners"],
+  ["touchhtml", "html", false, "blank page top on html with touch-action:none"],
   ["roottop", "html", true, "blank page top on html, listeners only on body, document and window"],
 ];
 
