@@ -2,10 +2,54 @@ import CoreGraphics
 import Foundation
 
 public enum KeyboardVisibilityRules {
+  public static let offerGap: CGFloat = 10
+  public static let offerHorizontalMargin: CGFloat = 16
+  public static let offerTopMargin: CGFloat = 8
+  public static let offerMinWidth: CGFloat = 112
+  public static let offerMinHeight: CGFloat = 40
+  public static let offerMaxHeight: CGFloat = 52
+  public static let offerClearance: CGFloat = offerGap + offerMaxHeight
+  public static let saveBannerHorizontalMargin: CGFloat = 12
+  public static let saveBannerMaxWidth: CGFloat = 396
+  public static let saveBannerTopGap: CGFloat = 8
+
   public static func isVisible(endFrameInWindow: CGRect, windowBounds: CGRect) -> Bool {
     guard !endFrameInWindow.isNull, !endFrameInWindow.isEmpty, !windowBounds.isEmpty else { return false }
     let overlap = endFrameInWindow.intersection(windowBounds)
     return !overlap.isNull && overlap.height > 1
+  }
+
+  public static func bottomOverlap(endFrameInView: CGRect, viewBounds: CGRect) -> CGFloat {
+    guard !endFrameInView.isNull, !endFrameInView.isEmpty, !viewBounds.isEmpty else { return 0 }
+    let overlap = endFrameInView.intersection(viewBounds)
+    guard !overlap.isNull, overlap.height > 1 else { return 0 }
+    return max(0, viewBounds.maxY - overlap.minY)
+  }
+
+  public static func offerPillFrame(
+    fittingSize: CGSize,
+    viewBounds: CGRect,
+    keyboardOverlap: CGFloat,
+    safeBottom: CGFloat,
+    obscuredBottom: CGFloat,
+    safeTop: CGFloat
+  ) -> CGRect? {
+    let availableWidth = max(0, viewBounds.width - offerHorizontalMargin * 2)
+    guard availableWidth >= offerMinWidth else { return nil }
+    let width = min(max(ceil(fittingSize.width), offerMinWidth), availableWidth)
+    let height = min(max(ceil(fittingSize.height), offerMinHeight), offerMaxHeight)
+    let bottomAnchor = keyboardOverlap > 0 ? keyboardOverlap : max(safeBottom, obscuredBottom)
+    let y = viewBounds.height - bottomAnchor - offerGap - height
+    guard y >= safeTop + offerTopMargin else { return nil }
+    let x = floor((viewBounds.width - width) / 2)
+    return CGRect(x: x, y: y, width: width, height: height)
+  }
+
+  public static func saveBannerFrame(fittingHeight: CGFloat, viewBounds: CGRect, safeTop: CGFloat) -> CGRect {
+    let width = min(max(0, viewBounds.width - saveBannerHorizontalMargin * 2), saveBannerMaxWidth)
+    let x = floor((viewBounds.width - width) / 2)
+    let y = safeTop + saveBannerTopGap
+    return CGRect(x: x, y: y, width: width, height: ceil(fittingHeight))
   }
 }
 
@@ -18,6 +62,7 @@ public final class PageEditingState {
   public static let shared = PageEditingState()
 
   public private(set) var isKeyboardVisible = false
+  public private(set) var keyboardScreenFrame: CGRect = .null
 
   private init() {
     let center = NotificationCenter.default
@@ -37,20 +82,24 @@ public final class PageEditingState {
       isKeyboardVisible = true
       return
     }
+    keyboardScreenFrame = screenFrame
     if let window = Self.activeWindow {
       let inWindow = window.convert(screenFrame, from: nil)
       isKeyboardVisible = KeyboardVisibilityRules.isVisible(endFrameInWindow: inWindow, windowBounds: window.bounds)
     } else {
       isKeyboardVisible = screenFrame.height > 1
     }
+    if !isKeyboardVisible { keyboardScreenFrame = .null }
   }
 
   @objc private func keyboardWillHide(_ note: Notification) {
     isKeyboardVisible = false
+    keyboardScreenFrame = .null
   }
 
   public func noteKeyboardHidden() {
     isKeyboardVisible = false
+    keyboardScreenFrame = .null
   }
 
   private static var activeWindow: UIWindow? {

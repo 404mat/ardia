@@ -2337,6 +2337,26 @@
       "detected": false
     },
     {
+      "id": "phone-passwords:focusOffer",
+      "source": "page",
+      "guard": "In-app keyboard password suggestion pill on iPhone. Inside the dedicated ArdiaPasswordFields WKContentWorld, only trusted focusin events on a main-frame HTTPS fillable target (unambiguous username/password pair, password-only field, or login-identifier username-only step-1 field) with a safe same-origin HTTPS form destination post {kind:\"focus\"} to ardiaLoginReport; moving focus off the target, blurring into an iframe, or pagehide posts {kind:\"blur\"}. PageLoginReports drops any message whose frameInfo is not the main frame, whose world is not ArdiaPasswordFields, or whose sender is not https. LoginFocusReport.parse accepts only a single-key {kind:\"focus\"} or {kind:\"blur\"} dictionary and drops every other shape and shared hostile string. PageLoginOffers checks that no fill is in progress, a live PhoneLoginSession exists, the sender's WKSecurityOrigin equals the tab's committed canonical origin (RequestedOrigin.canonical, LoginOrigin.fillable), and PageLoginOfferTarget matches the shown, unparked, resting, foreground-active, secure committed document before charging LoginFocusBudget (at most 20 focus reports per 10 s per tab and document; blur never charges). Exact-origin rows are read asynchronously from the encrypted mirror (never prompting Face ID) and re-verified against the host generation and target before presenting the native PageLoginOfferButton capsule above the keyboard (hidden if KeyboardVisibilityRules.offerPillFrame finds insufficient room above the keyboard). Tapping a suggestion verifies the captured page identity and runs PagePasswordAttempt preflight; username-only step-1 fields write only the displayed username via commitUsername after re-checking the current shelf (never opening the password key), while pair and password-only fields require Face ID/passcode authentication, VaultLock verification and isolated-world commit. Keyboard dismissal, swipe-down, navigation, tab change, parking, pinch, resigning active, backgrounding, protected-data loss or PhoneLogins.changed clears the pill immediately.",
+      "checks": [
+        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#PageLoginReports",
+        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#commitUsername",
+        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginFocusOffer.swift#parse",
+        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginFocusOffer.swift#charge",
+        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginFocusOffer.swift#make",
+        "packages/phone/ios/PageLoginOffer.swift#heard",
+        "packages/phone/ios/PageLoginOffer.swift#matches",
+        "packages/phone/ios/PageLoginSaveBanner.swift#present",
+        "packages/phone/ios/PageViewPasswords.swift#fillPassword",
+        "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginFocusOfferTests.swift#focusReportParsesOnlyExactFocusAndBlurPayloads",
+        "apps/phone/scripts/page-login-script.test.mjs#ios tracker reports focus and blur only for trusted HTTPS fillable login fields",
+        "apps/phone/scripts/page-login-script.test.mjs#ios tracker supports 2-step username-only and password-only forms while ignoring generic text fields"
+      ],
+      "detected": false
+    },
+    {
       "id": "android-logins:synced-record",
       "source": "sync",
       "guard": "A desktop login reaches the Android in-app fill index only from the native sync view, never through React Native, and only while one owner (LoginStore) allows it by its rule table: the switch is on, the screen lock and this activation's key pair are ready, and the view is the current one for the confirmed sync connection. Nothing is decrypted ahead of time: the index keeps the sealed value as the desktop wrote it. LoginRows.eligible admits a row only when its origin is a canonical https origin that serializes back unchanged (the companion's fillableOrigin rule, driven by the same fixture list as companion.test.ts), its username fits 512 JSON-escaped bytes (any characters the companion emits, so no budgeted row is dropped; the picker shows hidden characters as U+FFFD and the fill message escapes them), its record id matches, and its seal is Base64 of at most 8,192 characters; at most 5,000 rows and 4 MiB of escaped origin, username and seal, in the companion's order (LoginIndexTest runs one mixed list through the companion's own viewLogins and then through Kotlin). The same checks (LoginRows.within) and the content digest run again whenever the index is read back, before a good state is trusted; a damaged index or key file under a good state is revoked and activated again. The shared hostile list runs through the guard and is checked at the index in LoginStoreTest and LoginOriginTest",
