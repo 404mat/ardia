@@ -291,7 +291,6 @@ test("lab host aliases come from the caller, never from the repo", () => {
   }
 });
 
-
 test("Linux VM pins regenerated clone keys, quotes spaced paths, and keeps status read-only", () => {
   const root = mkdtempSync(join(scratch, "vm space-"));
   const bin = join(root, "bin");
@@ -302,13 +301,30 @@ test("Linux VM pins regenerated clone keys, quotes spaced paths, and keeps statu
   mkdirSync(join(home, ".ssh"), { recursive: true });
   mkdirSync(pins);
   const env = { HOME: home, PATH: `${bin}:${process.env.PATH}`, ARDIA_LAB_ROOT: root, ARDIA_LAB_VM_KEY: join(root, "key space"), ARDIA_LAB_LINUX_VM: "lab" };
-  writeFileSync(join(bin, "tart"), `#!/bin/bash
-printf '%s\\n' "$*" >>"${calls}"
-case "$1" in
-  list) echo '[{"Name":"lab","State":"running"}]' ;;
-  ip) echo 127.0.0.1 ;;
-  exec) if [ "$3" = cat ]; then echo 'ssh-ed25519 AAAA guest'; else exit 0; fi ;;
-esac
+  const guest = join(root, "guest");
+  mkdirSync(join(guest, "etc/ssh"), { recursive: true });
+  const seed = join(root, "seed");
+  const generated = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", seed]);
+  assert.equal(generated.status, 0, generated.stderr?.toString());
+  const seedKey = readFileSync(`${seed}.pub`, "utf8").split(" ")[1];
+  writeFileSync(join(bin, "tart"), `#!/usr/bin/env python3
+import pathlib, shlex, subprocess, sys
+args = sys.argv[1:]
+guest = ${JSON.stringify(guest)}
+with open(${JSON.stringify(calls)}, "a") as log:
+    log.write(" ".join(args) + "\\n")
+if args[0] == "list":
+    print('[{"Name":"lab","State":"running"}]')
+elif args[0] == "ip":
+    print("127.0.0.1")
+elif args[0] == "exec":
+    if args[2] == "cat":
+        print(pathlib.Path(guest + "/etc/ssh/ssh_host_ed25519_key.pub").read_text())
+    else:
+        command = args[-1].replace("/etc/ssh/", shlex.quote(guest + "/etc/ssh") + "/")
+        command = command.replace("ssh-keygen -A", "ssh-keygen -A -f " + shlex.quote(guest))
+        command = command.replace("(systemctl restart ssh || systemctl restart sshd)", "true")
+        sys.exit(subprocess.run(["bash", "-c", command]).returncode)
 `);
   chmodSync(join(bin, "tart"), 0o755);
   writeFileSync(join(bin, "ssh"), `#!/bin/bash
@@ -319,14 +335,22 @@ printf '%s\\n' "$@" >>"${calls}"
   assert.equal(status.status, 0, status.stderr);
   assert.equal(JSON.parse(status.stdout).ssh, false);
   assert.doesNotMatch(readFileSync(calls, "utf8"), /exec/);
-  writeFileSync(join(pins, "lab.regenerate"), "");
-  const connect = run("linux-vm.sh", ["ssh", "true"], env);
-  assert.equal(connect.status, 0, connect.stderr);
+  const keys = [];
+  for (const vm of ["lab", "lab2"]) {
+    for (const suffix of ["", ".pub"]) writeFileSync(join(guest, `etc/ssh/ssh_host_ed25519_key${suffix}`), readFileSync(`${seed}${suffix}`));
+    writeFileSync(join(pins, `${vm}.regenerate`), "");
+    const connect = run("linux-vm.sh", ["ssh", "true"], { ...env, ARDIA_LAB_LINUX_VM: vm });
+    assert.equal(connect.status, 0, connect.stderr);
+    const pinned = readFileSync(join(pins, vm), "utf8").trim().split(" ");
+    assert.deepEqual(pinned.slice(0, 2), [vm, "ssh-ed25519"]);
+    assert.notEqual(pinned[2], seedKey);
+    keys.push(pinned[2]);
+    assert.ok(!existsSync(join(pins, `${vm}.regenerate`)));
+  }
+  assert.notEqual(keys[0], keys[1]);
   const log = readFileSync(calls, "utf8");
   assert.ok(log.indexOf("ssh-keygen -A") < log.indexOf("cat /etc/ssh/ssh_host_ed25519_key.pub"));
   assert.match(log, /UserKnownHostsFile="/);
-  assert.equal(readFileSync(join(pins, "lab"), "utf8"), "lab ssh-ed25519 AAAA\n");
-  assert.ok(!existsSync(join(pins, "lab.regenerate")));
   const config = join(home, ".ssh/config");
   writeFileSync(config, "ServerAliveInterval 17\nHost *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n");
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -341,4 +365,26 @@ printf '%s\\n' "$@" >>"${calls}"
     assert.ok(effective.stdout.includes(`identityfile ${env.ARDIA_LAB_VM_KEY}`));
     assert.equal((readFileSync(config, "utf8").match(/Host linux-vm/g) ?? []).length, 1);
   }
+  const deadline = spawnSync("python3", ["-I", "-c", `import pathlib, subprocess, tempfile, sys, time
+from unittest.mock import patch
+source = pathlib.Path(sys.argv[1]).read_text().split("<<'PIN'\\n", 1)[1].split('\\nPIN', 1)[0]
+clock = [0]
+budgets = []
+def run(args, **kwargs):
+    budgets.append(kwargs['timeout'])
+    if len(budgets) == 1:
+        clock[0] += 5
+        return subprocess.CompletedProcess(args, 1, '', '')
+    clock[0] += kwargs['timeout']
+    raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+with tempfile.TemporaryDirectory() as scratch, patch.object(sys, 'argv', ['pin', 'lab', scratch + '/pin']), patch.object(time, 'monotonic', lambda: clock[0]), patch.object(time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds)), patch.object(subprocess, 'run', run):
+    try:
+        exec(compile(source, 'pin', 'exec'))
+    except SystemExit as error:
+        assert '120 s' in str(error)
+assert budgets == [120, 113], budgets
+assert clock[0] == 120
+print('PASS injected clock: 5s lookup + 2s sleep leaves 113s; blocked lookup expires at total 120s')
+`, join(here, "linux-vm.sh")], { encoding: "utf8" });
+  assert.equal(deadline.status, 0, deadline.stderr);
 });
