@@ -55,19 +55,86 @@ mod rollback_tests;
 mod settle_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod theme_bell_tests;
 
+use std::ops::ControlFlow;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Weak};
+use std::task::Poll;
+
+use ardia_state::{BrowserState, BrowserStore, Interest, Subscription, Topics, WindowId};
+use futures::task::AtomicWaker;
+use gpui::WindowAppearance;
 
 pub use manager::{Manager, ManagerConfig};
 
 use crate::coordinator::AppCoordinator;
 
-pub const THEME_CHECK: Duration = Duration::from_millis(250);
+pub struct ThemeBell {
+    rung: AtomicBool,
+    waker: AtomicWaker,
+}
 
-static THEME_STALE: AtomicBool = AtomicBool::new(true);
+impl ThemeBell {
+    pub const fn new() -> Self {
+        Self {
+            rung: AtomicBool::new(true),
+            waker: AtomicWaker::new(),
+        }
+    }
+
+    pub fn ring(&self) {
+        self.rung.store(true, Ordering::Release);
+        self.waker.wake();
+    }
+
+    pub async fn rung(&self) {
+        std::future::poll_fn(|task| {
+            self.waker.register(task.waker());
+            if self.rung.swap(false, Ordering::AcqRel) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    pub fn take_ring(&self) -> bool {
+        self.rung.swap(false, Ordering::AcqRel)
+    }
+}
+
+impl Default for ThemeBell {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub fn watch_theme(
+    cx: &mut gpui::App,
+    bell: Arc<ThemeBell>,
+    mut push: impl FnMut(&mut gpui::AsyncApp) -> ControlFlow<()> + 'static,
+) {
+    cx.spawn(async move |cx| {
+        loop {
+            bell.rung().await;
+            if push(cx).is_break() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+pub fn ring_on_theme_changes(store: &BrowserStore, bell: &Arc<ThemeBell>) -> Subscription {
+    let bell = Arc::clone(bell);
+    let topics = Topics::SETTINGS | Topics::PROFILES | Topics::FOCUS | Topics::WINDOWS;
+    store.subscribe(Interest::Topics(topics), move |_| bell.ring())
+}
 
 pub fn create(coordinator: &Arc<AppCoordinator>, data_dir: &Path, scratch: bool) -> Arc<Manager> {
     let home = super::folders::home_dir();
@@ -96,18 +163,34 @@ pub fn start_in_background(manager: &Arc<Manager>) {
     }
 }
 
-pub fn window_opened() {
-    THEME_STALE.store(true, Ordering::Release);
+fn plugin_look(
+    state: &BrowserState,
+    appearance: WindowAppearance,
+) -> Option<(WindowId, ardia_ui::look::Look)> {
+    let window = host::browser::focused_window(state, false)?;
+    let look = ardia_ui::look::Look::uncounted(state, window.as_str(), appearance);
+    Some((window, look))
 }
 
-fn focused_palette(
-    coordinator: &AppCoordinator,
-    cx: &gpui::App,
-) -> Option<(ardia_shell::ThemePalette, bool)> {
-    let state = coordinator.store().snapshot();
-    let window = host::browser::focused_window(&state, false)?;
-    let look = ardia_ui::look::Look::new(&state, window.as_str(), cx.window_appearance());
-    Some((ardia_ui::shell_widgets::shell_palette(&look.p), look.dark))
+struct Pushed {
+    manager: Weak<Manager>,
+    window: WindowId,
+    look: ardia_ui::look::Look,
+}
+
+impl Pushed {
+    fn covers(
+        &self,
+        manager: &Arc<Manager>,
+        state: &BrowserState,
+        appearance: WindowAppearance,
+    ) -> bool {
+        std::ptr::eq(self.manager.as_ptr(), Arc::as_ptr(manager))
+            && host::browser::focused_window(state, false).as_ref() == Some(&self.window)
+            && self
+                .look
+                .is_current(state, self.window.as_str(), appearance)
+    }
 }
 
 pub fn install_ui(cx: &mut gpui::App, coordinator: &Arc<AppCoordinator>) {
@@ -123,41 +206,41 @@ pub fn install_ui(cx: &mut gpui::App, coordinator: &Arc<AppCoordinator>) {
         coordinator.config().background || coordinator.config().scratch,
         fired,
     );
+    let bell = Arc::clone(coordinator.theme_bell());
+    let watch = ring_on_theme_changes(coordinator.store(), &bell);
     let watched = Arc::downgrade(coordinator);
-    let watch = coordinator.store().subscribe(
-        ardia_state::Interest::Topics(
-            ardia_state::Topics::SETTINGS
-                | ardia_state::Topics::PROFILES
-                | ardia_state::Topics::FOCUS,
-        ),
-        |_| THEME_STALE.store(true, Ordering::Release),
-    );
-    cx.spawn(async move |cx| {
-        let _watch = watch;
-        let mut appearance = None;
-        loop {
-            cx.background_executor().timer(THEME_CHECK).await;
-            let Some(coordinator) = watched.upgrade() else {
-                break;
+    let mut pushed: Option<Pushed> = None;
+    watch_theme(cx, bell, move |cx| {
+        let _watch = &watch;
+        let Some(coordinator) = watched.upgrade() else {
+            return ControlFlow::Break(());
+        };
+        let Some(manager) = coordinator.plugins_v3() else {
+            return if coordinator.is_shutting_down() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
             };
-            if coordinator.is_shutting_down() {
-                break;
-            }
-            let Some(manager) = coordinator.plugins_v3() else {
-                continue;
-            };
-            if !manager.has_running() {
-                continue;
-            }
-            let now = cx.update(|cx| cx.window_appearance());
-            let changed = appearance.replace(now) != Some(now);
-            if !(changed || THEME_STALE.swap(false, Ordering::AcqRel)) {
-                continue;
-            }
-            if let Some((palette, dark)) = cx.update(|cx| focused_palette(&coordinator, cx)) {
-                manager.set_theme(palette, dark);
-            }
+        };
+        if !manager.has_running() {
+            return ControlFlow::Continue(());
         }
-    })
-    .detach();
+        let state = coordinator.store().snapshot();
+        let appearance = cx.update(|cx| cx.window_appearance());
+        if pushed
+            .as_ref()
+            .is_some_and(|last| last.covers(&manager, &state, appearance))
+        {
+            return ControlFlow::Continue(());
+        }
+        if let Some((window, look)) = plugin_look(&state, appearance) {
+            manager.set_theme(ardia_ui::shell_widgets::shell_palette(&look.p), look.dark);
+            pushed = Some(Pushed {
+                manager: Arc::downgrade(&manager),
+                window,
+                look,
+            });
+        }
+        ControlFlow::Continue(())
+    });
 }

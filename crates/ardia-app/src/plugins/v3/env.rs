@@ -47,6 +47,8 @@ pub trait V3Env: Send + Sync {
 
     fn changed(&self);
 
+    fn theme_stale(&self) {}
+
     fn toast(&self, title: &str, message: &str);
 
     fn engine_call(&self, _profile: &str, _service: &str, _args: Value, done: Done) {
@@ -345,6 +347,10 @@ impl V3Env for CoordinatorV3Env {
         });
     }
 
+    fn theme_stale(&self) {
+        self.with(|c| c.theme_stale());
+    }
+
     fn engine_call(&self, profile: &str, service: &str, args: Value, done: Done) {
         let Some(coordinator) = self.coordinator.upgrade() else {
             return done(Err("Ardia is closing".into()));
@@ -378,8 +384,8 @@ impl V3Env for CoordinatorV3Env {
 
     fn theme_overlay(&self, overlay: Option<ardia_theme::plugin_overlay::Overlay>) {
         if ardia_theme::plugin_overlay::set_overlay(overlay) {
-            super::window_opened();
             self.with(|c| {
+                c.theme_stale();
                 c.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
                 c.wake();
             });

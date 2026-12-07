@@ -562,6 +562,7 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
         move || plugins.upgrade().and_then(|c| c.plugin_service()),
         move || {
             if let Some(c) = signal.upgrade() {
+                c.theme_stale();
                 c.signal.emit(HostTopics::PLUGINS);
             }
         },

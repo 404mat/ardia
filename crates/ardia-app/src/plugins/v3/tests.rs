@@ -1142,6 +1142,116 @@ fn closing_waits_for_no_plugin_that_is_still_starting() {
     *world.env.stall.lock() = None;
 }
 
+fn accent(hue: f32) -> ardia_shell::ThemePalette {
+    ardia_shell::ThemePalette::default().with("accent", gpui::hsla(hue, 0.5, 0.5, 1.0))
+}
+
+fn start_during_theme_changes(started: f32, during: &[(f32, bool)]) -> (World, Value) {
+    let world = World::new();
+    world.plugin(
+        "late",
+        manifest("late", json!({ "tabs": true })),
+        &[(
+            "main.ts",
+            r#"
+import { active } from "ardia/tabs";
+import { changed } from "ardia/theme";
+import { set } from "ardia/storage";
+changed.on((theme) => set("revision", theme.revision));
+active();
+"#,
+        )],
+    );
+    assert_eq!(
+        world.manager.set_grant("late", AccessToggle::Enabled, true),
+        Ok(true)
+    );
+    assert!(world.manager.set_theme(accent(started), false));
+
+    *world.env.stall.lock() = Some("ardia-plugin-late".to_owned());
+    let manager = Arc::clone(&world.manager);
+    let starting = std::thread::spawn(move || manager.enable("late"));
+    let deadline = Instant::now() + WAIT;
+    while !world.env.stalled.load(Ordering::Acquire) {
+        assert!(
+            Instant::now() < deadline,
+            "main never reached the slow call"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for (hue, dark) in during {
+        assert!(world.manager.set_theme(accent(*hue), *dark));
+    }
+    *world.env.stall.lock() = None;
+    starting.join().unwrap().expect("the plugin starts");
+    let heard = world.wait_for_storage("late", "revision");
+    (world, heard)
+}
+
+#[test]
+fn a_plugin_starting_during_a_theme_change_joins_with_the_newer_palette() {
+    let (world, heard) = start_during_theme_changes(0.1, &[(0.7, true)]);
+    assert_eq!(
+        world.manager.runtime_palette("late").as_deref(),
+        Some(&accent(0.7)),
+        "a runtime that joined mid theme change kept the palette it started with"
+    );
+    assert_eq!(heard, json!(2), "the plugin never heard the newer theme");
+}
+
+#[test]
+fn a_plugin_starting_while_the_theme_changes_and_comes_back_hears_the_last_revision() {
+    let (world, heard) = start_during_theme_changes(0.1, &[(0.7, true), (0.1, false)]);
+    assert_eq!(
+        world.manager.runtime_palette("late").as_deref(),
+        Some(&accent(0.1))
+    );
+    assert_eq!(
+        heard,
+        json!(3),
+        "a theme that changed and came back during startup left the plugin on the middle one"
+    );
+}
+
+#[test]
+fn concurrent_theme_changes_take_one_revision_each_and_keep_the_palette_in_step() {
+    let world = World::new();
+    let changes = Arc::new(AtomicUsize::new(0));
+    let writers: Vec<_> = (0..8)
+        .map(|writer| {
+            let manager = Arc::clone(&world.manager);
+            let changes = Arc::clone(&changes);
+            std::thread::spawn(move || {
+                for round in 0..250 {
+                    let hue = ((writer * 250 + round) % 7) as f32 / 7.0;
+                    if manager.set_theme(accent(hue), round % 2 == 0) {
+                        changes.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    let (theme, palette, revision) = world.manager.theme_snapshot();
+    assert_eq!(
+        theme.revision,
+        changes.load(Ordering::Relaxed) as u64,
+        "two theme changes shared a revision"
+    );
+    assert_eq!(
+        revision, theme.revision,
+        "the pushed palette and the theme carry different revisions"
+    );
+    let palette = palette.expect("a palette was pushed");
+    assert_eq!(
+        super::manager::theme_info(&palette, theme.dark, theme.revision),
+        theme,
+        "the pushed palette and the theme drifted apart"
+    );
+}
+
 #[gpui::test]
 fn replacing_a_dock_panel_keeps_one_view_mounted(cx: &mut TestAppContext) {
     let runtime = ardia_shell::ShellRuntime::spawn(ardia_shell::RuntimeConfig::memory(

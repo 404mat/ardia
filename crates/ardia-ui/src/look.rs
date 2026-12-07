@@ -420,15 +420,29 @@ fn shown_profile(state: &BrowserState, window: &str) -> Option<Arc<Profile>> {
 
 impl Look {
     pub fn new(state: &BrowserState, window: &str, appearance: WindowAppearance) -> Self {
+        Look::built(state, window, appearance, true)
+    }
+
+    pub fn uncounted(state: &BrowserState, window: &str, appearance: WindowAppearance) -> Self {
+        Look::built(state, window, appearance, false)
+    }
+
+    fn built(
+        state: &BrowserState,
+        window: &str,
+        appearance: WindowAppearance,
+        counted: bool,
+    ) -> Self {
         let key = LookKey::of(state, window, appearance);
         let theme = state.theme(window, key.system_dark, key.increase_contrast);
-        if theme.custom.is_some()
+        if counted
+            && theme.custom.is_some()
             && theme.roles.go_button
                 != ardia_theme::theme_file::base_roles(theme.roles.dark).go_button
         {
             ardia_telemetry::counts::count("theme_go_button_tints");
         }
-        Look::with_theme(state, key, theme)
+        Look::with_theme(state, key, theme, counted)
     }
 
     pub fn of_profile(&self, state: &BrowserState, profile: &ProfileId) -> Rc<Look> {
@@ -446,16 +460,16 @@ impl Look {
                 return Rc::clone(look);
             }
             let theme = state.profile_theme(profile, false, key.system_dark, key.increase_contrast);
-            let look = Rc::new(Look::with_theme(state, key, theme));
+            let look = Rc::new(Look::with_theme(state, key, theme, true));
             looks.insert(profile.clone(), Rc::clone(&look));
             look
         })
     }
 
-    fn with_theme(state: &BrowserState, key: LookKey, theme: Theme) -> Self {
+    fn with_theme(state: &BrowserState, key: LookKey, theme: Theme, counted: bool) -> Self {
         let ink = theme.sidebar_ink();
         let mut look = Look::painted(state, key.clone(), theme);
-        if ink.dark() != look.dark {
+        if counted && ink.dark() != look.dark {
             ardia_telemetry::counts::count("sidebar_ink_flips");
         }
         if ink != look.theme {
