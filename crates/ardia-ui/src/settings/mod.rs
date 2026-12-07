@@ -1962,13 +1962,11 @@ impl SettingsWindowView {
             }
             "settings:keySearch" => self.search_by_keys(window, cx),
             other if other.starts_with("settings:relinkPrograms:") => {
-                if let Some(plugins) = self.host.plugins() {
-                    let plugin = &other["settings:relinkPrograms:".len()..];
-                    if let Err(problem) = plugins.relink_programs(plugin) {
-                        log::debug!("programs for {plugin} weren't relinked: {problem}");
-                    }
-                    cx.notify();
+                let plugin = &other["settings:relinkPrograms:".len()..];
+                if let Err(problem) = self.host.relink_programs(plugin) {
+                    log::debug!("programs for {plugin} weren't relinked: {problem}");
                 }
+                cx.notify();
             }
             "settings:showPluginsFolder" => {
                 if let Some(folder) = self.host.plugin_folder() {

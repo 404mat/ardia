@@ -13,7 +13,7 @@ use gpui::{
 use crate::host::{OfficialPlugin, OfficialPluginState, PluginCommand, PluginDetail, UiHost};
 use crate::msg::Msg;
 use crate::onboarding::setup_code::{self, SetupChoices};
-use crate::plugins::model::{ConsentOwner, PluginPrograms, ProgramsStatus};
+use crate::plugins::model::{PluginPrograms, ProgramsStatus};
 use crate::primitives::controls::{
     ButtonKind, MenuRow, PopUp, PushButton, TextButton, TextLook, Toggle, field_box, popover,
     separator, spinner,
@@ -461,7 +461,6 @@ pub fn official_view(
 
 fn programs_of(view: &SettingsWindowView, name: &str) -> Option<ProgramsStatus> {
     view.host
-        .plugins()?
         .plugin_programs()
         .into_iter()
         .find(|entry| entry.plugin == name)
@@ -955,12 +954,11 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
         ));
     }
     if detail.active && !detail.programs.is_empty() {
-        let entry = view.host.plugins().and_then(|plugins| {
-            plugins
-                .plugin_programs()
-                .into_iter()
-                .find(|e| e.plugin == name)
-        });
+        let entry = view
+            .host
+            .plugin_programs()
+            .into_iter()
+            .find(|e| e.plugin == name);
         let line = entry
             .as_ref()
             .map(programs_text)
@@ -1517,13 +1515,7 @@ pub fn run(
                 subpages::open_detail(view, Some(Detail::Plugin(argument.to_owned())), window, cx);
             }
         }
-        "on" => {
-            if let Some(plugins) = view.host.plugins()
-                && !plugins.turn_on_approved(argument)
-            {
-                plugins.ask_consent(argument, ConsentOwner::Settings);
-            }
-        }
+        "on" => view.host.turn_plugin_on(argument.to_owned()),
         "off" => view.host.turn_plugin_off(argument.to_owned()),
         "access" => {
             if let Some(change) = crate::plugins::disclosure::parse_toggle_command(argument) {
@@ -1594,10 +1586,7 @@ fn install_official(
             .as_ref()
             .is_some_and(|status| !matches!(status, ProgramsStatus::Linking))
     {
-        let _ = view
-            .host
-            .plugins()
-            .map(|plugins| plugins.relink_programs(&name));
+        let _ = view.host.relink_programs(&name);
         return;
     }
     let Some(reply) = view.host.install_official_plugin(name.clone()) else {
@@ -1645,10 +1634,7 @@ fn remove_plugin(
     let title = detail.title.clone();
     let consent = ardia_telemetry::counts::consent_in_scope();
     view.extras.removal_notes.remove(&name);
-    let confirmed = view
-        .host
-        .plugins()
-        .and_then(|plugins| plugins.removal_identity(&name));
+    let confirmed = view.host.plugin_removal_identity(&name);
     let answer = view
         .host
         .confirm_attached(window, cx, removal_question(&detail));
@@ -1659,15 +1645,15 @@ fn remove_plugin(
         }
         let _ = this.update(cx, |view, cx| {
             let removal = match (view.host.plugins(), &confirmed) {
-                (Some(plugins), Some(confirmed)) => {
-                    let removal = plugins.remove_plugin(&name, confirmed);
+                (_, Some(confirmed)) => {
+                    let removal = view.host.remove_confirmed_plugin(&name, confirmed);
                     if removal.removed {
                         ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_removals", 1);
                     }
                     removal
                 }
                 (Some(_), None) => crate::plugins::model::PluginRemoval::default(),
-                (None, _) => {
+                (None, None) => {
                     view.host.plugin_command(&name, PluginCommand::Remove);
                     crate::plugins::model::PluginRemoval {
                         removed: true,

@@ -3337,9 +3337,7 @@ fn buttons_checklist(view: &SettingsWindowView) -> AnyElement {
 
 fn programs_description(view: &SettingsWindowView) -> String {
     let host = view.host.plugins();
-    let any = host
-        .as_ref()
-        .is_some_and(|plugins| !plugins.plugin_programs().is_empty());
+    let any = !view.host.plugin_programs().is_empty();
     let mut text = if any {
         "Commands your plugins put in your terminal.".to_owned()
     } else {
@@ -3353,11 +3351,8 @@ fn programs_description(view: &SettingsWindowView) -> String {
 
 pub fn plugin_program_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
     let p = view.look.p;
-    let Some(plugins) = view.host.plugins() else {
-        return Vec::new();
-    };
     let hover = p.row_hover;
-    plugins
+    view.host
         .plugin_programs()
         .into_iter()
         .map(|entry| {

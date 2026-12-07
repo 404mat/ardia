@@ -20,6 +20,43 @@ use super::{
 };
 
 impl Manager {
+    pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {
+        self.grant(id, toggle, on, None)
+    }
+
+    pub(super) fn grant(
+        &self,
+        id: &str,
+        toggle: AccessToggle,
+        on: bool,
+        reviewed: Option<&str>,
+    ) -> Result<bool, String> {
+        let mut book = self.book.lock();
+        let manifest = self.manifest(id);
+        if on && let Some(reviewed) = reviewed {
+            let matches = |manifest: &super::super::manifest::ManifestV3| {
+                manifest.capability_hash() == reviewed
+            };
+            let on_disk = self
+                .folder(id)
+                .and_then(|dir| discovery::load(&dir, id))
+                .and_then(Result::ok);
+            if !manifest.as_ref().is_some_and(matches) || !on_disk.as_ref().is_some_and(matches) {
+                return Err(super::STALE_REVIEW.to_owned());
+            }
+        }
+        let changed = match manifest {
+            Some(manifest) => book.set(&manifest, toggle, on),
+            None if toggle == AccessToggle::Enabled && !on => book.turn_off(id),
+            None => Ok(false),
+        };
+        drop(book);
+        if changed == Ok(true) {
+            telemetry::note(Event::GrantChanged);
+        }
+        changed
+    }
+
     pub(super) fn watched_paths(&self) -> Vec<String> {
         let mut all = Vec::new();
         for (root, _) in self.roots() {
@@ -137,6 +174,7 @@ impl Manager {
         }
         let _serial = self.lifecycle.lock();
         self.disable_locked(id);
+        self.unlink_programs(id, true);
         let installed = self.roots()[0].0.join(id);
         if installed.is_dir() {
             std::fs::remove_dir_all(&installed).map_err(|error| error.to_string())?;

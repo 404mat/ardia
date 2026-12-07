@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use ardia_shell::{DirectorySource, RuntimeConfig, ShellRuntime, ThemePalette};
 use ardia_telemetry::plugins_v3::{self as telemetry, Event, Failure, Timing};
-use ardia_ui::plugins::disclosure::AccessToggle;
 use ardia_ui::shell_widgets::{WidgetPolicy, plugin_widgets};
 use parking_lot::{Mutex, RwLock};
 
@@ -32,9 +31,13 @@ mod park;
 #[path = "manager_safe.rs"]
 mod safe;
 
-pub use safe::Inspected;
+#[path = "manager_catalog.rs"]
+mod catalog;
+#[path = "manager_delivery.rs"]
+mod delivery;
 
 pub use ops::theme_info;
+pub use safe::Inspected;
 
 pub struct ManagerConfig {
     pub data_dir: PathBuf,
@@ -82,6 +85,9 @@ pub struct Manager {
     safe_mode_wish: Mutex<Option<super::safe_mode::SafeModeWish>>,
     reload_times: Mutex<BTreeMap<String, f64>>,
     hot: Mutex<Option<Arc<super::hot_reload::HotReloader>>>,
+    programs: Arc<super::programs::Linker>,
+    official_installs: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    official_transport: Mutex<Option<Arc<dyn crate::plugins::official::Download>>>,
 }
 
 struct WorkGuard(Arc<Manager>);
@@ -108,6 +114,14 @@ impl Manager {
         };
         let pillar_shared =
             pillars::Shared::new(&config.data_dir, Arc::clone(&env), config.persist_grants);
+        let programs = Arc::new(super::programs::Linker::new(
+            &config.data_dir,
+            config.isolated,
+        ));
+        let official_transport = (!config.isolated).then(|| {
+            Arc::new(crate::plugins::official::HttpDownload)
+                as Arc<dyn crate::plugins::official::Download>
+        });
         Arc::new(Manager {
             config,
             env,
@@ -126,6 +140,9 @@ impl Manager {
             safe_mode_wish: Mutex::new(None),
             reload_times: Mutex::new(BTreeMap::new()),
             hot: Mutex::new(None),
+            programs,
+            official_installs: Mutex::new(BTreeMap::new()),
+            official_transport: Mutex::new(official_transport),
         })
     }
 
@@ -172,6 +189,8 @@ impl Manager {
             .collect();
         self.pillar_shared.reconcile_orphans(keep);
         self.pillar_shared.set_safe(self.refuses_in_safe_mode());
+        self.reconcile_programs_at_start();
+        self.migrate_at_start();
         for id in self.ids() {
             if !self.refuses_in_safe_mode()
                 && self
@@ -185,6 +204,7 @@ impl Manager {
         self.watch_folders();
         self.start_hot_reload();
         self.env.changed();
+        self.upgrade_legacy_officials();
     }
 
     pub fn profiles_changed(&self) {
@@ -351,6 +371,7 @@ impl Manager {
                 .map_err(|problems| problems.join("; "))?;
             (entry.found.dir.clone(), entry.found.source, manifest)
         };
+        let manifest = self.runtime_manifest(id, &dir, manifest)?;
         let effective = {
             let book = self.book.lock();
             let grants = book
@@ -395,7 +416,8 @@ impl Manager {
         } else {
             None
         };
-        let modules = host::modules(&ctx, pillars.as_ref());
+        let mut modules = host::modules(&ctx, pillars.as_ref());
+        modules.extend(self.programs_module(&ctx));
         let widgets = plugin_widgets(&WidgetPolicy {
             tab_viewport: effective.tab_viewport,
             webview_origins: if effective.webview_origins {
@@ -491,6 +513,7 @@ impl Manager {
             pillars.start();
         }
         self.refresh_hot();
+        self.link_programs(id);
         telemetry::note(Event::Enabled);
         telemetry::took(Timing::Enable, started.elapsed());
         Ok(())
@@ -530,52 +553,6 @@ impl Manager {
         telemetry::note(Event::Disabled);
         telemetry::took(Timing::Teardown, started.elapsed());
         true
-    }
-
-    pub fn reload(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let _serial = self.lifecycle.lock();
-        if self.refuses_in_safe_mode() {
-            return Err(super::safe_mode::SAFE_MODE_ON.into());
-        }
-        self.stop_locked(id, false);
-        self.discover_locked();
-        telemetry::note(Event::Reloaded);
-        self.start_or_retire(id)
-    }
-
-    pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {
-        self.grant(id, toggle, on, None)
-    }
-
-    fn grant(
-        &self,
-        id: &str,
-        toggle: AccessToggle,
-        on: bool,
-        reviewed: Option<&str>,
-    ) -> Result<bool, String> {
-        let mut book = self.book.lock();
-        let manifest = self.manifest(id);
-        if on && let Some(reviewed) = reviewed {
-            let matches = |manifest: &ManifestV3| manifest.capability_hash() == reviewed;
-            let on_disk = self
-                .folder(id)
-                .and_then(|dir| discovery::load(&dir, id))
-                .and_then(Result::ok);
-            if !manifest.as_ref().is_some_and(matches) || !on_disk.as_ref().is_some_and(matches) {
-                return Err(STALE_REVIEW.to_owned());
-            }
-        }
-        let changed = match manifest {
-            Some(manifest) => book.set(&manifest, toggle, on),
-            None if toggle == AccessToggle::Enabled && !on => book.turn_off(id),
-            None => Ok(false),
-        };
-        drop(book);
-        if changed == Ok(true) {
-            telemetry::note(Event::GrantChanged);
-        }
-        changed
     }
 
     fn closing(&self) -> bool {

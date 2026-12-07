@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use ardia_telemetry::plugins_v3::{self as telemetry, Event};
+
 use super::super::discovery::{self, Found};
 use super::super::manifest::valid_id;
 use super::super::pillars;
@@ -75,6 +77,7 @@ impl Manager {
 
     pub(super) fn disable_locked(&self, id: &str) -> bool {
         let stopped = self.stop_locked(id, true);
+        self.unlink_programs(id, false);
         if !stopped {
             self.retire_leftovers(id);
         }
@@ -90,8 +93,11 @@ impl Manager {
 
     pub(super) fn start_or_retire(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let started = self.enable_locked(id);
-        if (started.is_err() || !self.is_running(id)) && !self.parks(id) {
-            self.retire_leftovers(id);
+        if started.is_err() || !self.is_running(id) {
+            self.unlink_programs(id, false);
+            if !self.parks(id) {
+                self.retire_leftovers(id);
+            }
         }
         started
     }
@@ -130,5 +136,16 @@ impl Manager {
                 Ok(())
             }
         }
+    }
+
+    pub fn reload(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let _serial = self.lifecycle.lock();
+        if self.refuses_in_safe_mode() {
+            return Err(super::super::safe_mode::SAFE_MODE_ON.into());
+        }
+        self.stop_locked(id, false);
+        self.discover_locked();
+        telemetry::note(Event::Reloaded);
+        self.start_or_retire(id)
     }
 }
