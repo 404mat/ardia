@@ -3073,6 +3073,32 @@
         "crates/ardia-app/src/plugins/v3/pillars.rs#fn stop_live("
       ],
       "detected": false
+    },
+    {
+      "id": "cloud-vault:page-autofill",
+      "source": "page",
+      "guard": "The Cloud Vault plugin fills and saves logins only through its companion extension: the content script asks the companion background with chrome.runtime messages, the background stamps each request with Chrome's own MessageSender facts (sender.url checked against sender.origin, the frame id, and whether the tab is active in the focused window) and caps every field at 4096 characters. The plugin answers only bridge requests whose source is the companion background, only for frame 0 of the focused active tab whose origin equals the ardia/tabs active URL, and only for https pages or loopback http. Queries return names and usernames, never secrets; a fill returns a login only when its saved URL matches the page (exact origin, its www twin, an http-to-https upgrade, or the registrable domain when the user opted in, never across public suffixes), and a fill the plugin starts carries the tab origin it was checked for so a page that navigated meanwhile gets nothing. Captured passwords stay in memory, at most 3, and are wiped on lock",
+      "checks": [
+        "extras/plugins/cloud-vault/ext/relay.js#export function senderOf(",
+        "extras/plugins/cloud-vault/src/bridge.ts#Cloud Vault only answers its companion",
+        "extras/plugins/cloud-vault/src/autofill.ts#export function checkSender(",
+        "extras/plugins/cloud-vault/src/matching.ts#export function matchTier(",
+        "extras/plugins/cloud-vault/ext/autofill.js#message.expectOrigin !== location.origin"
+      ],
+      "detected": false
+    },
+    {
+      "id": "cloud-vault:server-envelopes",
+      "source": "sync",
+      "guard": "Everything the Cloud Vault plugin reads from its server is treated as hostile: the server address must be https (http only on loopback), key settings must be pbkdf2-sha256 with 600000 to 10000000 iterations and a 16 to 64 byte salt, and the wrapped vault key and every item are AES-256-GCM envelopes whose associated data binds the user, item id, version, kind and schema, so a swapped, edited or cross-user envelope fails to open and is set aside as damaged without breaking the rest of the vault, and an item whose version is older than one this device already saw is refused as a rollback",
+      "checks": [
+        "extras/plugins/cloud-vault/src/api.ts#export function checkedServer(",
+        "extras/plugins/cloud-vault/src/crypto.ts#export function validKdf(",
+        "extras/plugins/cloud-vault/src/crypto.ts#export async function openItem(",
+        "extras/plugins/cloud-vault/src/vault.ts#checkRollback(",
+        "extras/plugins/cloud-vault/src/vault.ts#this.damaged.add("
+      ],
+      "detected": false
     }
   ]
 }

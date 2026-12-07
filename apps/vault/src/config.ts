@@ -1,0 +1,45 @@
+export type Config = {
+  port: number;
+  host: string;
+  databaseUrl: string | undefined;
+  secret: string;
+  baseURL: string;
+  allowedOrigins: string[];
+  poolSize: number;
+  migrateOnStart: boolean;
+};
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
+  }
+}
+
+function origins(raw: string | undefined): string[] {
+  return (raw ?? "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter((origin) => /^https?:\/\/[^/\s]+$/.test(origin));
+}
+
+export function readConfig(env: Record<string, string | undefined>): Config {
+  const secret = env.BETTER_AUTH_SECRET ?? "";
+  if (secret.length < 32) throw new ConfigError("BETTER_AUTH_SECRET must be at least 32 characters");
+  const baseURL = env.BETTER_AUTH_URL ?? "";
+  if (!/^https?:\/\/[^/\s]+$/.test(baseURL)) throw new ConfigError("BETTER_AUTH_URL must be an origin like https://vault.ardia.dev");
+  if (!env.DATABASE_URL && !env.PGHOST) throw new ConfigError("set DATABASE_URL or PGHOST, PGUSER, PGPASSWORD and PGDATABASE");
+  const port = Number(env.PORT ?? "3000");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ConfigError("PORT must be a port number");
+  const poolSize = Number(env.VAULT_DB_POOL ?? "10");
+  return {
+    port,
+    host: env.HOST ?? "0.0.0.0",
+    databaseUrl: env.DATABASE_URL || undefined,
+    secret,
+    baseURL,
+    allowedOrigins: origins(env.VAULT_ALLOWED_ORIGINS),
+    poolSize: Number.isInteger(poolSize) && poolSize > 0 && poolSize <= 100 ? poolSize : 10,
+    migrateOnStart: env.VAULT_MIGRATE_ON_START !== "0",
+  };
+}

@@ -1,0 +1,212 @@
+# Cloud Vault: a zero-knowledge password manager on Plugins v3
+
+Cloud Vault is an opt-in Plugins v3 plugin (`extras/plugins/cloud-vault/`) and its sync service
+(`apps/vault/`, deployed from `infra/vault/` on Hexclave). It stores logins, verification codes, cards,
+addresses, secure notes and passkey records, encrypts them on the device with a key derived from the master
+password, and syncs only ciphertext. This spec records what came before, the threat model, the cryptography,
+the sync protocol, the session flow, how the plugin uses Plugins v3, and the deployment.
+
+## 1. What came before
+
+### Luke's password-manager work (`ardia-browser/ardia` #1111, #2971–#2982)
+
+None of it is on `main`. #1111 and every part of the 16-part stack (#2971–#2982, and the later #4045–#4048)
+closed unmerged; `docs/password-managers.md` (1,310 lines, at #2982's head) is the fullest record.
+
+- **#1111** filled logins from 1Password (`op`), Bitwarden (`bw`) and Proton Pass (`pass-cli`) by driving each
+  vendor's CLI from native Swift (`VaultProvider` + `VaultRegistry`, serialized through a `VaultBroker` actor
+  with one lane per manager). Secrets reached CLIs through the environment or stdin, never argv; Touch ID gated
+  fills; saving honoured only trusted submits.
+- **#2971 (1/16) building blocks**: a sealed store and key ring, origin matching on the full Public Suffix List,
+  TOTP parsing, a WebAuthn codec, an EFF-wordlist generator, the iCloud file format and a hardened command runner.
+- **#2972 (2/16) engine**: `VaultBroker` with fill, items, edit, lock, sign-in, store, TOTP and prefetch, the
+  sealed cache and auto-lock policy. **#2973 (3/16)** put the three CLIs in-tree (later moved to plugins).
+- **#2974–#2977 (4–7/16)**: UI kit, JS state (`ardia | none | plugin:<name>` per profile), a five-event page
+  channel whose key badge is drawn natively above the web view (rects from the page clamped as untrusted), the
+  ⌘\ fill menu and the save popover. Nothing fills on page load.
+- **#2978 (8/16) TOTP**: QR or setup key to `otpauth://`, kept native under a random token; SHA-1/256/512,
+  6–8 digits, 5–300 s, HOTP refused, at least 80 bits of secret for a new code.
+- **#2979–#2982 (9–12/16)**: settings, passkeys (ES256, `none` attestation, Touch ID per use), Addresses and
+  Cards (card numbers typed natively, never in JS), and the docs.
+
+Lessons Cloud Vault keeps: secrets never reach page JS beyond the field they fill; https only (http on
+loopback); match tiers exact › same host › `www` › registrable domain, never across a public suffix; every
+lock wipes captured logins; clipboard copies expire; a reply that doesn't parse is an error, never an empty
+vault; the server's copy can be stale or hostile, so merges are by stamp, never blind replaces.
+
+### The Apple Passwords plugin (`ardia-browser/plugins@apple-passwords`, `apple-passwords-restore`)
+
+A manifest 1 plugin made only of `plugin.json` and a README: `"passwordManager": {"fill": "system", "fields":
+["login","oneTimeCode"], "verificationCodeSetup": "system", "passkeys": "system"}`. Ardia drew the key in the
+field and opened macOS's Passwords panel, which authenticated and typed the login itself; no secret ever
+crossed the plugin. It was retired when Ardia was approved for Apple Passwords directly. The `passwordManager`
+contribution survives in the manifest 1/2 path (`crates/ardia-app/src/plugins/manifest.rs`,
+`PasswordManagerSpec`, `tests/fixtures/plugins/password-manager/plugin.json`); Cloud Vault does **not** use it,
+because it is legacy wiring with only `fill: "system"`.
+
+### Ardia's current vault code on `main`
+
+- **Ardia Sync** (`crates/ardia-app/src/sync_engine/vault.rs`, `keys.rs`, `packages/core-rs/crates/ardia-sync-core`)
+  derives keys from 32 bytes of recovery-phrase entropy with HKDF-SHA256 and labelled infos (`file-key`,
+  `password-key`, …), seals files with AES-256-GCM and associated data `MAGIC/chain/scope/file`, pads to 1 KiB,
+  and keeps sealed files in an iCloud folder. The passwords adapter (`adapters/passwords.rs`) syncs Chromium's
+  own saved logins as `pws:` records; `ac_passwords*.cc` and `ac_linux_sync_vault.cc` are the Chromium and Linux
+  glue (`PasswordLoginRevision` = primary key + modified time).
+- **Password app pairing** (`password_app_pairing.rs`) helps the 1Password app pair with its extension.
+- The TypeScript paths the issue named (`apps/browser/src/lib/pluginPasswordManager.ts`,
+  `state/site/passwordManager*.ts`, the settings panes) are gone with the move to GPUI.
+
+Cloud Vault borrows Ardia Sync's shape (HKDF-labelled keys, AES-256-GCM with structured associated data, size
+padding) but uses a password-derived key, because the vault must open on a new device from the master password
+alone and the server is a third party.
+
+## 2. Threat model
+
+**Protects against** a fully compromised server or database (including its operator), network attackers,
+other users, and hostile web pages.
+
+- The server learns: the account email, the KDF salt and iteration count, a hash of the derived *auth key* (useless
+  for decryption), the number of items, each item's id, kind, version, padded size and timestamps, and
+  which sessions exist. It never learns the master password, the vault key, or any item field.
+- A malicious server can withhold data or deny service. It cannot read items, forge or edit them, move an item
+  between ids or users, or roll an item back to an older version this device already saw.
+- Pages see only what is filled into their own fields, and only after a fill the user asked for.
+
+**Out of scope**: malware on the device, a compromised renderer that controls the very page it is on, and
+offline guessing of a weak master password from a stolen database (bounded by PBKDF2 cost; the client refuses
+fewer than 600,000 rounds).
+
+## 3. Cryptography
+
+| Step | Construction |
+| --- | --- |
+| Master key | `PBKDF2-SHA256(NFKC(password), salt16, iterations ≥ 600000) → 32 bytes` |
+| Auth key | `HKDF-SHA256(masterKey, salt, "acv1/auth") → 32 bytes`, sent base64url as the Better Auth password |
+| Wrapping key | `HKDF-SHA256(masterKey, salt, "acv1/wrap") → 32 bytes`, never leaves the device |
+| Vault key | 32 random bytes, `AES-256-GCM(wrapKey, iv96, vaultKey, aad = "acv1|key|<user>|<keyVersion>|1")` |
+| Item | `AES-256-GCM(vaultKey, iv96, pad256(len32 ‖ JSON), aad = "acv1|item|<user>|<item>|<version>|<kind>|1")` |
+| Envelope | `base64url(0x01 ‖ iv ‖ ciphertext ‖ tag)` |
+
+- The server stores the auth key only as Better Auth's scrypt hash of it, so the database holds a hash of a
+  derived value, never the master password. HKDF domain separation means the auth key reveals nothing about
+  the wrapping key.
+- Every envelope has a fresh random 96-bit IV. The associated data binds user, item id, per-item version, kind
+  and schema, so swapping envelopes between items or users, replaying an old version under a new one, or
+  relabelling a login as a note fails authentication (tests: `extras/plugins/cloud-vault/test/crypto.test.ts`).
+- Plaintext is padded to 256-byte blocks (Ardia Sync pads to 1 KiB) to hide small size differences.
+- Lock wipes the vault key buffer and every decrypted item; derived keys are wiped right after use.
+- KDF settings are created at sign-up and stored on the user row, so a new device fetches them
+  (`GET /api/v1/prelogin`) before it can derive anything. Unknown emails get a stable decoy derived with
+  HMAC from the server secret, so prelogin can't enumerate accounts.
+
+**Where crypto runs.** The Plugins v3 QuickJS VM has no WebCrypto and no secure random source. Rather than add a
+host module (and collide with the open Plugins v3 PR #7412) or ship slow pure-JS PBKDF2, the bundled companion
+extension's background service worker runs WebCrypto as a stateless engine (`ext/engine.js`). It holds no keys
+between jobs. Jobs travel as *replies* to the companion's own `crypto.wait` request and results come back with
+`send`, so key material is never broadcast to other bridge clients. The same engine file runs in the Node
+tests, so the tests exercise the exact code the extension runs.
+
+## 4. Sync protocol
+
+Every item row on the server is `(user_id, item_id, kind, version, revision, deleted, data, updated_at)`.
+
+- **Version** counts edits of one item (1, 2, 3 …) and is bound into the envelope's associated data.
+- **Revision** is a per-user counter. Writes lock the user's `vault_cursors` row (`SELECT … FOR UPDATE`), so
+  revisions are handed out in commit order and a reader with `since = n` never misses a later commit.
+- **Pull**: `GET /api/v1/vault/items?since=<cursor>&limit=<n>` returns envelopes and tombstones in revision
+  order with `nextRevision` and `hasMore`.
+- **Optimistic concurrency**: every write names `expectedVersion`. A mismatch returns `409` with the current
+  envelope; nothing is written.
+- **Batch**: `POST /api/v1/vault/sync {since, changes[]}` applies up to 100 changes in one transaction, all or
+  none, then returns what was applied plus everything since `since`.
+- **Tombstones**: delete writes `deleted = true, data = NULL` at a new version and revision, so every device
+  sees it. A tombstone can be revived by a write that expects its version.
+- **Client**: edits are sealed immediately into an encrypted pending queue in plugin storage (offline-safe),
+  pushed with `expectedVersion = baseVersion`. On conflict the newer `updatedAt` wins; a losing local edit is
+  dropped and the panel says so; a winning one is re-sealed on top of the server's version and pushed again (3
+  attempts). An envelope older than the version this device has already seen raises `RollbackError`; one that
+  fails to open is set aside as damaged while the rest of the vault keeps working.
+
+## 5. Sessions (Better Auth)
+
+- `POST /api/auth/sign-up/email {email, password: authKey, name, kdf}`: `kdf` is a Better Auth
+  `additionalFields` entry checked in a `databaseHooks.user.create.before` hook (algorithm, 600,000 to
+  10,000,000 iterations, 16 to 64 byte salt). Passwords must be exactly 43 characters, the length of a
+  base64url auth key, so a raw master password is refused.
+- `POST /api/auth/sign-in/email` returns a session token in `set-auth-token` (bearer plugin). The plugin keeps
+  `{server, token, userId, email}` only in `ardia/secrets` (the keychain), never in plugin storage.
+- `GET /api/auth/get-session` revalidates on start; a `401` forgets the token. `POST /api/auth/sign-out` ends it.
+- `GET /api/v1/vault/devices` lists the account's sessions without tokens; `DELETE /api/v1/vault/devices/:id`
+  revokes one through Better Auth.
+- Sessions last 30 days and refresh daily; cookies are `httpOnly`, `sameSite=strict` and secure on https.
+  Better Auth rate limits sign-in to 5 a minute and sign-up to 5 an hour per address, stored in Postgres.
+
+## 6. Plugin architecture (Plugins v3, manifest 3)
+
+| Capability | Why |
+| --- | --- |
+| `net` | Talk to the Cloud Vault server (vault.ardia.dev or a self-hosted one) |
+| `secrets` | Keep the session token in the keychain |
+| `clipboard` | Copy passwords and codes, and clear them after 30 s if still there |
+| `tabs` | Know the active tab's URL to rank and gate fills |
+| `chrome` | Commands and notifications |
+| `extensions` | The companion: WebCrypto engine and the page fill/save relay |
+
+`storage` (always available) holds only settings and ciphertext. No `scripts`, `process`, `fs`, `cdp`,
+`browser`, `webview` or `privateWindows`: the plugin never appears in private windows.
+
+**Autofill path.** `ext/autofill.js` (top frame only, ISOLATED world, never touches the plugin bridge) shows a
+key button in a closed shadow root when a login field is focused, reacting only to trusted events. It asks the
+companion background with `chrome.runtime.sendMessage`. The background (`ext/relay.js`) stamps the request
+with Chrome's `MessageSender` facts (URL checked against `sender.origin`, frame id, whether the tab is active in
+the focused window) and forwards it with `ardiaPluginBridge.request`. The plugin (`src/bridge.ts`,
+`src/autofill.ts`) refuses anything not sourced from the background, any frame but 0, any unfocused or
+inactive tab, any origin that differs from the `ardia/tabs` active URL, and any non-https page except
+loopback. Queries return titles and usernames only; a fill returns a login only when it matches the page.
+Plugin-started fills (the Fill command) send only an item id; the companion asks for the login itself and the
+page script checks the origin it was issued for before typing. Submitted logins are captured in memory (at
+most 3, wiped on lock) and offered in the panel as Save or Update.
+
+**Panel.** A right dock (`src/panel.tsx`) with sign-in, unlock (masked entry), search, per-site matches, item
+detail (fill, copy username, password, code, card number), an editor with the generator, capture prompts, sync
+status and Lock. All hooks live in the top view because nested function components share its hook list.
+
+**Lifecycle.** The VM has no timers, so the companion sends a `tick` every 15 s; ticks expire crypto jobs,
+clear the clipboard, lock after 15 idle minutes and sync every minute while unlocked.
+
+## 7. Service and deployment
+
+`apps/vault` is Elysia (typed `t.Object` schemas, extra fields refused) with Better Auth mounted at
+`/api/auth/*`, served by `srvx` on Node 26 from a pinned, multi-stage Alpine image that runs as `node`.
+
+- Postgres schema: `migrations/0001_auth.sql` (Better Auth tables plus `kdf` and `rateLimit`, checked against
+  Better Auth's own schema diff in tests) and `0002_vault.sql` (`vault_keys`, `vault_cursors`, `vault_items`,
+  `vault_audit_events`, all `ON DELETE CASCADE` from `user`, with check constraints on kinds, ids, versions,
+  envelope sizes and tombstone shape, and a unique `(user_id, revision)` index). Migrations run under an
+  advisory lock, so several instances can start at once.
+- Every vault query is scoped by `user_id = $1` (asserted in tests). Envelopes must be base64url, version 1 and
+  at least 29 bytes; wrapped keys 40–512 characters. Bodies over 2 MB get `413`; 300 requests a minute per user
+  and 600 per address get `429`. Every response is `Cache-Control: no-store`, `nosniff`, `DENY`, a `none` CSP and
+  HSTS on https. CORS answers only `VAULT_ALLOWED_ORIGINS`. Nothing logs bodies, tokens or secrets.
+- Tests run on an in-memory repository and on PGlite (real Postgres in WebAssembly), so CI needs no database.
+
+**Hexclave topology** (`infra/vault/hexclave.deploy.ts`, group `vault`):
+
+| Service | Type | Notes |
+| --- | --- | --- |
+| `ardia-vault` | serverless, public, port 3000, 2–4 instances | Built from `apps/vault/Dockerfile`; `PG*` env to the database, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=https://vault.ardia.dev` |
+| `ardia-vault-db` | server, private, port 5432, 10 GB volume | `postgres:17.7-alpine` pinned by digest |
+
+Hexclave has no managed Postgres or health-check field, so the database is a `server` service with a volume and
+the image carries a `HEALTHCHECK` on `/healthz`. Two instances give rolling deploys without downtime. Secrets
+`VAULT_BETTER_AUTH_SECRET` and `VAULT_POSTGRES_PASSWORD` must exist in the Hexclave project before the first
+`infra/vault/deploy.sh`; the deploy workflow does not deploy this service, so going live stays a deliberate step.
+
+## 8. Not yet
+
+- Master-password change and vault-key rotation in the client (the server already supports versioned key
+  rotation with `expectedKeyVersion`).
+- Filling WebKit tabs (the companion is a Chromium extension), inline card and address fill, and passkey
+  creation; passkey records are metadata only.
+- Pruning old tombstones, and a full Public Suffix List for the optional site-wide match mode (the built-in list
+  covers common multi-label suffixes and hosting platforms; the default exact-origin mode needs none).

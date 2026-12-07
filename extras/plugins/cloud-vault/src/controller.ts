@@ -1,0 +1,352 @@
+import { VaultApi } from "./api.ts";
+import type { Device, Http } from "./api.ts";
+import { AuthClient } from "./auth.ts";
+import type { SecretStore, Signed } from "./auth.ts";
+import { AutofillBroker } from "./autofill.ts";
+import type { CryptoBackend } from "./backend.ts";
+import { generatePassword } from "./generator.ts";
+import type { GeneratorOptions } from "./generator.ts";
+import { search } from "./items.ts";
+import type { Card, Kind, Login, Summary, VaultItem } from "./items.ts";
+import { parseOrigin } from "./matching.ts";
+import { syncNow } from "./sync.ts";
+import { parseTotp, totpAt } from "./totp.ts";
+import { RollbackError, STATE_KEY, Vault } from "./vault.ts";
+import type { Storage } from "./vault.ts";
+
+export const SETTINGS_KEY = "settings";
+export const DEFAULT_SERVER = "https://vault.ardia.dev";
+export const CLIPBOARD_CLEAR_MS = 30_000;
+export const DEFAULT_IDLE_MINUTES = 15;
+export const SYNC_EVERY_MS = 60_000;
+
+export type Phase = "signedOut" | "locked" | "unlocked";
+export type Settings = { server: string; idleMinutes: number; email: string };
+export type CopyField = "username" | "password" | "totp" | "number" | "code";
+
+export type View = {
+  phase: Phase;
+  server: string;
+  email: string;
+  busy: string | null;
+  error: string | null;
+  notice: string | null;
+  lastSyncAt: number | null;
+  pending: number;
+  damaged: number;
+  captures: { origin: string; username: string; updates: string | null }[];
+};
+
+export type ControllerDeps = {
+  http: Http;
+  backend: CryptoBackend;
+  secrets: SecretStore;
+  storage: Storage;
+  clipboard: { readText(): Promise<string | null>; writeText(text: string): Promise<void> };
+  activeUrl(): string | null;
+  now(): number;
+};
+
+function settingsOf(value: unknown): Settings {
+  const fields = (value ?? {}) as Partial<Settings>;
+  const idle = typeof fields.idleMinutes === "number" && fields.idleMinutes >= 1 && fields.idleMinutes <= 720 ? fields.idleMinutes : DEFAULT_IDLE_MINUTES;
+  return { server: typeof fields.server === "string" && fields.server ? fields.server : DEFAULT_SERVER, idleMinutes: idle, email: typeof fields.email === "string" ? fields.email : "" };
+}
+
+export class Controller {
+  deps: ControllerDeps;
+  settings: Settings = settingsOf(null);
+  api: VaultApi;
+  auth: AuthClient;
+  vault: Vault | null = null;
+  broker: AutofillBroker;
+  busy: string | null = null;
+  error: string | null = null;
+  notice: string | null = null;
+  lastActivity = 0;
+  lastSyncAt: number | null = null;
+  clip: { text: string; at: number } | null = null;
+  listeners = new Set<() => void>();
+
+  constructor(deps: ControllerDeps) {
+    this.deps = deps;
+    this.api = new VaultApi(DEFAULT_SERVER, deps.http);
+    this.auth = new AuthClient(this.api, deps.backend, deps.secrets);
+    this.broker = new AutofillBroker({
+      unlocked: () => this.vault?.unlocked ?? false,
+      activeUrl: () => deps.activeUrl(),
+      logins: () => this.vault?.list() ?? [],
+      totp: (item) => this.totpFor(item),
+      markUsed: (id) => this.markUsed(id),
+      now: () => deps.now(),
+    });
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  changed(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {}
+    }
+  }
+
+  get phase(): Phase {
+    if (!this.vault) return "signedOut";
+    return this.vault.unlocked ? "unlocked" : "locked";
+  }
+
+  view(): View {
+    return {
+      phase: this.phase,
+      server: this.settings.server,
+      email: this.settings.email,
+      busy: this.busy,
+      error: this.error,
+      notice: this.notice,
+      lastSyncAt: this.lastSyncAt,
+      pending: this.vault ? Object.keys(this.vault.state.pending).length : 0,
+      damaged: this.vault?.damaged.size ?? 0,
+      captures: this.broker.captures.map(({ origin, username, updates }) => ({ origin, username, updates })),
+    };
+  }
+
+  async run<T>(label: string, work: () => Promise<T>): Promise<T | null> {
+    this.busy = label;
+    this.error = null;
+    this.touch();
+    this.changed();
+    try {
+      return await work();
+    } catch (error) {
+      this.error = error instanceof Error ? error.message : String(error);
+      return null;
+    } finally {
+      this.busy = null;
+      this.changed();
+    }
+  }
+
+  touch(): void {
+    this.lastActivity = this.deps.now();
+  }
+
+  private useServer(server: string): void {
+    this.api = new VaultApi(server, this.deps.http);
+    this.auth = new AuthClient(this.api, this.deps.backend, this.deps.secrets);
+    this.settings.server = this.api.server;
+  }
+
+  async start(): Promise<void> {
+    this.settings = settingsOf(await this.deps.storage.get(SETTINGS_KEY));
+    this.useServer(this.settings.server);
+    const session = await this.auth.restore();
+    if (session) {
+      this.settings.email = session.email;
+      this.vault = await Vault.load(this.deps.backend, this.deps.storage, session.server, session.userId, this.deps.now);
+      if (!this.vault.state.key) await this.endSession();
+    }
+    this.changed();
+  }
+
+  async configure(server: string, idleMinutes = this.settings.idleMinutes): Promise<void> {
+    await this.run("Saving", async () => {
+      if (this.vault) throw new Error("sign out before changing the server");
+      this.useServer(server);
+      this.settings.idleMinutes = settingsOf({ idleMinutes }).idleMinutes;
+      await this.deps.storage.set(SETTINGS_KEY, this.settings);
+    });
+  }
+
+  private async open(signed: Signed, create: boolean): Promise<void> {
+    this.settings.email = signed.session.email;
+    await this.deps.storage.set(SETTINGS_KEY, this.settings);
+    const vault = await Vault.load(this.deps.backend, this.deps.storage, signed.session.server, signed.session.userId, this.deps.now);
+    const record = create ? null : await this.api.getKey();
+    if (record) {
+      await vault.adoptKey(record, signed.keys);
+    } else {
+      const made = await vault.create(signed.keys, signed.kdf);
+      const keyVersion = await this.api.putKey(0, made.wrappedKey);
+      if (vault.state.key) vault.state.key.keyVersion = keyVersion;
+      await vault.persist();
+    }
+    this.vault = vault;
+    await this.syncQuietly();
+  }
+
+  signUp(email: string, password: string): Promise<void | null> {
+    return this.run("Creating your vault", async () => this.open(await this.auth.signUp(email, password), true));
+  }
+
+  signIn(email: string, password: string): Promise<void | null> {
+    return this.run("Signing in", async () => this.open(await this.auth.signIn(email, password), false));
+  }
+
+  unlock(password: string): Promise<void | null> {
+    return this.run("Unlocking", async () => {
+      if (!this.vault) throw new Error("sign in first");
+      await this.vault.unlock(password);
+      await this.syncQuietly();
+    });
+  }
+
+  lock(): void {
+    this.vault?.lock();
+    this.broker.clear();
+    this.notice = null;
+    void this.clearClipboard(true);
+    this.changed();
+  }
+
+  private async endSession(): Promise<void> {
+    this.vault?.lock();
+    this.broker.clear();
+    await this.deps.storage.set(STATE_KEY, null);
+    this.vault = null;
+    await this.auth.signOut();
+  }
+
+  signOut(): Promise<void | null> {
+    return this.run("Signing out", () => this.endSession());
+  }
+
+  async syncQuietly(): Promise<void> {
+    if (!this.vault?.unlocked) return;
+    try {
+      const report = await syncNow(this.vault, this.api);
+      this.lastSyncAt = this.deps.now();
+      const remoteWins = report.resolutions.filter((resolution) => resolution.kept === "remote").length;
+      if (remoteWins > 0) this.notice = `${remoteWins} newer edit${remoteWins === 1 ? "" : "s"} from another device replaced changes made here`;
+    } catch (error) {
+      if (error instanceof RollbackError) this.error = "the server sent an older copy of your vault; Cloud Vault kept this device's copy";
+      else this.error = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  sync(): Promise<void | null> {
+    return this.run("Syncing", () => this.syncQuietly());
+  }
+
+  list(query: string): Summary[] {
+    return this.vault?.unlocked ? search(this.vault.list(), query) : [];
+  }
+
+  item(id: string): VaultItem | null {
+    return this.vault?.items.get(id) ?? null;
+  }
+
+  save(kind: Kind, data: unknown, id?: string): Promise<VaultItem | null> {
+    return this.run("Saving", async () => {
+      if (!this.vault) throw new Error("sign in first");
+      const saved = await this.vault.save(kind, data, id);
+      await this.syncQuietly();
+      return saved;
+    });
+  }
+
+  remove(id: string): Promise<void | null> {
+    return this.run("Deleting", async () => {
+      if (!this.vault) throw new Error("sign in first");
+      await this.vault.remove(id);
+      await this.syncQuietly();
+    });
+  }
+
+  async markUsed(id: string): Promise<void> {
+    const item = this.item(id);
+    if (!this.vault || !item || item.kind !== "login") return;
+    const login = item.data as Login;
+    if (login.lastUsedAt && this.deps.now() - login.lastUsedAt < 24 * 60 * 60 * 1000) return;
+    await this.vault.save("login", { ...login, lastUsedAt: this.deps.now() }, id);
+  }
+
+  async totpFor(item: VaultItem): Promise<string | null> {
+    const setup = item.kind === "login" ? (item.data as Login).totp : undefined;
+    if (!setup) return null;
+    return (await totpAt(this.deps.backend, parseTotp(setup), this.deps.now())).code;
+  }
+
+  async copy(id: string, field: CopyField): Promise<boolean> {
+    const item = this.item(id);
+    if (!item) return false;
+    let text: string | null = null;
+    if (field === "totp") text = await this.totpFor(item);
+    else if (item.kind === "login" && (field === "username" || field === "password")) text = (item.data as Login)[field];
+    else if (item.kind === "card" && (field === "number" || field === "code")) text = (item.data as Card)[field];
+    if (!text) return false;
+    await this.deps.clipboard.writeText(text);
+    this.touch();
+    if (field !== "username") {
+      this.clip = { text, at: this.deps.now() };
+      this.notice = `Copied. The clipboard clears in ${CLIPBOARD_CLEAR_MS / 1000} seconds.`;
+    }
+    this.changed();
+    return true;
+  }
+
+  async clearClipboard(force = false): Promise<void> {
+    const clip = this.clip;
+    if (!clip || (!force && this.deps.now() - clip.at < CLIPBOARD_CLEAR_MS)) return;
+    this.clip = null;
+    try {
+      if ((await this.deps.clipboard.readText()) === clip.text) await this.deps.clipboard.writeText("");
+    } catch {}
+    if (this.notice?.startsWith("Copied")) this.notice = null;
+    this.changed();
+  }
+
+  generate(options: GeneratorOptions = {}): Promise<string> {
+    return generatePassword((count) => this.deps.backend.random(count), options);
+  }
+
+  bestFor(url: string | null): VaultItem | null {
+    if (!url || !this.vault?.unlocked) return null;
+    return this.broker.matches(url)[0]?.item ?? null;
+  }
+
+  saveCapture(origin: string, username: string): Promise<VaultItem | null> {
+    return this.run("Saving login", async () => {
+      const capture = this.broker.takeCapture(origin, username);
+      if (!capture) throw new Error("that login is no longer waiting to be saved");
+      const host = parseOrigin(capture.url)?.host ?? origin;
+      const existing = capture.updates ? this.item(capture.updates) : null;
+      const base = existing?.kind === "login" ? (existing.data as Login) : { title: host, urls: [capture.origin] };
+      const saved = await (this.vault as Vault).save("login", { ...base, username: capture.username, password: capture.password }, existing?.id);
+      capture.password = "";
+      await this.syncQuietly();
+      return saved;
+    });
+  }
+
+  dismissCapture(origin: string, username: string): void {
+    const capture = this.broker.takeCapture(origin, username);
+    if (capture) capture.password = "";
+    this.changed();
+  }
+
+  devices(): Promise<Device[] | null> {
+    return this.run("Loading devices", () => this.api.devices());
+  }
+
+  revokeDevice(id: string): Promise<void | null> {
+    return this.run("Signing the device out", () => this.api.revokeDevice(id));
+  }
+
+  async tick(): Promise<void> {
+    const now = this.deps.now();
+    await this.clearClipboard();
+    if (this.vault?.unlocked && now - this.lastActivity > this.settings.idleMinutes * 60_000) {
+      this.lock();
+      return;
+    }
+    if (this.vault?.unlocked && !this.busy && (this.lastSyncAt === null || now - this.lastSyncAt >= SYNC_EVERY_MS)) {
+      await this.syncQuietly();
+      this.changed();
+    }
+  }
+}

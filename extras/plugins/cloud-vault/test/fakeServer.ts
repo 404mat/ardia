@@ -1,0 +1,120 @@
+import type { Envelope } from "../src/api.ts";
+
+type User = {
+  id: string;
+  email: string;
+  password: string;
+  kdf: unknown;
+  key: { keyVersion: number; wrappedKey: string } | null;
+  items: Map<string, Envelope>;
+  cursor: number;
+};
+
+type Change = { id: string; kind: string; expectedVersion: number; data: string | null };
+
+function reply(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+export class FakeServer {
+  users = new Map<string, User>();
+  sessions = new Map<string, string>();
+  seen: { method: string; path: string; body: string }[] = [];
+  offline = false;
+  nextId = 1;
+
+  fetch = async (request: Request): Promise<Response> => {
+    if (this.offline) throw new Error("the server couldn't be reached");
+    const url = new URL(request.url);
+    const body = request.method === "GET" ? "" : await request.text();
+    this.seen.push({ method: request.method, path: url.pathname + url.search, body });
+    const input = body ? JSON.parse(body) : {};
+    const token = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
+    const user = this.users.get(this.sessions.get(token) ?? "");
+    const path = url.pathname;
+    if (path === "/api/auth/sign-up/email") {
+      if (this.users.has(input.email)) return reply(422, { message: "user exists" });
+      const created: User = { id: `user-${this.nextId++}`, email: input.email, password: input.password, kdf: JSON.parse(input.kdf), key: null, items: new Map(), cursor: 0 };
+      this.users.set(created.email, created);
+      return this.session(created);
+    }
+    if (path === "/api/auth/sign-in/email") {
+      const found = this.users.get(input.email);
+      if (!found || found.password !== input.password) return reply(401, { message: "Invalid email or password" });
+      return this.session(found);
+    }
+    if (path === "/api/v1/prelogin") {
+      const found = this.users.get(url.searchParams.get("email") ?? "");
+      return reply(200, { kdf: found?.kdf ?? { algorithm: "pbkdf2-sha256", iterations: 600000, salt: "ZGVjb3lkZWNveWRlY295ZA" } });
+    }
+    if (!user) return reply(401, { error: "sign in first" });
+    if (path === "/api/auth/get-session") return reply(200, { user: { id: user.id, email: user.email }, session: { id: token.slice(0, 8), expiresAt: "2027-01-01T00:00:00Z" } });
+    if (path === "/api/auth/sign-out") {
+      this.sessions.delete(token);
+      return reply(200, { success: true });
+    }
+    if (path === "/api/v1/vault/key" && request.method === "GET") {
+      return user.key ? reply(200, { ...user.key, kdf: user.kdf }) : reply(404, { error: "no key" });
+    }
+    if (path === "/api/v1/vault/key" && request.method === "PUT") {
+      if ((user.key?.keyVersion ?? 0) !== input.expectedKeyVersion) return reply(409, { current: user.key });
+      user.key = { keyVersion: input.expectedKeyVersion + 1, wrappedKey: input.wrappedKey };
+      return reply(200, { keyVersion: user.key.keyVersion });
+    }
+    if (path === "/api/v1/vault/items") {
+      return reply(200, this.page(user, Number(url.searchParams.get("since") ?? 0), Number(url.searchParams.get("limit") ?? 200)));
+    }
+    if (path === "/api/v1/vault/sync") {
+      const result = this.apply(user, input.changes as Change[]);
+      if (!result.ok) return reply(409, { conflicts: result.conflicts, missing: result.missing });
+      return reply(200, { applied: result.applied, ...this.page(user, input.since, 500) });
+    }
+    if (path === "/api/v1/vault/devices") return reply(200, { devices: [{ id: "d1", createdAt: "", expiresAt: "", userAgent: null, current: true }] });
+    return reply(404, { error: "not found" });
+  };
+
+  session(user: User): Response {
+    const token = `token-${this.nextId++}`;
+    this.sessions.set(token, user.email);
+    return reply(200, { token, user: { id: user.id, email: user.email } }, { "set-auth-token": token });
+  }
+
+  page(user: User, since: number, limit: number) {
+    const all = [...user.items.values()].filter((item) => item.revision > since).sort((a, b) => a.revision - b.revision);
+    const items = all.slice(0, limit).map((item) => ({ ...item }));
+    return { items, nextRevision: items.length ? items[items.length - 1].revision : since, hasMore: all.length > limit };
+  }
+
+  apply(user: User, changes: Change[]) {
+    const conflicts: Envelope[] = [];
+    const missing: string[] = [];
+    for (const change of changes) {
+      const current = user.items.get(change.id);
+      if ((current?.version ?? 0) !== change.expectedVersion || (!current && change.data === null)) {
+        if (current) conflicts.push({ ...current });
+        else missing.push(change.id);
+      }
+    }
+    if (conflicts.length || missing.length) return { ok: false as const, conflicts, missing };
+    const applied = changes.map((change) => {
+      user.cursor += 1;
+      const current = user.items.get(change.id);
+      const envelope: Envelope = {
+        id: change.id,
+        kind: change.data === null && current ? current.kind : change.kind,
+        version: change.expectedVersion + 1,
+        revision: user.cursor,
+        deleted: change.data === null,
+        data: change.data,
+        updatedAt: new Date(Date.parse("2026-12-07T12:00:00Z") + user.cursor * 1000).toISOString(),
+      };
+      user.items.set(change.id, envelope);
+      return { ...envelope };
+    });
+    return { ok: true as const, applied };
+  }
+
+  user(email: string): User {
+    return this.users.get(email) as User;
+  }
+}
