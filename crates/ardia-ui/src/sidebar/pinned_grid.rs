@@ -1295,6 +1295,7 @@ pub fn pinned_grid(
         current: drops.current,
         floor,
         scrolls,
+        scroll_at_bounds: Default::default(),
     };
     let drop_ctx = drops.clone();
     if cells.is_empty() && gap_at.is_none() {
