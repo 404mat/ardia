@@ -541,6 +541,42 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
 }
 
 #[test]
+fn a_toolbar_click_whose_popup_the_engine_cannot_host_leaves_the_clicked_page_active() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        extensions_engine(engine);
+        engine.set_extension_popup("alpha", Some("chrome-extension://alpha/popup.html"));
+        engine.set_extension_views_unsupported(true);
+    });
+    let window = h.window();
+    let tab = h.active();
+    h.app.extensions(&window);
+    h.app.pump();
+    let tabs_before = h
+        .app
+        .store()
+        .snapshot()
+        .view_tabs(window.as_str(), None)
+        .len();
+    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app.pump();
+    assert!(h.app.extension_popup(&window).is_none());
+    let state = h.app.store().snapshot();
+    assert_eq!(
+        state.view_tabs(window.as_str(), None).len(),
+        tabs_before,
+        "the popup page never opens as a tab, where it would read itself as the active tab"
+    );
+    assert_eq!(
+        state
+            .window(window.as_str())
+            .and_then(|w| w.active_tab())
+            .cloned(),
+        Some(tab),
+        "the clicked page stays the tab the extension's action targets"
+    );
+}
+
+#[test]
 fn a_toolbar_click_toggles_the_side_panel_of_an_extension_that_opens_it_on_action_click() {
     let h = Harness::new(CoordinatorConfig::default(), |engine| {
         extensions_engine(engine);

@@ -4341,6 +4341,72 @@ mod tests {
     }
 
     #[test]
+    fn chrome_extensions_opened_from_chrome_settings_joins_ardias_tabs_on_windows() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _telemetry = crate::telemetry::test_client::start_isolated(true);
+        let h = SlotApp::build(EngineBackend::Windows, false);
+        h.slots(Vec::new());
+        let settings = h.calls_of("tab.create")[0]["key"]
+            .as_str()
+            .expect("the first tab has a key")
+            .to_owned();
+        let tabs_in_window = |h: &SlotApp| {
+            h.app
+                .store()
+                .snapshot()
+                .window(h.window.as_str())
+                .map_or(0, |w| w.tab_ids.len())
+        };
+        let before = tabs_in_window(&h);
+        let _ = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        h.engine_sends(
+            "tab.opened",
+            json!({
+                "adopt": "ardiacore:71", "url": "chrome://extensions/", "foreground": true,
+                "window": false, "profile": "", "opener": settings, "parent": "0", "fromClick": false
+            }),
+        );
+        h.wait_until(|h| tabs_in_window(h) == before + 1);
+        assert_eq!(
+            tabs_in_window(&h),
+            before + 1,
+            "chrome://extensions, opened from chrome://settings, is listed in the window"
+        );
+        assert!(
+            h.calls_of("tab.create")
+                .iter()
+                .any(|args| args["adopt"] == "ardiacore:71"),
+            "the Windows engine moves Chromium's tab into Ardia's tab instead of closing it"
+        );
+        assert!(h.calls_of("tab.discard").is_empty());
+        let state = h.app.store().snapshot();
+        let settings_tab = state
+            .tab(h.tab.as_str())
+            .expect("the chrome://settings tab");
+        let adopted = state
+            .active_tab(h.window.as_str())
+            .expect("the window shows a tab");
+        assert_ne!(adopted.id, h.tab, "the adopted tab comes to the front");
+        assert_eq!(
+            crate::webui_pages::webui_page(&adopted.url).as_deref(),
+            Some("extensions"),
+            "the front tab is chrome://extensions, not {}",
+            adopted.url
+        );
+        assert_eq!(adopted.window_id, h.window);
+        assert_eq!(
+            adopted.profile_id, settings_tab.profile_id,
+            "it stays in the space chrome://settings was open in"
+        );
+        assert_eq!(adopted.opener_id.as_ref(), Some(&h.tab));
+        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        assert!(
+            counts.get("linux_engine_tabs_adopted").is_none(),
+            "a Windows adoption never counts as a Linux one: {counts:?}"
+        );
+    }
+
+    #[test]
     fn a_tab_chromium_opens_on_its_own_joins_ardias_tabs_on_linux() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let h = SlotApp::build(EngineBackend::Linux, false);

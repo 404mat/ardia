@@ -869,6 +869,10 @@ impl PlatformWindow for WindowsWindow {
                     }
                     config.cButtons = buttons.len() as _;
                     config.pButtons = buttons.as_ptr();
+                    config.nDefaultButton = button_id_map
+                        .get(default_prompt_answer(level, &answers))
+                        .copied()
+                        .unwrap_or_default();
 
                     config.pfCallback = Some(crate::dialog::task_dialog_callback);
                     config.lpCallbackData = button_id_map.contains(&IDCANCEL.0) as isize;

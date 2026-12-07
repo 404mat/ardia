@@ -116,6 +116,7 @@ struct MockState {
     tracing: bool,
     extension_popups: BTreeMap<String, String>,
     side_panels_on_action_click: HashSet<String>,
+    no_extension_views: bool,
     tabs_without_side_panels: HashSet<EngineTabId>,
     leave_prompts: BTreeMap<EngineTabId, LeaveAsker>,
     chosen_files: Vec<PathBuf>,
@@ -609,6 +610,10 @@ impl MockBrowserEngine {
                 .insert(extension_id.to_owned(), url.to_owned()),
             None => state.extension_popups.remove(extension_id),
         };
+    }
+
+    pub fn set_extension_views_unsupported(&self, unsupported: bool) {
+        self.state.lock().no_extension_views = unsupported;
     }
 
     pub fn set_side_panel_on_action_click(&self, extension_id: &str, opens: bool) {
@@ -1639,6 +1644,11 @@ impl BrowserEngine for MockBrowserEngine {
         profile: EngineProfileId,
         kind: ExtensionViewKind,
     ) -> EngineResult<Option<EngineTabId>> {
+        if self.state.lock().no_extension_views {
+            return Err(EngineError::Unsupported(
+                "host extension views: this engine has no popup surface",
+            ));
+        }
         if !url.starts_with("chrome-extension://") {
             return Ok(None);
         }

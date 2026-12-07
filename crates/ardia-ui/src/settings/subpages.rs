@@ -3461,7 +3461,7 @@ fn confirm_then(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    let answer = view.host.confirm_attached(window, question);
+    let answer = view.host.confirm_attached(window, cx, question);
     let host = view.host.clone();
     cx.spawn(async move |this, cx| {
         if !answer.await.unwrap_or(false) {

@@ -1456,6 +1456,7 @@ pub fn run(
         if !on && category == "ads" {
             let answer = view.host.confirm_attached(
                 window,
+                cx,
                 crate::host::Confirmation {
                     title: "Turn Off Ad Blocker?".to_owned(),
                     message: "Ardia's Ad Blocker hides ads so pages load faster and feel cleaner."

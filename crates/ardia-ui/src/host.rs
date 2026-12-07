@@ -574,10 +574,10 @@ pub trait UiHost: Send + Sync + 'static {
     fn confirm_attached(
         &self,
         window: &mut gpui::Window,
+        cx: &mut App,
         question: Confirmation,
     ) -> futures::channel::oneshot::Receiver<bool> {
-        let _ = window;
-        self.confirm_in_window(WindowId::new(SETTINGS_WINDOW_ID), question)
+        prompt_confirmation(window, cx, &question)
     }
 
     fn confirm_in_window(
@@ -1381,6 +1381,31 @@ pub struct Confirmation {
     pub destructive: bool,
 }
 
+pub fn prompt_confirmation(
+    window: &mut gpui::Window,
+    cx: &mut App,
+    question: &Confirmation,
+) -> futures::channel::oneshot::Receiver<bool> {
+    let level = if question.destructive {
+        gpui::PromptLevel::Critical
+    } else {
+        gpui::PromptLevel::Warning
+    };
+    let detail = (!question.message.is_empty()).then_some(question.message.as_str());
+    let buttons = [
+        gpui::PromptButton::ok(question.confirm.clone()),
+        gpui::PromptButton::cancel("Cancel"),
+    ];
+    let choice = window.prompt(level, &question.title, detail, &buttons, cx);
+    let (answer, reply) = futures::channel::oneshot::channel();
+    cx.foreground_executor()
+        .spawn(async move {
+            let _ = answer.send(choice.await.is_ok_and(|chosen| chosen == 0));
+        })
+        .detach();
+    reply
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemePresetEvent {
     Edited,
@@ -1702,4 +1727,75 @@ pub enum PluginCommand {
     Restart,
     ShowLog,
     Remove,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Blank;
+
+    impl gpui::Render for Blank {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::Empty
+        }
+    }
+
+    fn remove_question() -> Confirmation {
+        Confirmation {
+            title: "Remove “Dark Reader”?".to_owned(),
+            message: String::new(),
+            confirm: "Remove".to_owned(),
+            destructive: true,
+        }
+    }
+
+    #[gpui::test]
+    fn an_attached_confirmation_asks_in_the_window_and_answers_with_the_button_chosen(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| Blank);
+        let mut confirmed =
+            cx.update(|window, cx| prompt_confirmation(window, cx, &remove_question()));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt(),
+            Some(("Remove “Dark Reader”?".to_owned(), String::new())),
+            "the question shows in the window instead of being answered for the person"
+        );
+        assert_eq!(
+            confirmed.try_recv(),
+            Ok(None),
+            "nothing is decided before a click"
+        );
+        cx.simulate_prompt_answer("Remove");
+        cx.run_until_parked();
+        assert_eq!(confirmed.try_recv(), Ok(Some(true)));
+
+        let mut declined = cx.update(|window, cx| {
+            prompt_confirmation(
+                window,
+                cx,
+                &Confirmation {
+                    message: "Its data goes too.".to_owned(),
+                    ..remove_question()
+                },
+            )
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.pending_prompt(),
+            Some((
+                "Remove “Dark Reader”?".to_owned(),
+                "Its data goes too.".to_owned()
+            ))
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(declined.try_recv(), Ok(Some(false)));
+    }
 }

@@ -759,7 +759,7 @@ fn recreate(
     let label = label_of(&info);
     let answer = view
         .host
-        .confirm_attached(window, recreate_question(&label));
+        .confirm_attached(window, cx, recreate_question(&label));
     cx.spawn(async move |this, cx| {
         if !answer.await.unwrap_or(false) {
             return;
@@ -794,7 +794,7 @@ fn confirm_then(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    let answer = view.host.confirm_attached(window, question);
+    let answer = view.host.confirm_attached(window, cx, question);
     let host = view.host.clone();
     cx.spawn(async move |_, _| {
         if answer.await.unwrap_or(false) {

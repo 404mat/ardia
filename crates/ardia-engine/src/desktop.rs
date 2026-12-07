@@ -3208,9 +3208,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         tab: EngineTabId,
         extension_id: &str,
     ) -> EngineResult<String> {
-        self.tab_query(
+        self.extension_tab_query(
             tab,
-            json!({ "op": "executeExtensionAction", "extensionId": extension_id }),
+            "executeExtensionAction",
+            json!({ "extensionId": extension_id }),
         )
     }
 
@@ -3219,14 +3220,11 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         tab: EngineTabId,
         extension_ids: &[String],
     ) -> EngineResult<ExtensionActionStates> {
-        self.tab_query(tab, json!({ "op": "actionStates", "ids": extension_ids }))
+        self.extension_tab_query(tab, "actionStates", json!({ "ids": extension_ids }))
     }
 
     fn side_panel_url(&self, tab: EngineTabId, extension_id: &str) -> EngineResult<Option<String>> {
-        self.tab_query(
-            tab,
-            json!({ "op": "sidePanelUrl", "extensionId": extension_id }),
-        )
+        self.extension_tab_query(tab, "sidePanelUrl", json!({ "extensionId": extension_id }))
     }
 
     fn resolve_password_prompt(
@@ -4167,6 +4165,79 @@ mod tests {
             Err(EngineError::Unsupported(_))
         ));
         assert_eq!(engine.chromium_version().unwrap(), "149.0.1.2");
+    }
+
+    #[test]
+    fn a_windows_host_runs_an_extensions_toolbar_click_over_tab_calls() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let id = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+        let popup = format!("chrome-extension://{id}/popup.html");
+        script(
+            &host,
+            "tab.call",
+            "executeExtensionAction",
+            json!({ "result": "popup" }),
+        );
+        script(
+            &host,
+            "tab.call",
+            "actionStates",
+            json!({ "result": { id: {
+                "enabled": true, "title": "uBlock Origin", "badgeText": "3",
+                "badgeColor": "#666666", "badgeTextColor": null, "icon": "", "popup": popup
+            } } }),
+        );
+        script(&host, "tab.call", "sidePanelUrl", json!({ "result": null }));
+        let before = host.calls.lock().len();
+        assert_eq!(
+            engine.execute_extension_action(tab, id),
+            Ok("popup".to_owned()),
+            "a click on Windows runs the action instead of failing as a v2-only operation"
+        );
+        let states = engine
+            .extension_action_states(tab, &[id.to_owned()])
+            .unwrap();
+        assert_eq!(states[id].title, "uBlock Origin");
+        assert_eq!(states[id].popup, Some(json!(popup)));
+        assert_eq!(engine.side_panel_url(tab, id), Ok(None));
+        let sent: Vec<_> = host.calls.lock()[before..]
+            .iter()
+            .map(|(verb, args, native)| (verb.clone(), args.clone(), *native))
+            .collect();
+        assert_eq!(
+            sent,
+            vec![
+                (
+                    "tab.call".to_owned(),
+                    json!({ "key": key, "method": "executeExtensionAction", "extensionId": id }),
+                    0x5000
+                ),
+                (
+                    "tab.call".to_owned(),
+                    json!({ "key": key, "method": "actionStates", "ids": [id] }),
+                    0x5000
+                ),
+                (
+                    "tab.call".to_owned(),
+                    json!({ "key": key, "method": "sidePanelUrl", "extensionId": id }),
+                    0x5000
+                ),
+            ]
+        );
+
+        *host.v2.lock() = true;
+        let before = host.calls.lock().len();
+        let _ = engine.execute_extension_action(tab, id);
+        let last = host.calls.lock()[before..].to_vec();
+        assert_eq!(
+            last.iter()
+                .map(|(verb, args, _)| (verb.as_str(), args["op"].clone()))
+                .collect::<Vec<_>>(),
+            vec![("tab.op", json!("executeExtensionAction"))],
+            "a v2 host keeps its tab.op operation"
+        );
     }
 
     #[test]
