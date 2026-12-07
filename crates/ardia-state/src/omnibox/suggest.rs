@@ -9,7 +9,8 @@ use crate::omnibox::providers::{
 };
 use crate::omnibox::site_search::{ScopeKind, SearchScope, scoped_search_url};
 use crate::omnibox::url::{
-    display_url, fixup_url, host_of, preserve_chrome_scheme, same_address, spaced_address_guess,
+    display_url, email_domain_url, fixup_url, host_of, preserve_chrome_scheme, same_address,
+    spaced_address_guess,
 };
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -1029,7 +1030,9 @@ pub fn build_suggestions(
     };
     tab_rows.sort_by(|a, b| b.m.total_cmp(&a.m).then(b.s.total_cmp(&a.s)));
 
-    let typed = fixup_url(query).map(|url| preserve_chrome_scheme(query, url));
+    let typed = fixup_url(query)
+        .map(|url| preserve_chrome_scheme(query, url))
+        .or_else(|| email_domain_url(query));
     let guessed = if typed.is_none() {
         spaced_address_guess(query)
     } else {
@@ -1778,6 +1781,173 @@ mod tests {
         assert!(
             matches!(&home.items[0], Suggestion::Page { url, .. } if url.starts_with("https://github.com"))
         );
+    }
+
+    fn email_rows(
+        text: &str,
+        history: Vec<PageRow<'_>>,
+        tabs: &[OpenTabRow<'_>],
+        prevent_inline: bool,
+        website_first: bool,
+    ) -> SuggestionResult {
+        let index = SuggestionIndex::build(history, Vec::new());
+        let engines = built_in_engines();
+        let mut options = SuggestOptions::new(&engines[0], NOW);
+        options.prevent_inline = prevent_inline;
+        options.website_first = website_first;
+        build_suggestions(text, &index, tabs, &options)
+    }
+
+    fn searches_for(row: &Suggestion, text: &str) -> bool {
+        matches!(row, Suggestion::Search { query, url, suggested: false, bang: false, .. }
+            if query == text && url.contains(&crate::omnibox::url::encode_uri_component(text)))
+    }
+
+    #[test]
+    fn a_custom_domain_email_leads_with_its_site_then_searches_the_email() {
+        for prevent_inline in [false, true] {
+            for website_first in [true, false] {
+                let result = email_rows(
+                    "haroon@jamil.no",
+                    history(),
+                    &[],
+                    prevent_inline,
+                    website_first,
+                );
+                assert_eq!(
+                    result.items[0],
+                    Suggestion::Page {
+                        url: "https://jamil.no".into(),
+                        title: String::new(),
+                        favicon: None,
+                        tab_id: None,
+                        bookmarked: false,
+                        visited: false,
+                    },
+                    "prevent_inline {prevent_inline}, website_first {website_first}"
+                );
+                assert!(
+                    searches_for(&result.items[1], "haroon@jamil.no"),
+                    "{:?}",
+                    result.items
+                );
+                assert_eq!(result.completion, "");
+            }
+        }
+        let shouted = email_rows("  Haroon@Jamil.NO ", history(), &[], true, true);
+        assert!(
+            matches!(&shouted.items[0], Suggestion::Page { url, .. } if url == "https://jamil.no")
+        );
+        assert!(searches_for(&shouted.items[1], "Haroon@Jamil.NO"));
+    }
+
+    #[test]
+    fn a_custom_domain_email_reuses_a_visited_site_and_an_open_tab() {
+        let visited = vec![PageRow {
+            url: "https://jamil.no/",
+            title: "Jamil",
+            favicon: Some("https://jamil.no/favicon.ico"),
+            visits: 3,
+            last_visit: NOW - 1000,
+        }];
+        let result = email_rows("haroon@jamil.no", visited, &[], true, true);
+        assert!(
+            matches!(&result.items[0], Suggestion::Page { url, title, favicon: Some(_), visited: true, tab_id: None, .. }
+                if url == "https://jamil.no/" && title == "Jamil"),
+            "{:?}",
+            result.items
+        );
+        assert!(searches_for(&result.items[1], "haroon@jamil.no"));
+
+        let tab = TabId::new("tab-jamil");
+        let tabs = [OpenTabRow {
+            id: &tab,
+            url: "https://jamil.no/",
+            title: "Jamil",
+            custom_title: None,
+            favicon: None,
+        }];
+        let switched = email_rows("haroon@jamil.no", history(), &tabs, true, true);
+        assert!(
+            matches!(&switched.items[0], Suggestion::Page { tab_id: Some(id), url, .. }
+                if id == &tab && url == "https://jamil.no/"),
+            "{:?}",
+            switched.items
+        );
+        assert_eq!(
+            switched.via_of(&switched.items[0]),
+            Some(SuggestionVia::OpenTab)
+        );
+        assert!(searches_for(&switched.items[1], "haroon@jamil.no"));
+    }
+
+    #[test]
+    fn an_idn_email_finds_its_punycode_tab_and_history() {
+        let visited = vec![PageRow {
+            url: "https://xn--mnchen-3ya.de/",
+            title: "München",
+            favicon: Some("https://xn--mnchen-3ya.de/favicon.ico"),
+            visits: 2,
+            last_visit: NOW - 1000,
+        }];
+        let result = email_rows("haroon@münchen.de", visited, &[], true, true);
+        assert!(
+            matches!(&result.items[0], Suggestion::Page { url, title, visited: true, tab_id: None, .. }
+                if url == "https://xn--mnchen-3ya.de/" && title == "München"),
+            "{:?}",
+            result.items
+        );
+        assert!(searches_for(&result.items[1], "haroon@münchen.de"));
+
+        let tab = TabId::new("tab-munchen");
+        let tabs = [OpenTabRow {
+            id: &tab,
+            url: "https://xn--mnchen-3ya.de/",
+            title: "München",
+            custom_title: None,
+            favicon: None,
+        }];
+        let switched = email_rows("haroon@MÜNCHEN.de", history(), &tabs, true, true);
+        assert!(
+            matches!(&switched.items[0], Suggestion::Page { tab_id: Some(id), .. } if id == &tab),
+            "{:?}",
+            switched.items
+        );
+        assert_eq!(
+            switched.via_of(&switched.items[0]),
+            Some(SuggestionVia::OpenTab)
+        );
+
+        let fullwidth = email_rows("haroon@ｇｍａｉｌ.com", history(), &[], true, true);
+        assert!(searches_for(&fullwidth.items[0], "haroon@ｇｍａｉｌ.com"));
+    }
+
+    #[test]
+    fn webmail_and_malformed_emails_lead_with_search() {
+        for text in [
+            "haroon@gmail.com",
+            "foo@icloud.com",
+            "a@proton.me",
+            "haroon@localhost",
+            "haroon@foo.local",
+            "user:pass@jamil.no",
+            "haroon@jamil.no/path",
+        ] {
+            let result = email_rows(text, history(), &[], true, true);
+            assert!(
+                result
+                    .items
+                    .iter()
+                    .all(|row| !matches!(row, Suggestion::Page { url, .. } if url.contains("jamil.no") || url.contains("gmail.com") || url.contains("icloud.com") || url.contains("proton.me"))),
+                "{text}: {:?}",
+                result.items
+            );
+            assert!(
+                searches_for(&result.items[0], text),
+                "{text}: {:?}",
+                result.items
+            );
+        }
     }
 
     #[test]
