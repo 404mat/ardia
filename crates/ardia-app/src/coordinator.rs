@@ -4547,10 +4547,6 @@ impl UiHost for AppCoordinator {
             .is_some_and(|engine| engine.app_owns_windows())
     }
 
-    fn pages_cover_overlays(&self) -> bool {
-        crate::boot::linux_pages_are_wayland_subsurfaces() && self.tracks_page_slots()
-    }
-
     fn page_slots(
         &self,
         window: WindowId,

@@ -304,7 +304,6 @@ pub struct Staged {
 #[derive(Default)]
 struct Recorded {
     tracks_page_slots: bool,
-    pages_cover_overlays: bool,
     window_corner: Option<crate::host::WindowCorner>,
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
@@ -427,11 +426,6 @@ impl MockUiHost {
             .get(window)
             .cloned()
             .unwrap_or_default()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn stack_pages_above_overlays(&self) {
-        self.recorded.lock().pages_cover_overlays = true;
     }
 
     pub fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
@@ -1746,10 +1740,6 @@ impl UiHost for MockUiHost {
         } else {
             recorded.mounted_viewports.insert(window, tabs);
         }
-    }
-
-    fn pages_cover_overlays(&self) -> bool {
-        self.recorded.lock().pages_cover_overlays
     }
 
     fn take_page_press(&self, window: &WindowId) -> bool {
