@@ -8,7 +8,7 @@ public enum KeyboardVisibilityRules {
   public static let offerMinWidth: CGFloat = 112
   public static let offerMinHeight: CGFloat = 40
   public static let offerMaxHeight: CGFloat = 52
-  public static let offerClearance: CGFloat = 56
+  public static let offerClearance: CGFloat = offerGap + offerMaxHeight
   public static let saveBannerHorizontalMargin: CGFloat = 12
   public static let saveBannerMaxWidth: CGFloat = 396
   public static let saveBannerTopGap: CGFloat = 8
