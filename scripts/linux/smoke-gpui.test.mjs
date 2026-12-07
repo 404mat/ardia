@@ -441,6 +441,31 @@ test("a launcher that dies leaves no child of its process group running", async 
   assert.equal(alive(child), false, `the launcher's child ${child} outlived the smoke`);
 });
 
+test("SIGTERM stops the launched Ardia's process family and still writes the report and logs", async (t) => {
+  const dir = makeTempDir(t, (folder) => killRecorded(join(folder, "child.pid")));
+  const runtime = join(dir, "app/lib/ardia");
+  const out = join(dir, "out");
+  const pidFile = join(dir, "child.pid");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "chrome"), `#!/bin/sh\necho "launched before the signal"\n"${process.execPath}" -e "setTimeout(() => {}, 60000)" &\necho $! > "${pidFile}"\nwait\n`, "utf8");
+  chmodSync(join(runtime, "chrome"), 0o755);
+  const smoke = spawn(process.execPath, [new URL("./smoke-gpui.mjs", import.meta.url).pathname, "--app", join(dir, "app"), "--out", out, "--no-xvfb", "--timeout-seconds", "60"], { stdio: ["ignore", "pipe", "pipe"] });
+  const exited = once(smoke, "exit");
+  const until = Date.now() + 15_000;
+  while (!existsSync(pidFile) && Date.now() < until) await new Promise((settle) => setTimeout(settle, 50));
+  assert.ok(existsSync(pidFile), "the launcher never started its child");
+  const child = Number(readFileSync(pidFile, "utf8"));
+  assert.ok(child > 0 && alive(child));
+  smoke.kill("SIGTERM");
+  const [code, signal] = await exited;
+  assert.deepEqual([code, signal], [143, null]);
+  assert.equal(alive(child), false, `the launcher's child ${child} outlived the interrupted smoke`);
+  assert.match(readFileSync(join(out, "smoke-gpui.md"), "utf8"), /FAIL  interrupted by SIGTERM/);
+  assert.equal(JSON.parse(readFileSync(join(out, "results.json"), "utf8")).ok, false);
+  assert.match(readFileSync(join(out, "stdout.log"), "utf8"), /launched before the signal/);
+});
+
 test("a debugger run past its deadline is stopped with every process it started, even one in its own process group", async (t) => {
   const dir = makeTempDir(t);
   const pidFile = join(dir, "child.pid");

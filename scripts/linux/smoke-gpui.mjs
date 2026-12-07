@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { accessSync, chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
@@ -1546,6 +1546,73 @@ export async function runSmoke(options) {
   const stderrPath = join(outRoot, "stderr.log");
   const summaryPath = join(outRoot, "smoke-gpui.md");
   const resultsPath = join(outRoot, "results.json");
+  let interrupted = false;
+  let tornDown = null;
+  const teardown = () =>
+    (tornDown ??= (async () => {
+      try {
+        if (client) client.close();
+        if (family) await family.stop();
+        if (server) await server.close().catch(() => {});
+        try {
+          if (sway) {
+            try {
+              writeFileSync(join(outRoot, "sway.log"), sway.log(), "utf8");
+            } catch (error) {
+              results.push(`INFO  could not write sway.log: ${error.message}`);
+            }
+            await sway.stop();
+          }
+        } finally {
+          if (swayRuntime) rmSync(swayRuntime, { recursive: true, force: true });
+        }
+        if (scratch) {
+          try {
+            rmSync(scratch, { recursive: true, force: true });
+          } catch (error) {
+            results.push(`INFO  could not remove the unpacked package: ${error.message}`);
+          }
+        }
+        for (const kept of ["logs", "session.json"]) {
+          if (!existsSync(join(dataDir, kept))) continue;
+          try {
+            cpSync(join(dataDir, kept), join(keptData, kept), { recursive: true });
+          } catch (error) {
+            results.push(`INFO  could not keep ${kept} from the scratch profile: ${error.message}`);
+          }
+        }
+        writeFileSync(stdoutPath, stdoutText, "utf8");
+        writeFileSync(stderrPath, stderrText, "utf8");
+        const markdown = ["### Linux GPUI smoke", "```", ...results, "```", ""].join("\n");
+        writeFileSync(summaryPath, markdown, "utf8");
+        writeFileSync(resultsPath, JSON.stringify({ ok: !results.some((line) => line.startsWith("FAIL")), results }, null, 2) + "\n", "utf8");
+        for (const line of results) console.log(line);
+        const launchLog = join(dataDir, "logs/launch.log");
+        if (existsSync(launchLog)) {
+          const tail = readFileSync(launchLog, "utf8").split(/\r?\n/).slice(-60);
+          if (tail.some(Boolean)) {
+            console.log("--- launch.log ---");
+            for (const line of tail) console.log(line);
+          }
+        }
+        if (stderrText.trim()) {
+          const tail = stderrText.split(/\r?\n/).slice(-60);
+          console.log("--- stderr (tail) ---");
+          for (const line of tail) console.log(line);
+        }
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true });
+      }
+    })());
+  const stopOn = (signal) => () => {
+    interrupted = true;
+    results.push(`FAIL  interrupted by ${signal}`);
+    teardown().finally(() => process.exit(128 + osConstants.signals[signal]));
+  };
+  const onTerminate = stopOn("SIGTERM");
+  const onInterrupt = stopOn("SIGINT");
+  process.once("SIGTERM", onTerminate);
+  process.once("SIGINT", onInterrupt);
 
   try {
     let layout;
@@ -1773,7 +1840,7 @@ export async function runSmoke(options) {
     }
     const afterQuit = launch && connected && quitSent && crashedBeforeSocket(exitInfo);
     const beforeSocket = launch && !connected && crashedBeforeSocket(exitInfo);
-    if (afterQuit || beforeSocket) {
+    if (!interrupted && (afterQuit || beforeSocket)) {
       if (client) client.close();
       client = null;
       if (family) await family.stop();
@@ -1790,59 +1857,9 @@ export async function runSmoke(options) {
     }
     throw error;
   } finally {
-    try {
-      if (client) client.close();
-      if (family) await family.stop();
-      if (server) await server.close().catch(() => {});
-      try {
-        if (sway) {
-          try {
-            writeFileSync(join(outRoot, "sway.log"), sway.log(), "utf8");
-          } catch (error) {
-            results.push(`INFO  could not write sway.log: ${error.message}`);
-          }
-          await sway.stop();
-        }
-      } finally {
-        if (swayRuntime) rmSync(swayRuntime, { recursive: true, force: true });
-      }
-      if (scratch) {
-        try {
-          rmSync(scratch, { recursive: true, force: true });
-        } catch (error) {
-          results.push(`INFO  could not remove the unpacked package: ${error.message}`);
-        }
-      }
-      for (const kept of ["logs", "session.json"]) {
-        if (!existsSync(join(dataDir, kept))) continue;
-        try {
-          cpSync(join(dataDir, kept), join(keptData, kept), { recursive: true });
-        } catch (error) {
-          results.push(`INFO  could not keep ${kept} from the scratch profile: ${error.message}`);
-        }
-      }
-      writeFileSync(stdoutPath, stdoutText, "utf8");
-      writeFileSync(stderrPath, stderrText, "utf8");
-      const markdown = ["### Linux GPUI smoke", "```", ...results, "```", ""].join("\n");
-      writeFileSync(summaryPath, markdown, "utf8");
-      writeFileSync(resultsPath, JSON.stringify({ ok: !results.some((line) => line.startsWith("FAIL")), results }, null, 2) + "\n", "utf8");
-      for (const line of results) console.log(line);
-      const launchLog = join(dataDir, "logs/launch.log");
-      if (existsSync(launchLog)) {
-        const tail = readFileSync(launchLog, "utf8").split(/\r?\n/).slice(-60);
-        if (tail.some(Boolean)) {
-          console.log("--- launch.log ---");
-          for (const line of tail) console.log(line);
-        }
-      }
-      if (stderrText.trim()) {
-        const tail = stderrText.split(/\r?\n/).slice(-60);
-        console.log("--- stderr (tail) ---");
-        for (const line of tail) console.log(line);
-      }
-    } finally {
-      rmSync(dataDir, { recursive: true, force: true });
-    }
+    process.off("SIGTERM", onTerminate);
+    process.off("SIGINT", onInterrupt);
+    await teardown();
   }
 }
 
