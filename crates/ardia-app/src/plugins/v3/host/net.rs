@@ -573,6 +573,7 @@ impl<T: Read + Write + Send> Duplex for T {}
 struct GuardedTcp {
     tcp: TcpStream,
     shared: Control,
+    write_blocked: Arc<AtomicBool>,
 }
 
 impl GuardedTcp {
@@ -605,43 +606,50 @@ impl Read for GuardedTcp {
 impl Write for GuardedTcp {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.check()?;
-        self.tcp.write(buf)
+        let outcome = self.tcp.write(buf);
+        if let Err(ref error) = outcome
+            && error.kind() == std::io::ErrorKind::WouldBlock
+        {
+            self.write_blocked.store(true, Ordering::Release);
+        }
+        outcome
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         self.check()?;
-        self.tcp.flush()
+        let outcome = self.tcp.flush();
+        if let Err(ref error) = outcome
+            && error.kind() == std::io::ErrorKind::WouldBlock
+        {
+            self.write_blocked.store(true, Ordering::Release);
+        }
+        outcome
     }
 }
 
 struct Deadlined {
     inner: Box<dyn Duplex>,
+    #[cfg(unix)]
     control: TcpStream,
     shared: Control,
+    write_blocked: Arc<AtomicBool>,
     deadline: Option<Instant>,
 }
 
 impl Deadlined {
-    fn arm(&self) -> std::io::Result<()> {
-        let Some(deadline) = self.deadline else {
-            return Ok(());
-        };
+    fn check_handshake(&self, deadline: Instant) -> std::io::Result<Duration> {
         if self.shared.canceled.load(Ordering::Acquire) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::ConnectionAborted,
                 WS_CLOSED,
             ));
         }
-        let left = time_left(deadline)
-            .map_err(|problem| std::io::Error::new(std::io::ErrorKind::TimedOut, problem))?;
-        self.control.set_read_timeout(Some(left.min(SOCKET_POLL)))?;
-        self.control
-            .set_write_timeout(Some(left.min(WRITE_TIMEOUT)))
+        time_left(deadline)
+            .map_err(|problem| std::io::Error::new(std::io::ErrorKind::TimedOut, problem))
     }
 
-    fn settle(&mut self) -> std::io::Result<()> {
+    fn settle(&mut self) {
         self.deadline = None;
-        self.control.set_nonblocking(true)
     }
 
     #[cfg(unix)]
@@ -658,23 +666,39 @@ impl Deadlined {
             libc::poll(fds.as_mut_ptr(), 1, ms);
         }
     }
+
+    fn wait_handshake(&self, left: Duration, want_write: bool) {
+        #[cfg(unix)]
+        {
+            self.wait_io(left.min(SOCKET_POLL), want_write);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = want_write;
+            std::thread::park_timeout(left.min(Duration::from_millis(10)));
+        }
+    }
 }
 
 impl Read for Deadlined {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.deadline.is_none() {
+        let Some(deadline) = self.deadline else {
             return self.inner.read(buf);
-        }
+        };
         loop {
-            self.arm()?;
+            let left = self.check_handshake(deadline)?;
+            self.write_blocked.store(false, Ordering::Release);
             match self.inner.read(buf) {
                 Err(error)
                     if matches!(
                         error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
                     ) =>
                 {
-                    continue;
+                    let want_write = self.write_blocked.swap(false, Ordering::AcqRel);
+                    self.wait_handshake(left, want_write);
                 }
                 other => return other,
             }
@@ -690,8 +714,26 @@ impl Write for Deadlined {
                 WS_CLOSED,
             ));
         }
-        self.arm()?;
-        self.inner.write(buf)
+        let Some(deadline) = self.deadline else {
+            return self.inner.write(buf);
+        };
+        loop {
+            let left = self.check_handshake(deadline)?;
+            match self.inner.write(buf) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    self.write_blocked.store(false, Ordering::Release);
+                    self.wait_handshake(left, true);
+                }
+                other => return other,
+            }
+        }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -701,8 +743,26 @@ impl Write for Deadlined {
                 WS_CLOSED,
             ));
         }
-        self.arm()?;
-        self.inner.flush()
+        let Some(deadline) = self.deadline else {
+            return self.inner.flush();
+        };
+        loop {
+            let left = self.check_handshake(deadline)?;
+            match self.inner.flush() {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    self.write_blocked.store(false, Ordering::Release);
+                    self.wait_handshake(left, true);
+                }
+                other => return other,
+            }
+        }
     }
 }
 
@@ -730,15 +790,20 @@ fn connect_socket(
     let canceled = || !still_open() || shared.canceled.load(Ordering::Acquire);
     let tcp = dial(&host, port, deadline, in_flight, &canceled)?;
     tcp.set_nodelay(true).ok();
+    tcp.set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    #[cfg(unix)]
     let control = tcp.try_clone().map_err(|error| error.to_string())?;
     *shared.stream.lock() = Some(tcp.try_clone().map_err(|error| error.to_string())?);
     if canceled() {
         let _ = tcp.shutdown(Shutdown::Both);
         return Err(WS_CLOSED.into());
     }
+    let write_blocked = Arc::new(AtomicBool::new(false));
     let guarded = GuardedTcp {
         tcp,
         shared: Arc::clone(shared),
+        write_blocked: Arc::clone(&write_blocked),
     };
     let inner: Box<dyn Duplex> = if url.scheme() == "wss" {
         let name = rustls::pki_types::ServerName::try_from(host)
@@ -751,8 +816,10 @@ fn connect_socket(
     };
     let stream = Deadlined {
         inner,
+        #[cfg(unix)]
         control,
         shared: Arc::clone(shared),
+        write_blocked,
         deadline: Some(deadline),
     };
     let mut request = url
@@ -769,10 +836,7 @@ fn connect_socket(
     let (mut socket, _) =
         tungstenite::client::client_with_config(request, stream, Some(socket_config()))
             .map_err(|error| format!("the WebSocket handshake failed ({error})"))?;
-    socket
-        .get_mut()
-        .settle()
-        .map_err(|error| error.to_string())?;
+    socket.get_mut().settle();
     Ok(socket)
 }
 
