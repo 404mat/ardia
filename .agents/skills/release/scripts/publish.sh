@@ -143,6 +143,15 @@ if [ "$channel" = stable ] && [ "$arch" = arm64 ]; then
   while IFS= read -r asset; do
     [ -n "$asset" ] && assets+=("$asset")
   done <<<"$previous_repodata"
+  intel_feed_name="$(mac_feed_name x86_64)"
+  if download_live_feed "$stable_tag" "$work/intel-feed" "$intel_feed_name"; then
+    if node "$root/scripts/release/feed-check.mjs" "$work/intel-feed/$intel_feed_name" "$version" >/dev/null; then
+      assets+=("$work/intel-feed/$intel_feed_name")
+      echo "PASS  $stable_tag's $intel_feed_name carries over to v$version, so Intel copies keep their feed when it becomes latest"
+    else
+      echo "warning: $stable_tag's $intel_feed_name isn't a whole Sparkle appcast, so it doesn't carry over: the next Intel publish puts one on v$version" >&2
+    fi
+  fi
 fi
 
 merged="$feed"
@@ -171,6 +180,21 @@ if [ "$arch" != arm64 ]; then
   else
     die "v$version isn't published: publish the Apple Silicon $version first, then add the $arch assets to its release"
   fi
+  feed_redirect="$LATEST_DOWNLOAD_URL/$feed_name"
+  redirects=("https://ardia.dev/$feed_name $feed_redirect")
+  [ "$channel" = nightly ] && redirects+=("https://ardia.dev/nightly-intel $REPO_URL/releases/download/nightly/$nightly_dmg_name")
+  for pair in "${redirects[@]}"; do
+    read -r from to <<<"$pair"
+    answer="$(curl -sS -o /dev/null --max-time 15 -w '%{http_code} %{redirect_url}' "$from" 2>/dev/null || true)"
+    answer="${answer% }"
+    case "$answer" in
+      "301 $to" | "302 $to" | "307 $to" | "308 $to") echo "PASS  $from redirects to $to" ;;
+      *)
+        [ "$dry" = 1 ] && echo "note: $from answers '${answer:-nothing}', not a redirect to $to: deploy the site (infra/site/nginx.conf) before the real publish" \
+          || die "$from answers '${answer:-nothing}', not a redirect to $to: deploy the site (infra/site/nginx.conf) first, so nothing is uploaded that Intel copies can't reach"
+        ;;
+    esac
+  done
 elif [ "$channel" = stable ]; then
   latest_version="${stable_tag#v}"
   [ "$version" != "$latest_version" ] && [ "$(printf '%s\n%s\n' "$latest_version" "$version" | sort -V | tail -1)" = "$version" ] \
@@ -183,8 +207,35 @@ if [ "$channel" = nightly ]; then
 else
   release_flags=(--latest)
 fi
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{ print $1 }'; else shasum -a 256 "$1" | awk '{ print $1 }'; fi
+}
+upload_missing() {
+  local tag="$1" listed file name missing=()
+  shift
+  if ! listed="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[].name' 2>/dev/null)"; then
+    [ "$dry" = 1 ] || die "couldn't list $tag's assets"
+    listed=""
+  fi
+  for file in "$@"; do
+    name="${file##*/}"
+    if grep -qxF "$name" <<<"$listed"; then
+      rm -rf "$work/existing" && mkdir -p "$work/existing"
+      gh release download "$tag" -R "$REPO" -p "$name" -D "$work/existing" >/dev/null 2>&1 || die "couldn't download $tag's $name to compare it with $file"
+      [ "$(sha256_of "$work/existing/$name")" = "$(sha256_of "$file")" ] \
+        || die "$tag already has a different $name (SHA-256 $(sha256_of "$work/existing/$name"), this build's is $(sha256_of "$file")): remove it by hand if it is a broken upload"
+      echo "PASS  $tag already has this $name (same SHA-256), so it isn't uploaded again"
+    else
+      missing+=("$file")
+    fi
+  done
+  [ ${#missing[@]} -eq 0 ] || run gh release upload "$tag" -R "$REPO" "${missing[@]}"
+}
 if [ "$arch" != arm64 ]; then
-  run gh release upload "v$version" -R "$REPO" "${assets[@]}"
+  versioned=()
+  for file in "${assets[@]}"; do [ "$file" = "$feed" ] || versioned+=("$file"); done
+  upload_missing "v$version" "${versioned[@]}"
+  run gh release upload "v$version" -R "$REPO" --clobber "$merged"
 else
   run gh release create "v$version" -R "$REPO" "${release_flags[@]}" --verify-tag --title "Ardia $version" \
     --notes-file "$dist/release-notes.md" "${assets[@]}"
