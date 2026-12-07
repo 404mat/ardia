@@ -33,20 +33,26 @@ def run(*args):
 
 
 class FakeFlatpakBuilder:
-    def __init__(self, command, output='', returncode=0, on_start=None):
+    def __init__(self, command, output='', returncode=0, on_start=None, stdout=None):
         self.args = command
         if on_start:
             on_start(command)
-        self.stdout = io.StringIO(output)
+        self.stdout = stdout or io.StringIO(output)
         self.returncode = None
         self.exit_code = returncode
+        self.calls = []
 
-    def __enter__(self):
-        return self
+    def terminate(self):
+        self.calls.append('terminate')
+        self.exit_code = -15
 
-    def __exit__(self, *_exc):
+    def kill(self):
+        self.calls.append('kill')
+
+    def wait(self, timeout=None):
+        self.calls.append('wait')
         self.returncode = self.exit_code
-        return False
+        return self.returncode
 
 
 class DebVersionTests(unittest.TestCase):
@@ -667,6 +673,47 @@ class FlatpakTests(unittest.TestCase):
             self.assertIn('flatpak-builder: Building module zypak in /x', self.stderr)
             self.assertIn('make: *** [Makefile:12: zypak-helper] Error 1', self.stderr)
             self.assertNotIn('flatpak-builder: done', self.stderr)
+            with open(state / '.manifest.lock') as other:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_an_interrupted_flatpak_builder_is_stopped_and_reaped_before_the_lock_is_released(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            state = root / 'state'
+            builders = []
+            lock_held_while_reaping = []
+
+            class InterruptedOutput(io.StringIO):
+                def __iter__(self):
+                    yield 'Building module zypak in /x\n'
+                    raise KeyboardInterrupt
+
+            def start(command, **_kwargs):
+                builder = FakeFlatpakBuilder(command, stdout=InterruptedOutput())
+                reap = builder.wait
+
+                def wait(timeout=None):
+                    with open(state / '.manifest.lock') as other:
+                        try:
+                            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            lock_held_while_reaping.append(False)
+                        except BlockingIOError:
+                            lock_held_while_reaping.append(True)
+                    return reap(timeout)
+
+                builder.wait = wait
+                builders.append(builder)
+                return builder
+
+            with self.assertRaises(KeyboardInterrupt):
+                self.build_flatpaks(root, state, start)
+            builder, = builders
+            self.assertEqual(builder.calls, ['terminate', 'wait'])
+            self.assertEqual(builder.returncode, -15)
+            self.assertTrue(builder.stdout.closed)
+            self.assertEqual(lock_held_while_reaping, [True])
+            self.assertIn('flatpak-builder: Building module zypak in /x', self.stderr)
+            self.assertIn('\nBuilding module zypak in /x\n', self.stderr)
             with open(state / '.manifest.lock') as other:
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 

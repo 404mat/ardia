@@ -811,14 +811,32 @@ def flatpak_state_lock(state_dir):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def stop_flatpak_builder(builder, timeout=10):
+    builder.terminate()
+    try:
+        builder.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        builder.kill()
+        builder.wait()
+
+
 def run_flatpak_builder(command):
     started = time.monotonic()
     lines = []
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as builder:
+    builder = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+    try:
         for line in builder.stdout:
             lines.append(line)
             if FLATPAK_BUILDER_PROGRESS.match(line):
                 print(f'flatpak-builder: {line.rstrip()}', file=sys.stderr, flush=True)
+        builder.wait()
+    except BaseException:
+        stop_flatpak_builder(builder)
+        sys.stderr.write(''.join(lines))
+        sys.stderr.flush()
+        raise
+    finally:
+        builder.stdout.close()
     output = ''.join(lines)
     if builder.returncode != 0:
         sys.stderr.write(output)
