@@ -301,7 +301,6 @@ pub fn remove_all(
     plugin: &str,
 ) -> Synced {
     let profiles = host.profiles();
-    let owned = journal.lock().of(plugin);
     let waiting: BTreeSet<String> = journal
         .lock()
         .pending_of(plugin)
@@ -329,6 +328,7 @@ pub fn remove_all(
                 .push(format!("{profile}: {UNLISTED} ({problem})")),
         }
     }
+    let owned = journal.lock().of(plugin);
     for entry in owned {
         if round.hold_busy(&entry, false) {
             continue;

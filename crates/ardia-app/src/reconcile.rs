@@ -4174,22 +4174,15 @@ mod tests {
             };
             assert_eq!((window, command.as_str()), (&h.window, id));
         }
-        let safe_mode_key = press(0x53, "S", ctrl | Modifiers::OPTION | Modifiers::SHIFT);
+        let safe_mode_key = press(0x52, "R", ctrl | Modifiers::OPTION | Modifiers::SHIFT);
         assert!(
-            !h.app
-                .take_linux_page_shortcut(engine_window, &safe_mode_key),
-            "stock window leaves safe mode shortcut to the page"
+            !h.app.bridge.lock().chrome_recoverable.contains(&h.window),
+            "no plugin chrome is showing"
         );
-        assert!(h.app.take_effects().is_empty());
-        h.app
-            .bridge
-            .lock()
-            .chrome_recoverable
-            .insert(h.window.clone());
         assert!(
             h.app
                 .take_linux_page_shortcut(engine_window, &safe_mode_key),
-            "recoverable window claims safe mode shortcut from the page"
+            "a focused page always hands the Safe Mode chord to Ardia"
         );
         let safe_effects = h.app.take_effects();
         assert!(matches!(
@@ -4271,6 +4264,60 @@ mod tests {
                 .app
                 .take_linux_page_shortcut(engine_window, &press(0x54, "t", ctrl)),
             "only the Linux engine asks before a page sees its keys"
+        );
+    }
+
+    #[test]
+    fn the_safe_mode_chord_is_taken_from_a_focused_mac_page_before_it_can_swallow_it() {
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        let key = |characters: &str, modifiers: Modifiers, kind: KeyEventKind| KeyEvent {
+            kind,
+            key_code: 15,
+            characters: String::new(),
+            characters_ignoring_modifiers: characters.to_owned(),
+            modifiers,
+            is_repeat: false,
+        };
+        let safe = Modifiers::COMMAND | Modifiers::OPTION | Modifiers::SHIFT;
+        let h = SlotApp::build(EngineBackend::Mac, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        h.app.take_effects();
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        assert!(ardia_engine::HostPolicy::pre_handle_key(
+            &policy,
+            engine_window,
+            &key("R", safe, KeyEventKind::Down)
+        ));
+        let effects = h.app.take_effects();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [ShellEffect::RunCommand { window, command, .. }]
+                    if window == &h.window && command == ardia_ui::keybindings::SAFE_MODE_COMMAND
+            ),
+            "{effects:?}"
+        );
+        for (characters, modifiers, kind) in [
+            ("R", safe, KeyEventKind::Up),
+            (
+                "R",
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                KeyEventKind::Down,
+            ),
+            ("S", safe, KeyEventKind::Down),
+        ] {
+            assert!(
+                !h.app
+                    .take_mac_safe_mode_key(engine_window, &key(characters, modifiers, kind))
+            );
+        }
+        assert!(h.app.take_effects().is_empty());
+        let linux = SlotApp::build(EngineBackend::Linux, false);
+        let linux_window = linux.app.engine_window(&linux.window).expect("attached");
+        assert!(
+            !linux
+                .app
+                .take_mac_safe_mode_key(linux_window, &key("R", safe, KeyEventKind::Down))
         );
     }
 

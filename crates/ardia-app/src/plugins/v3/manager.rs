@@ -29,6 +29,12 @@ pub const MAX_INSTALL_FILES: usize = 4096;
 
 #[path = "manager_ops.rs"]
 mod ops;
+#[path = "manager_park.rs"]
+mod park;
+#[path = "manager_safe.rs"]
+mod safe;
+
+pub use safe::Inspected;
 
 pub use ops::theme_info;
 
@@ -74,6 +80,10 @@ pub struct Manager {
     folder_watch: Mutex<Option<Arc<crate::folder_watch::FolderWatcher>>>,
     cdp_routes: Arc<host::cdp::Routes>,
     pillar_shared: Arc<pillars::Shared>,
+    safe_mode: Mutex<Option<super::safe_mode::SafeModeReason>>,
+    safe_mode_wish: Mutex<Option<super::safe_mode::SafeModeWish>>,
+    reload_times: Mutex<BTreeMap<String, f64>>,
+    hot: Mutex<Option<Arc<super::hot_reload::HotReloader>>>,
 }
 
 struct WorkGuard(Arc<Manager>);
@@ -114,6 +124,10 @@ impl Manager {
             folder_watch: Mutex::new(None),
             cdp_routes: Arc::default(),
             pillar_shared,
+            safe_mode: Mutex::new(None),
+            safe_mode_wish: Mutex::new(None),
+            reload_times: Mutex::new(BTreeMap::new()),
+            hot: Mutex::new(None),
         })
     }
 
@@ -148,6 +162,7 @@ impl Manager {
     pub fn start(self: &Arc<Self>) {
         let started = Instant::now();
         self.discover();
+        self.recover_parked();
         telemetry::took(Timing::Discovery, started.elapsed());
         let keep: BTreeSet<String> = self
             .ids()
@@ -158,16 +173,19 @@ impl Manager {
             })
             .collect();
         self.pillar_shared.reconcile_orphans(keep);
+        self.pillar_shared.set_safe(self.refuses_in_safe_mode());
         for id in self.ids() {
-            if self
-                .effective(&id)
-                .is_some_and(|effective| effective.enabled)
+            if !self.refuses_in_safe_mode()
+                && self
+                    .effective(&id)
+                    .is_some_and(|effective| effective.enabled)
                 && let Err(problem) = self.enable(&id)
             {
                 log::warn!(target: "ardia_app::plugins::v3", "{id} didn't start: {problem}");
             }
         }
         self.watch_folders();
+        self.start_hot_reload();
         self.env.changed();
     }
 
@@ -181,10 +199,11 @@ impl Manager {
     }
 
     fn discover_locked(&self) {
-        let found = discovery::discover(&self.roots());
+        let found = self.discovered();
         let listed: BTreeSet<String> = found.iter().map(|found| found.id.clone()).collect();
         let mut fresh = Vec::new();
         let mut stale = Vec::new();
+        let mut dropped = Vec::new();
         {
             let book = self.book.lock();
             let mut plugins = self.plugins.lock();
@@ -194,7 +213,13 @@ impl Manager {
                     .filter(|(id, entry)| entry.running.is_some() && !listed.contains(*id))
                     .map(|(id, _)| id.clone()),
             );
-            plugins.retain(|id, entry| entry.running.is_some() || listed.contains(id));
+            plugins.retain(|id, entry| {
+                let kept = entry.running.is_some() || listed.contains(id);
+                if !kept {
+                    dropped.push(id.clone());
+                }
+                kept
+            });
             for found in found {
                 let problems = found.manifest.as_ref().err().cloned().unwrap_or_default();
                 if !problems.is_empty() {
@@ -236,10 +261,11 @@ impl Manager {
                 }
             }
         }
+        for id in &dropped {
+            self.retire_leftovers(id);
+        }
         for id in &stale {
-            if self.disable_locked(id) {
-                log::warn!(target: "ardia_app::plugins::v3", "{id} stopped: its plugin.json changed, so it needs a fresh review");
-            }
+            self.stop_stale(id);
         }
         if !stale.is_empty() {
             self.plugins
@@ -297,8 +323,19 @@ impl Manager {
     }
 
     fn enable_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let started = self.start_locked(id);
+        if started.is_err() && !self.closing() {
+            self.refresh_hot();
+        }
+        started
+    }
+
+    fn start_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
         if self.closing() {
             return Err(CLOSING.into());
+        }
+        if self.refuses_in_safe_mode() {
+            return Err(super::safe_mode::SAFE_MODE_ON.into());
         }
         if self.is_running(id) {
             return Ok(());
@@ -455,6 +492,7 @@ impl Manager {
         if let Some(pillars) = &pillars {
             pillars.start();
         }
+        self.refresh_hot();
         telemetry::note(Event::Enabled);
         telemetry::took(Timing::Enable, started.elapsed());
         Ok(())
@@ -463,29 +501,6 @@ impl Manager {
     pub fn disable(&self, id: &str) -> bool {
         let _serial = self.lifecycle.lock();
         self.disable_locked(id)
-    }
-
-    fn disable_locked(&self, id: &str) -> bool {
-        let stopped = self.stop_locked(id, true);
-        if !stopped {
-            self.retire_leftovers(id);
-        }
-        stopped
-    }
-
-    fn retire_leftovers(&self, id: &str) {
-        if self.pillar_shared.holds(id) {
-            self.pillar_shared
-                .retire_plugin(id, pillars::latest_generation());
-        }
-    }
-
-    fn start_or_retire(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let started = self.enable_locked(id);
-        if started.is_err() || !self.is_running(id) {
-            self.retire_leftovers(id);
-        }
-        started
     }
 
     fn stop_locked(&self, id: &str, retire: bool) -> bool {
@@ -513,6 +528,7 @@ impl Manager {
         if !runtime.shutdown(STOP_TIMEOUT) {
             telemetry::failed(Failure::Teardown);
         }
+        self.refresh_hot();
         telemetry::note(Event::Disabled);
         telemetry::took(Timing::Teardown, started.elapsed());
         true
@@ -520,6 +536,9 @@ impl Manager {
 
     pub fn reload(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let _serial = self.lifecycle.lock();
+        if self.refuses_in_safe_mode() {
+            return Err(super::safe_mode::SAFE_MODE_ON.into());
+        }
         self.stop_locked(id, false);
         self.discover_locked();
         telemetry::note(Event::Reloaded);
@@ -559,33 +578,6 @@ impl Manager {
             telemetry::note(Event::GrantChanged);
         }
         changed
-    }
-
-    pub fn reconcile(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let _serial = self.lifecycle.lock();
-        self.reconcile_locked(id)
-    }
-
-    fn reconcile_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let wanted = self
-            .manifest(id)
-            .and_then(|manifest| Some((self.effective(id)?, manifest)))
-            .filter(|(effective, _)| effective.enabled);
-        match (wanted, self.running(id)) {
-            (Some((effective, manifest)), Some(ctx)) => {
-                if ctx.effective == effective && ctx.manifest == manifest {
-                    return Ok(());
-                }
-                self.stop_locked(id, false);
-                self.start_or_retire(id)
-            }
-            (Some(_), None) => self.enable_locked(id),
-            (None, Some(_)) => {
-                self.disable_locked(id);
-                Ok(())
-            }
-            (None, None) => Ok(()),
-        }
     }
 
     fn closing(&self) -> bool {

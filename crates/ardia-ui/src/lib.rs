@@ -255,6 +255,20 @@ pub fn bring_forward_utility(handle: AnyWindowHandle, activate: bool, cx: &mut A
         .is_ok()
 }
 
+pub fn open_plugin_inspector_window(cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
+    let options = utility_options(
+        plugins::inspector::TITLE,
+        UtilityPlacement::centered(plugins::inspector::SIZE),
+        plugins::inspector::MIN_SIZE,
+        true,
+        cx,
+    );
+    let handle = cx.open_window(options, |_, cx| {
+        cx.new(plugins::inspector::PluginInspectorView::new)
+    })?;
+    Ok(handle.into())
+}
+
 pub fn open_import_window(host: Arc<dyn UiHost>, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
     open_import(
         host,

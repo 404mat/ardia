@@ -131,6 +131,7 @@ pub fn home(command: Command) -> CommandHome {
         | ManageExtensions
         | PinExtensions
         | ManagePlugins
+        | PluginInspector
         | Autofill
         | OpenFile
         | SavePage

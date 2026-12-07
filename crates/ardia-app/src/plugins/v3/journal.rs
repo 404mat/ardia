@@ -12,7 +12,7 @@ use super::staging::{
 
 pub const TOO_LARGE: &str = "the plugin extension journal would grow past its size limit";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Owned {
     pub plugin: String,
@@ -25,7 +25,7 @@ pub struct Owned {
     pub crx: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pending {
     pub plugin: String,
@@ -427,6 +427,21 @@ impl Journal {
     pub fn clear_digests(&mut self, plugin: &str) -> Result<(), String> {
         let mut next = self.owned.clone();
         for owned in next.iter_mut().filter(|owned| owned.plugin == plugin) {
+            owned.digest.clear();
+        }
+        self.commit(next, self.pending.clone())
+    }
+
+    pub fn clear_named_digests(
+        &mut self,
+        plugin: &str,
+        names: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        let mut next = self.owned.clone();
+        for owned in next
+            .iter_mut()
+            .filter(|owned| owned.plugin == plugin && names.contains(&owned.name))
+        {
             owned.digest.clear();
         }
         self.commit(next, self.pending.clone())

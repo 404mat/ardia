@@ -23,7 +23,7 @@ use super::manager::{Manager, ManagerConfig};
 use super::pillars_tests::{FakeEngine, fake_id};
 use super::staging::{self, Journal};
 
-const WAIT: Duration = Duration::from_secs(20);
+pub const WAIT: Duration = Duration::from_secs(20);
 
 struct Unlisted {
     engine: Arc<FakeEngine>,
@@ -153,15 +153,15 @@ fn a_packed_replacement_without_a_path_is_never_reloaded_or_uninstalled() {
     assert!(journal.lock().of("p").is_empty());
 }
 
-type Held = (String, String, Value, Done);
+pub type Held = (String, String, Value, Done);
 
-struct SlowEngine {
-    engine: Arc<FakeEngine>,
-    held: Mutex<Vec<Held>>,
+pub struct SlowEngine {
+    pub engine: Arc<FakeEngine>,
+    pub held: Mutex<Vec<Held>>,
 }
 
 impl SlowEngine {
-    fn release(&self) -> usize {
+    pub fn release(&self) -> usize {
         let held: Vec<Held> = std::mem::take(&mut *self.held.lock());
         let released = held.len();
         for (profile, service, args, done) in held {
@@ -215,7 +215,7 @@ impl V3Env for SlowEngine {
     }
 }
 
-fn slow_manager(data: &Path, config: &Path) -> (Arc<Manager>, Arc<SlowEngine>) {
+pub fn slow_manager(data: &Path, config: &Path) -> (Arc<Manager>, Arc<SlowEngine>) {
     let env = Arc::new(SlowEngine {
         engine: FakeEngine::with_profiles(&["Default"]),
         held: Mutex::default(),
@@ -233,7 +233,7 @@ fn slow_manager(data: &Path, config: &Path) -> (Arc<Manager>, Arc<SlowEngine>) {
     (manager, env)
 }
 
-fn start_waiting_install(data: &Path, manager: &Arc<Manager>, env: &SlowEngine) {
+pub fn start_waiting_install(data: &Path, manager: &Arc<Manager>, env: &SlowEngine) {
     plugin(data, json!({}));
     manager.discover();
     assert_eq!(
@@ -253,7 +253,7 @@ fn start_waiting_install(data: &Path, manager: &Arc<Manager>, env: &SlowEngine) 
     assert!(journal.of(PLUGIN).is_empty());
 }
 
-fn settle_until(manager: &Manager, what: &str, done: impl Fn() -> bool) {
+pub fn settle_until(manager: &Manager, what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + WAIT;
     loop {
         assert!(manager.settle_extensions(WAIT));

@@ -3,6 +3,7 @@ pub mod bridge_resources;
 pub mod bridge_shim;
 pub mod capabilities;
 pub mod contributions;
+pub mod crash_guard;
 pub mod crx;
 pub mod discovery;
 pub mod env;
@@ -10,16 +11,20 @@ pub mod extensions;
 pub mod extensions_round;
 pub mod grants;
 pub mod host;
+pub mod hot_reload;
 pub mod inflight;
+pub mod inspector;
 pub mod journal;
 pub mod lane;
 pub mod manager;
 pub mod manifest;
 pub mod pillars;
 pub mod pillars_shared;
+pub mod safe_mode;
 pub mod scripts;
 pub mod staging;
 pub mod style_shim;
+pub mod suspension;
 pub mod themes;
 pub mod ui;
 pub mod url_match;
@@ -36,11 +41,17 @@ mod confine_tests;
 #[cfg(test)]
 mod defer_tests;
 #[cfg(test)]
+mod fake_engine;
+#[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]
 mod inflight_tests;
 #[cfg(test)]
 mod late_tests;
+#[cfg(test)]
+mod page_assets_tests;
+#[cfg(test)]
+mod park_tests;
 #[cfg(test)]
 mod pillars_tests;
 #[cfg(test)]
@@ -52,11 +63,17 @@ mod review_tests;
 #[cfg(test)]
 mod rollback_tests;
 #[cfg(test)]
+mod safe_mode_tests;
+#[cfg(test)]
 mod settle_tests;
+#[cfg(test)]
+mod suspension_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod theme_bell_tests;
+#[cfg(test)]
+mod zen_tests;
 
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -151,12 +168,45 @@ pub fn create(coordinator: &Arc<AppCoordinator>, data_dir: &Path, scratch: bool)
     )
 }
 
-pub fn start_in_background(manager: &Arc<Manager>) {
+pub fn launch_safe_mode(
+    coordinator: &Arc<AppCoordinator>,
+    manager: &Arc<Manager>,
+    data_dir: &Path,
+) -> Option<safe_mode::SafeModeReason> {
+    let config = coordinator.config();
+    let started_ms = ardia_shell::diagnostics::now_ms();
+    let reason = safe_mode::decide_at_launch(
+        data_dir,
+        config.safe_mode,
+        config.background,
+        manager.plugins_would_run(),
+        started_ms,
+    );
+    let marker = crash_guard::path(data_dir);
+    let healthy = crate::counted::schedule_under(
+        "ardia-plugins-v3-crash-guard",
+        crash_guard::HEALTHY_AFTER,
+        move || {
+            crash_guard::mark_healthy(&marker, started_ms);
+        },
+    );
+    if !healthy {
+        log::warn!(target: "ardia_app::plugins::v3", "couldn't arm the crash guard's healthy mark");
+    }
+    reason
+}
+
+pub fn start_in_background(manager: &Arc<Manager>, safe_mode: Option<safe_mode::SafeModeReason>) {
     let manager = Arc::clone(manager);
     let spawned = crate::counted::thread_under(
         "ardia-plugins-v3-start",
         crate::counted::token(),
-        move || manager.start(),
+        move || {
+            if let Some(reason) = safe_mode {
+                manager.enter_safe_mode(reason);
+            }
+            manager.start()
+        },
     );
     if spawned.is_err() {
         log::warn!(target: "ardia_app::plugins::v3", "couldn't start programmable plugins");
@@ -205,6 +255,19 @@ pub fn install_ui(cx: &mut gpui::App, coordinator: &Arc<AppCoordinator>) {
         &coordinator.plugin_ui,
         coordinator.config().background || coordinator.config().scratch,
         fired,
+    );
+    ardia_ui::plugins::inspector::install_source(
+        std::rc::Rc::new(inspector::ManagerSource::new(Arc::downgrade(coordinator))),
+        cx,
+    );
+    let latching = Arc::downgrade(coordinator);
+    ardia_ui::chrome_slots::observe_safe_mode(
+        std::rc::Rc::new(move |on: bool, _: &mut gpui::App| {
+            if let Some(manager) = latching.upgrade().and_then(|c| c.plugins_v3()) {
+                manager.request_safe_mode(on.then_some(safe_mode::SafeModeReason::Chord));
+            }
+        }),
+        cx,
     );
     let bell = Arc::clone(coordinator.theme_bell());
     let watch = ring_on_theme_changes(coordinator.store(), &bell);

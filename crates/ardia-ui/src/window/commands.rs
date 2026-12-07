@@ -1265,6 +1265,12 @@ impl BrowserWindowView {
                 self.open_internal(PageKind::History, window, cx);
                 cx.notify();
             }
+            Command::PluginInspector => send(
+                self,
+                Msg::Utility(UtilityWindowKind::PluginInspector),
+                window,
+                cx,
+            ),
             Command::PinExtensions => send(self, Msg::PinDialog(true), window, cx),
             Command::AddExtension => send(
                 self,

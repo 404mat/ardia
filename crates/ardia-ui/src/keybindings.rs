@@ -40,7 +40,15 @@ const RESERVED_OVER_A_FULL_SCREEN_PAGE: &[&str] = &["std:toggleFullScreen:"];
 
 pub const SAFE_MODE_COMMAND: &str = "chromeSafeMode";
 pub const PAGE_ESCAPE_COMMAND: &str = "chromePageEscape";
-pub const SAFE_MODE_KEYS: &str = "ctrl-alt-shift-s";
+pub const SAFE_MODE_KEYS: &str = safe_mode_keys_on(Platform::current());
+
+pub const fn safe_mode_keys_on(platform: Platform) -> &'static str {
+    if platform.is_mac() {
+        "cmd-alt-shift-r"
+    } else {
+        "ctrl-alt-shift-r"
+    }
+}
 
 const RESERVED: &[&str] = &[
     SAFE_MODE_COMMAND,
@@ -793,7 +801,7 @@ pub fn page_command_for_keys_on(
     if !little_ardia
         && keys
             .iter()
-            .any(|pressed| pressed.eq_ignore_ascii_case(SAFE_MODE_KEYS))
+            .any(|pressed| pressed.eq_ignore_ascii_case(safe_mode_keys_on(platform)))
     {
         return Some(SAFE_MODE_COMMAND.to_owned());
     }

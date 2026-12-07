@@ -56,6 +56,7 @@ pub struct Pillars {
     problems: Mutex<Vec<String>>,
     queued: AtomicBool,
     force: AtomicBool,
+    forced: Mutex<BTreeSet<String>>,
     retired: AtomicBool,
     waits: AtomicU32,
     generation: u64,
@@ -103,6 +104,7 @@ impl Pillars {
             problems: Mutex::new(Vec::new()),
             queued: AtomicBool::new(false),
             force: AtomicBool::new(false),
+            forced: Mutex::new(BTreeSet::new()),
             retired: AtomicBool::new(false),
             waits: AtomicU32::new(0),
             generation: next_generation(),
@@ -292,6 +294,22 @@ impl Pillars {
         self.schedule_sync();
     }
 
+    pub fn reload_extensions(self: &Arc<Self>, names: BTreeSet<String>) {
+        self.forced.lock().extend(names);
+        self.schedule_sync();
+    }
+
+    pub fn reread_page_assets(self: &Arc<Self>) -> Result<(), String> {
+        let fresh = ScriptSet::from_contributions(&self.dir, &self.manifest.contributions)
+            .map_err(|problems| problems.join("; "))?;
+        {
+            let mut scripts = self.scripts.lock();
+            *scripts = merged_with_runtime(fresh, &scripts)?;
+        }
+        self.scripts_changed();
+        Ok(())
+    }
+
     pub fn schedule_sync(self: &Arc<Self>) {
         if self.is_retired() || self.queued.swap(true, Ordering::AcqRel) {
             return;
@@ -375,7 +393,8 @@ impl Pillars {
         let nothing = self.manifest.contributions.extensions.is_empty()
             && self.scripts.lock().is_empty()
             && !self.shared.journal.lock().holds(&self.id);
-        if nothing {
+        if nothing || self.shared.is_safe() {
+            self.forced.lock().clear();
             return;
         }
         if self.shared.env.extension_profiles().is_empty() {
@@ -388,6 +407,7 @@ impl Pillars {
             return;
         }
         self.waits.store(0, Ordering::Release);
+        let forced = std::mem::take(&mut *self.forced.lock());
         let mut problems = Vec::new();
         let config = self.bridge_config();
         let host = self.shared.host();
@@ -395,9 +415,18 @@ impl Pillars {
             .map(|root| extensions::foreign_ids(&host, &self.shared.journal, &root))
             .unwrap_or_default();
         let (wanted, declared) = self.stage_all(config.as_ref(), &foreign, &mut problems);
-        if self.force.swap(false, Ordering::AcqRel)
-            && let Err(problem) = self.shared.journal.lock().clear_digests(&self.id)
-        {
+        let everything = self.force.swap(false, Ordering::AcqRel);
+        let cleared = if everything {
+            self.shared.journal.lock().clear_digests(&self.id)
+        } else if forced.is_empty() {
+            Ok(())
+        } else {
+            self.shared
+                .journal
+                .lock()
+                .clear_named_digests(&self.id, &forced)
+        };
+        if let Err(problem) = cleared {
             problems.push(problem);
         }
         let synced = extensions::sync(
@@ -463,4 +492,15 @@ impl Pillars {
         }
         self.stop_live();
     }
+}
+
+pub fn merged_with_runtime(fresh: ScriptSet, current: &ScriptSet) -> Result<ScriptSet, String> {
+    let mut next = fresh;
+    for script in current.scripts.iter().filter(|script| script.runtime) {
+        next.put_script(script.clone())?;
+    }
+    for style in current.styles.iter().filter(|style| style.runtime) {
+        next.put_style(style.clone())?;
+    }
+    Ok(next)
 }

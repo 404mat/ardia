@@ -29,6 +29,8 @@ pub mod slide_frames;
 pub mod swipe_overlay;
 pub mod swipe_tracker;
 pub mod switch_hold;
+pub mod viewport_devtools;
+pub mod viewport_focus;
 pub mod viewports;
 
 use std::collections::HashMap;

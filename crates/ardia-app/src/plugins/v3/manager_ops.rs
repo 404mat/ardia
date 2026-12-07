@@ -60,7 +60,7 @@ impl Manager {
                     && !manager.closing()
                 {
                     telemetry.run(|| {
-                        manager.discover();
+                        manager.rediscover();
                         manager.env.changed();
                         let current = manager.folder_watch.lock().clone();
                         if let Some(watcher) = current {
@@ -83,6 +83,32 @@ impl Manager {
         if let Some(previous) = previous {
             previous.stop();
         }
+    }
+
+    pub fn rediscover(self: &Arc<Self>) {
+        let _serial = self.lifecycle.lock();
+        let broken: Vec<String> = self
+            .plugins
+            .lock()
+            .iter()
+            .filter(|(_, entry)| entry.found.manifest.is_err() && entry.running.is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.discover_locked();
+        for id in broken {
+            let fixed = self
+                .effective(&id)
+                .is_some_and(|effective| effective.enabled);
+            if fixed
+                && !self.is_running(&id)
+                && !self.refuses_in_safe_mode()
+                && !self.closing()
+                && let Err(problem) = self.enable_locked(&id)
+            {
+                log::warn!(target: "ardia_app::plugins::v3", "{id} didn't start after its plugin.json was fixed: {problem}");
+            }
+        }
+        self.refresh_hot();
     }
 
     pub fn install_from(self: &Arc<Self>, source: &Path) -> Result<String, String> {
@@ -126,6 +152,11 @@ impl Manager {
 
     pub fn shutdown(&self) -> usize {
         self.stopped.store(true, Ordering::Release);
+        self.stop_hot_reload();
+        super::super::crash_guard::mark_healthy(
+            &super::super::crash_guard::path(&self.config.data_dir),
+            ardia_shell::diagnostics::now_ms(),
+        );
         let deadline = Instant::now() + SHUTDOWN_BUDGET;
         let watcher = self.folder_watch.lock().take();
         let (stopped, waiting) = std::sync::mpsc::channel();
@@ -398,6 +429,23 @@ impl Manager {
             .get(id)
             .and_then(|entry| entry.running.as_ref())
             .and_then(|running| running.pillars.clone())
+    }
+
+    pub(super) fn discovered(&self) -> Vec<super::super::discovery::Found> {
+        let mut found = super::super::discovery::discover(&self.roots());
+        let known = self
+            .plugins
+            .lock()
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.found.dir.clone(), entry.found.source))
+            .collect();
+        super::super::discovery::keep_broken(&mut found, known);
+        found
+    }
+
+    pub fn active_tab_url(&self) -> Option<String> {
+        let state = self.env.state()?;
+        super::super::host::browser::active_tab(&state, false).map(|tab| tab.url)
     }
 
     pub fn settle_extensions(&self, within: Duration) -> bool {

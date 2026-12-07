@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
@@ -10,6 +10,7 @@ use super::extensions::{self, ExtensionHost as _};
 use super::lane::{EnvHost, Lane, LateInstall};
 use super::pillars::{PROFILE_RETRY, Pillars};
 use super::staging::Journal;
+use super::suspension::{self, Suspensions};
 use super::themes::Themes;
 use super::webkit_bridge::WebKitPlan;
 
@@ -37,6 +38,8 @@ pub struct Shared {
     pub themes: Arc<Themes>,
     pub journal: Arc<Mutex<Journal>>,
     pub lane: Arc<Lane>,
+    pub suspensions: Arc<Mutex<Suspensions>>,
+    safe: AtomicBool,
     pending: Mutex<BTreeSet<String>>,
     live: Mutex<BTreeSet<String>>,
     kept: Mutex<BTreeSet<String>>,
@@ -61,10 +64,10 @@ pub fn profiles_key(state: &ardia_state::BrowserState) -> String {
 impl Shared {
     pub fn new(data_dir: &Path, env: Arc<dyn V3Env>, persist: bool) -> Arc<Shared> {
         let sink_env = Arc::clone(&env);
-        let journal = if persist {
-            Journal::load(data_dir)
+        let (journal, suspensions) = if persist {
+            (Journal::load(data_dir), Suspensions::load(data_dir))
         } else {
-            Journal::in_memory()
+            (Journal::in_memory(), Suspensions::in_memory())
         };
         Arc::new(Shared {
             data_dir: data_dir.to_path_buf(),
@@ -76,6 +79,8 @@ impl Shared {
             env,
             journal: Arc::new(Mutex::new(journal)),
             lane: Lane::new(),
+            suspensions: Arc::new(Mutex::new(suspensions)),
+            safe: AtomicBool::new(false),
             pending: Mutex::default(),
             live: Mutex::default(),
             kept: Mutex::default(),
@@ -331,7 +336,36 @@ impl Shared {
         self.schedule_cleanup();
     }
 
+    pub fn set_safe(self: &Arc<Self>, on: bool) {
+        self.safe.store(on, Ordering::Release);
+        self.watch_profiles();
+        self.schedule_suspension();
+    }
+
+    pub fn is_safe(&self) -> bool {
+        self.safe.load(Ordering::Acquire)
+    }
+
+    fn schedule_suspension(self: &Arc<Self>) {
+        let shared = Arc::clone(self);
+        self.lane
+            .push(Box::new(move || shared.reconcile_suspension()));
+    }
+
+    fn reconcile_suspension(self: &Arc<Self>) {
+        let host = self.host();
+        let problems = if self.is_safe() {
+            suspension::suspend(&host, &self.journal, &self.suspensions)
+        } else {
+            suspension::resume(&host, &self.suspensions)
+        };
+        for problem in &problems {
+            log::warn!(target: "ardia_app::plugins::v3", "Safe Mode extensions: {problem}");
+        }
+    }
+
     pub fn profiles_changed(self: &Arc<Self>) {
+        self.schedule_suspension();
         let active: Vec<Arc<Pillars>> = {
             let mut active = self.active.lock();
             active.retain(|_, known| known.strong_count() > 0);

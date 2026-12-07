@@ -60,6 +60,7 @@ pub struct CoordinatorConfig {
     pub release_notes_launch: Option<ardia_state::ntp_extras::InspectedReleaseNotes>,
     pub release_notes_page: Option<String>,
     pub app_version: Option<String>,
+    pub safe_mode: bool,
 }
 
 impl Default for CoordinatorConfig {
@@ -80,6 +81,7 @@ impl Default for CoordinatorConfig {
             release_notes_launch: None,
             release_notes_page: None,
             app_version: None,
+            safe_mode: false,
         }
     }
 }
@@ -1072,7 +1074,8 @@ impl AppCoordinator {
         if let Some(previous) = previous {
             previous.shutdown();
         }
-        crate::plugins::v3::start_in_background(&manager);
+        let safe_mode = crate::plugins::v3::launch_safe_mode(self, &manager, data_dir);
+        crate::plugins::v3::start_in_background(&manager, safe_mode);
     }
 
     pub fn plugins_v3(&self) -> Option<Arc<crate::plugins::v3::Manager>> {
