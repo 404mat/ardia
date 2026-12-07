@@ -545,6 +545,12 @@ impl LiveHub {
             let pending: Vec<(String, Vec<String>)> = state
                 .completing
                 .iter()
+                .filter(|(folder, _)| {
+                    state
+                        .folders
+                        .get(*folder)
+                        .is_none_or(|folder| folder.plugin.is_none())
+                })
                 .map(|(folder, ids)| {
                     (
                         folder.clone(),
@@ -1515,6 +1521,10 @@ impl LiveHub {
                 only_folder.is_none_or(|f| r.folder_id == f)
                     && allow_item(&r.item_id)
                     && (!r.item_id.starts_with("github:")
+                        || live
+                            .folders
+                            .get(&r.folder_id)
+                            .is_some_and(|folder| folder.plugin.is_some())
                         || live.accounts.contains_key(&LiveSourceId::Github))
                     && r.completed
                     && live

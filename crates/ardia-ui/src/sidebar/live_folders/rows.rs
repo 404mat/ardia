@@ -622,10 +622,7 @@ mod tests {
         assert!(matches!(rows[8], Row::More { count: 2, .. }));
         assert!(matches!(
             rows[9],
-            Row::Header {
-                title: "Review Requests",
-                ..
-            }
+            Row::Header { ref title, .. } if title == "Review Requests"
         ));
         let all = folder_rows(
             &folder(FolderKind::PullRequests),
