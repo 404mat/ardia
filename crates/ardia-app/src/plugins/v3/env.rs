@@ -354,7 +354,17 @@ impl V3Env for CoordinatorV3Env {
             let Some(engine) = c.engine() else {
                 return done(Err(NO_ENGINE.into()));
             };
-            let reply = engine.call_service(&service, &profile, &args.to_string());
+            let state = c.store().snapshot();
+            let directory = state
+                .profile_order
+                .iter()
+                .filter(|id| !id.is_incognito() && state.profiles.contains_key(*id))
+                .find(|id| crate::reconcile::canonical_profile_folder(&state, id) == profile)
+                .and_then(|id| c.service_profile_dir(id));
+            let Some(directory) = directory else {
+                return done(Err("the extension's profile is no longer loaded".into()));
+            };
+            let reply = engine.call_service(&service, &directory, &args.to_string());
             c.spawn(async move { done(reply.await.map_err(|error| error.to_string())) });
         });
     }
@@ -366,7 +376,8 @@ impl V3Env for CoordinatorV3Env {
                 .profile_order
                 .iter()
                 .filter(|id| !id.is_incognito() && state.profiles.contains_key(*id))
-                .filter_map(|id| c.service_profile_dir(id))
+                .filter(|id| c.engine_profile(id).is_some())
+                .map(|id| crate::reconcile::canonical_profile_folder(&state, id))
                 .collect();
             folders.sort();
             folders.dedup();
