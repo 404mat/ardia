@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
-use ardia_engine::{DownloadCommand, PermissionResult};
+use ardia_engine::{AutofillPromptAction, DownloadCommand, PasswordPromptAction, PermissionResult};
 use ardia_state::windows::Popover;
 use ardia_state::{Action, GroupId, ProfileId, SplitId, TabId, WindowId};
 use gpui::{App, ClickEvent, Context, Pixels, Point, SharedString, WeakEntity, Window};
 
-use crate::host::{UiHost, UtilityWindowKind};
+use crate::host::{CastCommand, UiHost, UtilityWindowKind};
 use crate::settings::rows::Pane;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,7 +90,7 @@ pub enum Msg {
         command: String,
         context: serde_json::Map<String, serde_json::Value>,
     },
-    Cast(TabId),
+    Cast(CastCommand),
     Share(TabId),
     CopyScreenshot(TabId),
     Download {
@@ -123,13 +123,13 @@ pub enum Msg {
     Password {
         tab: TabId,
         generation: u64,
-        action: String,
+        action: PasswordPromptAction,
         username: Option<String>,
     },
     Autofill {
         tab: TabId,
         prompt: i64,
-        action: String,
+        action: AutofillPromptAction,
     },
     Extension {
         tab: TabId,
@@ -154,19 +154,6 @@ pub enum Msg {
     PinDialog(bool),
     DropFiles(Vec<String>),
     CloseSidePanel,
-    StopCastRoute(String),
-    StartCasting {
-        tab: TabId,
-        device: String,
-    },
-    StopCasting {
-        tab: TabId,
-        device: String,
-    },
-    CastSource {
-        tab: TabId,
-        screen: bool,
-    },
     Utility(UtilityWindowKind),
     SettingsAt(Pane),
     SettingsTo(crate::settings::SettingsDestination),
@@ -330,7 +317,7 @@ impl Msg {
                 }
                 _ => {}
             },
-            Msg::Cast(tab) => host.show_cast(tab),
+            Msg::Cast(command) => host.cast_command(command),
             Msg::Share(tab) => host.share_tab(tab),
             Msg::CopyScreenshot(tab) => host.copy_screenshot(tab),
             Msg::Download { id, command } => host.download_command(id, command),
@@ -361,7 +348,6 @@ impl Msg {
                 Some(window) => host.set_extension_pinned(window.clone(), extension, pinned),
                 None => return Some(Msg::PinExtension { extension, pinned }),
             },
-            Msg::StopCastRoute(route) => host.stop_cast_route(route),
             Msg::ResolveInstall { request, accepted } => {
                 host.resolve_extension_install(request, accepted)
             }
@@ -397,9 +383,6 @@ impl Msg {
                 Some(window) => host.close_extension_popup(window.clone()),
                 None => return Some(Msg::CloseExtensionPopup),
             },
-            Msg::StartCasting { tab, device } => host.start_casting(tab, device),
-            Msg::StopCasting { tab, device } => host.stop_casting(tab, device),
-            Msg::CastSource { tab, screen } => host.set_cast_source(tab, screen),
             Msg::Utility(kind) => host.open_utility_window(kind),
             Msg::SettingsAt(pane) => {
                 crate::settings::request_pane(pane, cx);
@@ -414,7 +397,9 @@ impl Msg {
                 crate::settings::request_profile_settings(profile, cx);
                 host.open_utility_window(UtilityWindowKind::Settings);
             }
-            Msg::Import { source, profile } => host.start_import(source, profile),
+            Msg::Import { source, profile } => {
+                host.import_command(crate::host::ImportCommand::Start { source, profile });
+            }
             Msg::Live(command) => host.live_command(command),
             Msg::Calendar(command) => host.calendar_command(command),
             Msg::Report(command) => host.report_command(command),

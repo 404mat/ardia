@@ -297,7 +297,10 @@ pub fn run(view: &mut SettingsWindowView, command: &str, cx: &mut Context<Settin
     match action {
         "auto:true" | "auto:false" => {
             if state.configured {
-                view.host.set_automatic_updates(action == "auto:true");
+                view.host
+                    .update_command(crate::host::UpdateCommand::SetAutomatic(
+                        action == "auto:true",
+                    ));
             }
         }
         "channel:stable" | "channel:nightly" => {
@@ -307,12 +310,13 @@ pub fn run(view: &mut SettingsWindowView, command: &str, cx: &mut Context<Settin
                 } else {
                     UpdateChannel::Stable
                 };
-                view.host.set_update_channel(channel);
+                view.host
+                    .update_command(crate::host::UpdateCommand::SetChannel(channel));
                 follow(cx, true);
             }
         }
         "check" if check_now(Some(&state)).pressable => {
-            view.host.check_for_updates();
+            view.host.update_command(crate::host::UpdateCommand::Check);
             follow(cx, false);
         }
         _ => {}

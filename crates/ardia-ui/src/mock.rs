@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use ardia_engine::{DownloadCommand, NativeViewHandle, PermissionResult};
+use ardia_engine::{
+    AutofillPromptAction, DownloadCommand, NativeViewHandle, PasswordPromptAction, PermissionResult,
+};
 use ardia_state::ids::IdGen;
 use ardia_state::persistence::session::{LoadOptions, SessionData};
 use ardia_state::tabs::FindState;
@@ -13,8 +15,8 @@ use gpui::{AnyWindowHandle, Image};
 use parking_lot::Mutex;
 
 use crate::host::{
-    ClearBrowsingData, Confirmation, HostTabView, NativeMenuItem, PageCommand, UiHost,
-    UtilityWindowKind,
+    CastCommand, ClearBrowsingData, Confirmation, HostTabView, ImportCommand, NativeMenuItem,
+    PageCommand, PageEngineCommand, UiHost, UpdateCommand, UtilityWindowKind,
 };
 use crate::host_data::{
     CastDeviceState, CastPanel, ExtensionItem, ExtensionList, ExtensionPopupView, HostSignal,
@@ -68,10 +70,7 @@ pub enum HostCall {
     Settings(crate::settings::data::SettingsCall),
     SiteAnswer(TabId, crate::site::SiteAnswer),
     ContentBlocker(crate::site::model::ContentBlockerCommand),
-    AutomaticUpdates(bool),
-    UpdateChannel(crate::host::UpdateChannel),
-    CheckForUpdates,
-    InstallUpdate,
+    Update(UpdateCommand),
     PluginCommand(String, crate::host::PluginCommand),
     TurnPluginOff(String),
     RefreshSitePanel(TabId),
@@ -139,13 +138,13 @@ pub enum HostCall {
     },
     Password {
         tab: TabId,
-        action: String,
+        action: PasswordPromptAction,
         username: Option<String>,
     },
     Autofill {
         tab: TabId,
         prompt: i64,
-        action: String,
+        action: AutofillPromptAction,
     },
     Extension {
         tab: TabId,
@@ -213,10 +212,7 @@ pub enum HostCall {
     Trash(String),
     OpenWhenDone(String),
     ToggleReader(TabId),
-    TogglePageEngine(TabId),
-    ResetPageEngine(TabId),
-    OpenPageIn(TabId, ardia_state::model::PageEngine),
-    SetEngineMode(ardia_state::settings::EngineMode),
+    PageEngine(PageEngineCommand),
     PageCommand {
         tab: TabId,
         command: PageCommand,
@@ -1306,30 +1302,12 @@ impl UiHost for MockUiHost {
         self.staged().live
     }
 
-    fn set_automatic_updates(&self, on: bool) {
-        self.recorded
-            .lock()
-            .calls
-            .push(HostCall::AutomaticUpdates(on));
-    }
-
-    fn set_update_channel(&self, channel: crate::host::UpdateChannel) {
-        self.recorded
-            .lock()
-            .calls
-            .push(HostCall::UpdateChannel(channel));
+    fn update_command(&self, command: UpdateCommand) {
+        self.recorded.lock().calls.push(HostCall::Update(command));
     }
 
     fn pending_update(&self) -> Option<crate::host::PendingUpdate> {
         self.recorded.lock().pending_update.clone()
-    }
-
-    fn install_update(&self) {
-        self.recorded.lock().calls.push(HostCall::InstallUpdate);
-    }
-
-    fn check_for_updates(&self) {
-        self.recorded.lock().calls.push(HostCall::CheckForUpdates);
     }
 
     fn plugin_rows(&self) -> Vec<crate::host::PluginRow> {
@@ -1687,10 +1665,6 @@ impl UiHost for MockUiHost {
         self.record(HostCall::Pip(tab));
     }
 
-    fn show_cast(&self, tab: TabId) {
-        self.record(HostCall::Cast(tab));
-    }
-
     fn share_tab(&self, tab: TabId) {
         self.record(HostCall::Share(tab));
     }
@@ -1810,7 +1784,7 @@ impl UiHost for MockUiHost {
     fn resolve_password_prompt(
         &self,
         tab_id: TabId,
-        action: String,
+        action: PasswordPromptAction,
         username: Option<String>,
         _password: Option<String>,
     ) {
@@ -1821,7 +1795,7 @@ impl UiHost for MockUiHost {
         });
     }
 
-    fn resolve_autofill_prompt(&self, tab_id: TabId, prompt_id: i64, action: String) {
+    fn resolve_autofill_prompt(&self, tab_id: TabId, prompt_id: i64, action: AutofillPromptAction) {
         self.record(HostCall::Autofill {
             tab: tab_id,
             prompt: prompt_id,
@@ -1843,29 +1817,6 @@ impl UiHost for MockUiHost {
 
     fn open_utility_window(&self, kind: UtilityWindowKind) {
         self.record(HostCall::Utility(kind));
-    }
-
-    fn start_import(&self, source: String, profile_id: ProfileId) {
-        self.record(HostCall::Import {
-            source: source.clone(),
-            profile: profile_id,
-        });
-        let (browser, data) = source.split_once(':').unwrap_or((source.as_str(), ""));
-        let stages = data
-            .split(',')
-            .filter(|key| !key.is_empty())
-            .map(|key| ImportStage::new(key, key))
-            .collect();
-        let run = {
-            let mut recorded = self.recorded.lock();
-            recorded.imports += 1;
-            recorded.imports
-        };
-        let mut progress = ImportProgress::new(run, browser, stages);
-        if let Some(first) = progress.stages.first_mut() {
-            first.state = StageState::Running;
-        }
-        self.set_import_progress(Some(progress));
     }
 
     fn automation_approved(&self, _key: &str) -> bool {
@@ -2070,62 +2021,80 @@ impl UiHost for MockUiHost {
         self.recorded.lock().casts.get(tab_id).cloned()
     }
 
-    fn start_casting(&self, tab_id: TabId, device_id: String) {
-        let choice = {
-            let recorded = self.recorded.lock();
-            recorded.casts.get(&tab_id).and_then(|panel| {
-                panel
-                    .devices
-                    .iter()
-                    .find(|device| device.id == device_id)
-                    .map(|device| crate::host_data::cast_mode::click(device.modes, panel.screen))
-            })
-        };
-        match choice {
-            Some(crate::host_data::cast_mode::CastClick::Start(mode)) => {
-                self.record(HostCall::StartCasting {
+    fn cast_command(&self, command: CastCommand) {
+        match command {
+            CastCommand::Show(tab) => self.record(HostCall::Cast(tab)),
+            CastCommand::Start {
+                tab: tab_id,
+                device: device_id,
+            } => {
+                let choice = {
+                    let recorded = self.recorded.lock();
+                    recorded.casts.get(&tab_id).and_then(|panel| {
+                        panel
+                            .devices
+                            .iter()
+                            .find(|device| device.id == device_id)
+                            .map(|device| {
+                                crate::host_data::cast_mode::click(device.modes, panel.screen)
+                            })
+                    })
+                };
+                match choice {
+                    Some(crate::host_data::cast_mode::CastClick::Start(mode)) => {
+                        self.record(HostCall::StartCasting {
+                            tab: tab_id.clone(),
+                            device: device_id.clone(),
+                            mode,
+                        });
+                        self.change_cast(&tab_id, &device_id, |device| {
+                            device.state = CastDeviceState::Connected;
+                            device.route_id = format!("route-{}", device.id);
+                        });
+                    }
+                    Some(crate::host_data::cast_mode::CastClick::ShowScreenSource) => {
+                        self.cast_command(CastCommand::Source {
+                            tab: tab_id,
+                            screen: true,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            CastCommand::Source {
+                tab: tab_id,
+                screen,
+            } => {
+                self.record(HostCall::CastSource {
+                    tab: tab_id.clone(),
+                    screen,
+                });
+                let changed = self
+                    .recorded
+                    .lock()
+                    .casts
+                    .get_mut(&tab_id)
+                    .map(|panel| panel.screen = screen)
+                    .is_some();
+                if changed {
+                    self.signal.emit(HostTopics::CAST);
+                }
+            }
+            CastCommand::Stop {
+                tab: tab_id,
+                device: device_id,
+            } => {
+                self.record(HostCall::StopCasting {
                     tab: tab_id.clone(),
                     device: device_id.clone(),
-                    mode,
                 });
                 self.change_cast(&tab_id, &device_id, |device| {
-                    device.state = CastDeviceState::Connected;
-                    device.route_id = format!("route-{}", device.id);
+                    device.state = CastDeviceState::Available;
+                    device.route_id.clear();
                 });
             }
-            Some(crate::host_data::cast_mode::CastClick::ShowScreenSource) => {
-                self.set_cast_source(tab_id, true);
-            }
-            _ => {}
+            CastCommand::StopRoute(_) => {}
         }
-    }
-
-    fn set_cast_source(&self, tab_id: TabId, screen: bool) {
-        self.record(HostCall::CastSource {
-            tab: tab_id.clone(),
-            screen,
-        });
-        let changed = self
-            .recorded
-            .lock()
-            .casts
-            .get_mut(&tab_id)
-            .map(|panel| panel.screen = screen)
-            .is_some();
-        if changed {
-            self.signal.emit(HostTopics::CAST);
-        }
-    }
-
-    fn stop_casting(&self, tab_id: TabId, device_id: String) {
-        self.record(HostCall::StopCasting {
-            tab: tab_id.clone(),
-            device: device_id.clone(),
-        });
-        self.change_cast(&tab_id, &device_id, |device| {
-            device.state = CastDeviceState::Available;
-            device.route_id.clear();
-        });
     }
 
     fn import_progress(&self) -> Option<ImportProgress> {
@@ -2136,36 +2105,56 @@ impl UiHost for MockUiHost {
         self.recorded.lock().browsers.clone()
     }
 
-    fn refresh_import_browsers(&self) {
-        self.record(HostCall::RefreshImportBrowsers);
-    }
-
-    fn run_import(&self, plan: crate::host_data::ImportPlan) {
-        self.record(HostCall::RunImport(plan.clone()));
-        let stages = plan
-            .kinds
-            .iter()
-            .map(|key| ImportStage::new(key, key))
-            .collect();
-        let run = {
-            let mut recorded = self.recorded.lock();
-            recorded.imports += 1;
-            recorded.imports
-        };
-        let mut progress = ImportProgress::new(run, &plan.source_name, stages);
-        progress.preparing = plan.profiles.len().max(1);
-        if let Some(first) = progress.stages.first_mut() {
-            first.state = StageState::Running;
+    fn import_command(&self, command: ImportCommand) {
+        match command {
+            ImportCommand::Start { source, profile } => {
+                self.record(HostCall::Import {
+                    source: source.clone(),
+                    profile,
+                });
+                let (browser, data) = source.split_once(':').unwrap_or((source.as_str(), ""));
+                let stages = data
+                    .split(',')
+                    .filter(|key| !key.is_empty())
+                    .map(|key| ImportStage::new(key, key))
+                    .collect();
+                let run = {
+                    let mut recorded = self.recorded.lock();
+                    recorded.imports += 1;
+                    recorded.imports
+                };
+                let mut progress = ImportProgress::new(run, browser, stages);
+                if let Some(first) = progress.stages.first_mut() {
+                    first.state = StageState::Running;
+                }
+                self.set_import_progress(Some(progress));
+            }
+            ImportCommand::RefreshBrowsers => self.record(HostCall::RefreshImportBrowsers),
+            ImportCommand::Run(plan) => {
+                self.record(HostCall::RunImport((*plan).clone()));
+                let stages = plan
+                    .kinds
+                    .iter()
+                    .map(|key| ImportStage::new(key, key))
+                    .collect();
+                let run = {
+                    let mut recorded = self.recorded.lock();
+                    recorded.imports += 1;
+                    recorded.imports
+                };
+                let mut progress = ImportProgress::new(run, &plan.source_name, stages);
+                progress.preparing = plan.profiles.len().max(1);
+                if let Some(first) = progress.stages.first_mut() {
+                    first.state = StageState::Running;
+                }
+                self.set_import_progress(Some(progress));
+            }
+            ImportCommand::Cancel => self.record(HostCall::CancelImport),
+            ImportCommand::ForgetKeys => self.record(HostCall::ForgetImportKeys),
+            ImportCommand::OpenFullDiskAccess
+            | ImportCommand::OpenExtensionStorePages { .. }
+            | ImportCommand::NoteStorePagesOpened => {}
         }
-        self.set_import_progress(Some(progress));
-    }
-
-    fn cancel_import(&self) {
-        self.record(HostCall::CancelImport);
-    }
-
-    fn forget_import_keys(&self) {
-        self.record(HostCall::ForgetImportKeys);
     }
 
     fn sync_status(&self) -> SyncStatus {
@@ -2461,20 +2450,8 @@ impl UiHost for MockUiHost {
         self.record(HostCall::ToggleReader(tab_id));
     }
 
-    fn toggle_page_engine(&self, tab_id: TabId) {
-        self.record(HostCall::TogglePageEngine(tab_id));
-    }
-
-    fn reset_page_engine(&self, tab_id: TabId) {
-        self.record(HostCall::ResetPageEngine(tab_id));
-    }
-
-    fn open_page_in(&self, tab_id: TabId, engine: ardia_state::model::PageEngine) {
-        self.record(HostCall::OpenPageIn(tab_id, engine));
-    }
-
-    fn set_engine_mode(&self, mode: ardia_state::settings::EngineMode) {
-        self.record(HostCall::SetEngineMode(mode));
+    fn page_engine_command(&self, command: PageEngineCommand) {
+        self.record(HostCall::PageEngine(command));
     }
 
     fn engine_mode_switching(&self) -> bool {

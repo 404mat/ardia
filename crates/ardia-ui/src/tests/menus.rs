@@ -400,7 +400,10 @@ fn prompt_buttons_send_the_answers_the_host_understands(cx: &mut TestAppContext)
     browser.click(cx, "autofill-fill");
     assert!(browser.host.calls().iter().any(|call| matches!(
         call,
-        crate::mock::HostCall::Autofill { action, .. } if action == "accept"
+        crate::mock::HostCall::Autofill {
+            action: ardia_engine::AutofillPromptAction::Accept,
+            ..
+        }
     )));
     browser.act(
         cx,
@@ -416,7 +419,10 @@ fn prompt_buttons_send_the_answers_the_host_understands(cx: &mut TestAppContext)
     browser.click(cx, "password-not-now");
     assert!(browser.host.calls().iter().any(|call| matches!(
         call,
-        crate::mock::HostCall::Password { action, .. } if action == "dismiss"
+        crate::mock::HostCall::Password {
+            action: ardia_engine::PasswordPromptAction::Dismiss,
+            ..
+        }
     )));
 }
 
