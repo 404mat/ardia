@@ -1,6 +1,8 @@
 import argparse
+import contextlib
 import datetime
 import email.utils
+import fcntl
 import gzip
 import hashlib
 import json
@@ -799,6 +801,32 @@ def write_flatpak_manifest(folder, version, source, screenshots_ref=None):
     return manifest
 
 
+@contextlib.contextmanager
+def flatpak_state_lock(state_dir):
+    with open(state_dir / '.manifest.lock', 'w') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def run_flatpak_builder(command):
+    started = time.monotonic()
+    lines = []
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as builder:
+        for line in builder.stdout:
+            lines.append(line)
+            if FLATPAK_BUILDER_PROGRESS.match(line):
+                print(f'flatpak-builder: {line.rstrip()}', file=sys.stderr, flush=True)
+    output = ''.join(lines)
+    if builder.returncode != 0:
+        sys.stderr.write(output)
+        sys.stderr.flush()
+        raise subprocess.CalledProcessError(builder.returncode, command, output=output)
+    print(f'flatpak-builder: done in {time.monotonic() - started:.1f}s', file=sys.stderr, flush=True)
+
+
 def build_flatpak_from_source(source, destination, version, work=None, screenshots_ref=None):
     for tool in ('flatpak', 'flatpak-builder'):
         if shutil.which(tool) is None:
@@ -809,18 +837,13 @@ def build_flatpak_from_source(source, destination, version, work=None, screensho
         state_env = os.environ.get('ARDIA_FLATPAK_STATE_DIR')
         state_dir = pathlib.Path(state_env).absolute() if state_env else folder / 'state'
         state_dir.mkdir(parents=True, exist_ok=True)
-        manifest_folder = state_dir / 'manifest'
-        shutil.rmtree(manifest_folder, ignore_errors=True)
-        manifest = write_flatpak_manifest(manifest_folder, version, source, screenshots_ref)
-        subprocess.run(['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', FLATHUB], check=True)
-        started = time.monotonic()
-        built = subprocess.run([*bus, 'flatpak-builder', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',
-                                '--rebuild-on-sdk-change', f'--state-dir={state_dir}', f'--repo={folder}/repo', str(folder / 'build'), str(manifest)],
-                               check=True, stdout=subprocess.PIPE, text=True)
-        for line in (built.stdout or '').splitlines():
-            if FLATPAK_BUILDER_PROGRESS.match(line):
-                print(f'flatpak-builder: {line}', file=sys.stderr)
-        print(f'flatpak-builder: done in {time.monotonic() - started:.1f}s', file=sys.stderr)
+        with flatpak_state_lock(state_dir):
+            manifest_folder = state_dir / 'manifest'
+            shutil.rmtree(manifest_folder, ignore_errors=True)
+            manifest = write_flatpak_manifest(manifest_folder, version, source, screenshots_ref)
+            subprocess.run(['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', FLATHUB], check=True)
+            run_flatpak_builder([*bus, 'flatpak-builder', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',
+                                 '--rebuild-on-sdk-change', f'--state-dir={state_dir}', f'--repo={folder}/repo', str(folder / 'build'), str(manifest)])
         started = time.monotonic()
         subprocess.run(['flatpak', 'build-bundle', f'--runtime-repo={FLATHUB}', str(folder / 'repo'), str(destination), FLATPAK_ID, 'stable'],
                        check=True, stdout=subprocess.DEVNULL)

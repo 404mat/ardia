@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import contextlib
 import datetime
+import fcntl
 import importlib.util
 import io
 import json
@@ -29,6 +30,23 @@ spec.loader.exec_module(formats)
 
 def run(*args):
     return subprocess.run([str(arg) for arg in args], capture_output=True, text=True)
+
+
+class FakeFlatpakBuilder:
+    def __init__(self, command, output='', returncode=0, on_start=None):
+        self.args = command
+        if on_start:
+            on_start(command)
+        self.stdout = io.StringIO(output)
+        self.returncode = None
+        self.exit_code = returncode
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.returncode = self.exit_code
+        return False
 
 
 class DebVersionTests(unittest.TestCase):
@@ -551,17 +569,16 @@ class FlatpakTests(unittest.TestCase):
             def run_case(output, extra_args):
                 captured = []
 
-                def fake_run(command, **_kwargs):
-                    if 'flatpak-builder' in command:
-                        manifest = pathlib.Path(command[-1])
-                        captured.append((manifest.parent / f'{formats.FLATPAK_ID}.metainfo.xml').read_text())
-                    return subprocess.CompletedProcess(command, 0)
+                def capture_metainfo(command):
+                    manifest = pathlib.Path(command[-1])
+                    captured.append((manifest.parent / f'{formats.FLATPAK_ID}.metainfo.xml').read_text())
 
                 argv = ['linux_formats.py', 'from-tarball', '--tarball', str(tarball), '--version', '0.2.49', '--flatpak', str(output), *extra_args]
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
                      mock.patch.object(sys, 'argv', argv), \
                      mock.patch.object(formats.shutil, 'which', side_effect=lambda tool: f'/usr/bin/{tool}'), \
-                     mock.patch.object(formats.subprocess, 'run', side_effect=fake_run):
+                     mock.patch.object(formats.subprocess, 'run', side_effect=lambda command, **_kwargs: subprocess.CompletedProcess(command, 0)), \
+                     mock.patch.object(formats.subprocess, 'Popen', side_effect=lambda command, **_kwargs: FakeFlatpakBuilder(command, on_start=capture_metainfo)):
                     formats.main()
                 self.assertEqual(len(captured), 1)
                 return [image.text for image in ElementTree.fromstring(captured[0]).iter('image')]
@@ -580,30 +597,35 @@ class FlatpakTests(unittest.TestCase):
             self.assertIn('never a branch', stderr.getvalue())
             fake_run.assert_not_called()
 
+    def build_flatpaks(self, root, state, builder, runs=1):
+        payload = root / 'payload'
+        payload.mkdir(exist_ok=True)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), \
+             mock.patch.dict(os.environ, {'ARDIA_FLATPAK_STATE_DIR': str(state), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/dev/null'}), \
+             mock.patch.object(formats.shutil, 'which', side_effect=lambda tool: f'/usr/bin/{tool}'), \
+             mock.patch.object(formats.subprocess, 'run', side_effect=lambda command, **_kwargs: subprocess.CompletedProcess(command, 0)), \
+             mock.patch.object(formats.subprocess, 'Popen', side_effect=builder):
+            try:
+                for run_index in range(runs):
+                    work = root / f'run-{run_index}'
+                    work.mkdir()
+                    formats.build_flatpak_from_dir(payload, root / f'{run_index}.flatpak', '0.2.49', work=work)
+            finally:
+                self.stderr = stderr.getvalue()
+
     def test_a_shared_state_dir_keeps_the_manifest_path_so_the_build_cache_hits_across_runs(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = pathlib.Path(scratch)
             state = root / 'state'
-            payload = root / 'payload'
-            payload.mkdir()
             builds = []
 
-            def fake_run(command, **_kwargs):
-                if 'flatpak-builder' in command:
-                    manifest = pathlib.Path(command[-1])
-                    builds.append((command, manifest, json.loads(manifest.read_text())))
-                    return subprocess.CompletedProcess(command, 0, stdout='Cache hit for zypak, skipping build\nBuilding module ardia in /x\n')
-                return subprocess.CompletedProcess(command, 0)
+            def record(command):
+                manifest = pathlib.Path(command[-1])
+                builds.append((command, manifest, json.loads(manifest.read_text())))
 
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr), \
-                 mock.patch.dict(os.environ, {'ARDIA_FLATPAK_STATE_DIR': str(state), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/dev/null'}), \
-                 mock.patch.object(formats.shutil, 'which', side_effect=lambda tool: f'/usr/bin/{tool}'), \
-                 mock.patch.object(formats.subprocess, 'run', side_effect=fake_run):
-                for run_index in range(2):
-                    work = root / f'run-{run_index}'
-                    work.mkdir()
-                    formats.build_flatpak_from_dir(payload, root / f'{run_index}.flatpak', '0.2.49', work=work)
+            self.build_flatpaks(root, state, lambda command, **_kwargs: FakeFlatpakBuilder(
+                command, 'Cache hit for zypak, skipping build\nBuilding module ardia in /x\n', on_start=record), runs=2)
 
             (first_command, first_manifest, first_json), (_, second_manifest, second_json) = builds
             self.assertEqual(first_manifest, second_manifest)
@@ -611,8 +633,42 @@ class FlatpakTests(unittest.TestCase):
             self.assertEqual(first_json['modules'][0], second_json['modules'][0])
             self.assertIn(f'--state-dir={state}', first_command)
             self.assertIn('--rebuild-on-sdk-change', first_command)
-            self.assertIn('flatpak-builder: Cache hit for zypak, skipping build', stderr.getvalue())
-            self.assertIn('flatpak-builder: Building module ardia in /x', stderr.getvalue())
+            self.assertIn('flatpak-builder: Cache hit for zypak, skipping build', self.stderr)
+            self.assertIn('flatpak-builder: Building module ardia in /x', self.stderr)
+
+    def test_flatpak_builder_holds_the_state_dir_lock_until_it_exits(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            state = root / 'state'
+            contended = []
+
+            def try_lock(_command):
+                with open(state / '.manifest.lock') as other:
+                    try:
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        contended.append(False)
+                    except BlockingIOError:
+                        contended.append(True)
+
+            self.build_flatpaks(root, state, lambda command, **_kwargs: FakeFlatpakBuilder(command, on_start=try_lock))
+            self.assertEqual(contended, [True])
+            with open(state / '.manifest.lock') as other:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_failed_flatpak_builder_keeps_its_whole_output_and_releases_the_lock(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            state = root / 'state'
+            output = 'Building module zypak in /x\nmake: *** [Makefile:12: zypak-helper] Error 1\n'
+            with self.assertRaises(subprocess.CalledProcessError) as failed:
+                self.build_flatpaks(root, state, lambda command, **_kwargs: FakeFlatpakBuilder(command, output, returncode=2))
+            self.assertEqual(failed.exception.returncode, 2)
+            self.assertEqual(failed.exception.output, output)
+            self.assertIn('flatpak-builder: Building module zypak in /x', self.stderr)
+            self.assertIn('make: *** [Makefile:12: zypak-helper] Error 1', self.stderr)
+            self.assertNotIn('flatpak-builder: done', self.stderr)
+            with open(state / '.manifest.lock') as other:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     @unittest.skipUnless(shutil.which('appstreamcli'), 'appstreamcli')
     def test_appstreamcli_accepts_the_metainfo(self):
