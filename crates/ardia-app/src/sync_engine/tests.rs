@@ -1180,18 +1180,18 @@ fn only_the_mac_defaults_to_an_icloud_drive_sync_folder() {
 }
 
 #[test]
-fn a_pending_drive_cleanup_shows_even_without_a_folder() {
+fn a_pending_drive_cleanup_shows_only_where_google_drive_can_retry_it() {
     use ardia_ui::sync_api::FolderInfo;
-    assert_eq!(super::folder_answer_with(None, false, false), None);
-    let cleanup = super::folder_answer_with(None, true, false).expect("a cleanup answer");
+    assert_eq!(super::folder_answer_with(None, false, true, false), None);
+    assert_eq!(super::folder_answer_with(None, true, false, false), None);
+    let cleanup = super::folder_answer_with(None, true, true, false).expect("a cleanup answer");
     assert!(cleanup.drive_cleanup_pending && cleanup.path.is_empty() && !cleanup.exists);
     let chosen = FolderInfo {
         path: "/home/me/Dropbox/Ardia Sync".into(),
-        drive_cleanup_pending: true,
         ..FolderInfo::default()
     };
     assert_eq!(
-        super::folder_answer_with(Some(chosen.clone()), true, false),
+        super::folder_answer_with(Some(chosen.clone()), true, false, false),
         Some(chosen)
     );
     let machine = mac("Folder Answer");
@@ -1199,11 +1199,36 @@ fn a_pending_drive_cleanup_shows_even_without_a_folder() {
         .engine
         .folder_answer(None)
         .expect("the scratch default folder");
-    assert!(!scratch.path.is_empty() && !scratch.drive_cleanup_pending);
-    let stale = "Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync".to_owned();
-    let answered = machine
-        .engine
-        .folder_answer(Some(stale.clone()))
-        .expect("a folder");
-    assert_eq!(answered.path == stale, cfg!(target_os = "macos"));
+    assert!(!scratch.path.is_empty());
+    assert!(!scratch.drive_cleanup_pending);
+    if !cfg!(target_os = "macos") {
+        assert!(!super::drive::configured());
+    }
+}
+
+#[test]
+fn a_legacy_icloud_folder_counts_as_chosen_only_when_it_holds_sync_data() {
+    let root = tmp();
+    let machine = mac("Legacy Folder");
+    for name in [super::vault::FOLDER_NAME, super::vault::LEGACY_FOLDER_NAME] {
+        let legacy = root
+            .path()
+            .join("Library/Mobile Documents/com~apple~CloudDocs")
+            .join(name);
+        let path = pstr(&legacy);
+        let empty = machine
+            .engine
+            .folder_answer(Some(path.clone()))
+            .expect("a folder");
+        assert_eq!(empty.path == path, cfg!(target_os = "macos"), "{name}");
+        let (keys, _) = vault_at(&legacy, 7);
+        fs::create_dir_all(legacy.join(keys.chain_tag())).unwrap();
+        assert!(super::vault::has_sync_data(&legacy), "{name}");
+        let populated = machine
+            .engine
+            .folder_answer(Some(path.clone()))
+            .expect("a folder");
+        assert_eq!(populated.path, path, "{name}");
+        assert!(populated.has_sync_data, "{name}");
+    }
 }

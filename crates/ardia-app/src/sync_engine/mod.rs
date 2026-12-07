@@ -244,10 +244,11 @@ pub fn device_name() -> String {
 pub fn folder_answer_with(
     chosen: Option<FolderInfo>,
     cleanup_pending: bool,
+    drive_offered: bool,
     icloud_available: bool,
 ) -> Option<FolderInfo> {
     chosen.or_else(|| {
-        cleanup_pending.then(|| FolderInfo {
+        (cleanup_pending && drive_offered).then(|| FolderInfo {
             icloud_available,
             drive_cleanup_pending: true,
             ..FolderInfo::default()
@@ -517,17 +518,21 @@ impl SyncEngine {
             exists,
             writable: exists && writable(&chosen),
             has_sync_data: exists && vault::has_sync_data(&chosen),
-            drive_cleanup_pending: self.pending_drive_cleanup().is_some(),
+            drive_cleanup_pending: drive::configured() && self.pending_drive_cleanup().is_some(),
         }
     }
 
     pub fn folder_answer(&self, path: Option<String>) -> Option<FolderInfo> {
-        let chosen = ardia_ui::sync_api::chosen_folder(ardia_ui::platform_copy::PLATFORM, path)
+        let chosen =
+            ardia_ui::sync_api::chosen_folder(ardia_ui::platform_copy::PLATFORM, path, |path| {
+                vault::has_sync_data(Path::new(path))
+            })
             .or_else(|| self.default_folder_path())
             .map(|path| self.folder_info(Some(&path)));
         folder_answer_with(
             chosen,
             self.pending_drive_cleanup().is_some(),
+            drive::configured(),
             self.icloud_available(),
         )
     }

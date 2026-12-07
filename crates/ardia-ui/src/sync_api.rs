@@ -58,8 +58,11 @@ pub fn stale_icloud_default(platform: crate::platform_copy::Platform, path: &str
 pub fn chosen_folder(
     platform: crate::platform_copy::Platform,
     path: Option<String>,
+    has_sync_data: impl FnOnce(&str) -> bool,
 ) -> Option<String> {
-    path.filter(|path| !path.is_empty() && !stale_icloud_default(platform, path))
+    path.filter(|path| {
+        !path.is_empty() && (!stale_icloud_default(platform, path) || has_sync_data(path))
+    })
 }
 
 pub fn google_drive_offered() -> bool {

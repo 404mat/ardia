@@ -368,7 +368,8 @@ pub fn needs_folder(info: Option<&FolderInfo>) -> bool {
 
 pub fn needs_folder_on(platform: Platform, info: Option<&FolderInfo>) -> bool {
     info.is_none_or(|info| {
-        crate::sync_api::chosen_folder(platform, Some(info.path.clone())).is_none()
+        crate::sync_api::chosen_folder(platform, Some(info.path.clone()), |_| info.has_sync_data)
+            .is_none()
     })
 }
 
@@ -1949,7 +1950,9 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                 ],
             ));
         }
-        if info.as_ref().is_some_and(|info| info.drive_cleanup_pending) {
+        if crate::sync_api::google_drive_offered()
+            && info.as_ref().is_some_and(|info| info.drive_cleanup_pending)
+        {
             let choosing = view.sync.choosing_google_drive;
             rows.push(row(
                 &p,
@@ -2405,6 +2408,14 @@ mod tests {
                 ..FolderInfo::default()
             };
             assert!(!needs_folder_on(platform, Some(&chosen)));
+            for path in stale {
+                let populated = FolderInfo {
+                    path: path.into(),
+                    has_sync_data: true,
+                    ..FolderInfo::default()
+                };
+                assert!(!needs_folder_on(platform, Some(&populated)), "{path}");
+            }
         }
         let mac = FolderInfo {
             path: "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync".into(),
