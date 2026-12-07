@@ -2,6 +2,7 @@ pub mod bridge;
 pub mod bridge_shim;
 pub mod capabilities;
 pub mod contributions;
+pub mod crx;
 pub mod discovery;
 pub mod env;
 pub mod extensions;
@@ -15,9 +16,12 @@ pub mod scripts;
 pub mod staging;
 pub mod themes;
 pub mod ui;
+pub mod webkit_bridge;
 
 #[cfg(test)]
 mod bridge_tests;
+#[cfg(test)]
+mod cleanup_tests;
 #[cfg(test)]
 mod pillars_tests;
 #[cfg(test)]

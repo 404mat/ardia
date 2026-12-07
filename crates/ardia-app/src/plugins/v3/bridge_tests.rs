@@ -19,8 +19,8 @@ use super::bridge::{
 use super::env::{DevtoolsOp, Done, Guard, V3Env, Watcher};
 use super::manager::{Manager, ManagerConfig};
 use super::pillars_tests::{FakeEngine, fake_id};
-use super::scripts::WebKitScript;
 use super::ui::{UiOp, UiSink};
+use super::webkit_bridge::WebKitPlan;
 
 const WAIT: Duration = Duration::from_secs(30);
 const KITCHEN: &str = "kitchen-sink";
@@ -284,8 +284,10 @@ impl V3Env for KitchenEnv {
         self.overlays.lock().push(overlay.is_some());
     }
 
-    fn webkit_scripts(&self, owner: &str, scripts: Vec<WebKitScript>) {
-        self.webkit.lock().insert(owner.to_owned(), scripts.len());
+    fn webkit_scripts(&self, owner: &str, plan: WebKitPlan) {
+        self.webkit
+            .lock()
+            .insert(owner.to_owned(), plan.scripts.len());
     }
 }
 
@@ -363,7 +365,12 @@ fn turning_off_the_kitchen_sink_leaves_no_extension_style_theme_or_thread_behind
         "companion and page scripts join the user's extension"
     );
     assert_eq!(engine.ids("Profile 1").len(), 2);
-    assert_eq!(env.webkit.lock().get("plugin:kitchen-sink"), Some(&2));
+    let bridged = usize::from(cfg!(target_os = "macos"));
+    assert_eq!(
+        env.webkit.lock().get("plugin:kitchen-sink"),
+        Some(&(2 + bridged)),
+        "a style, a script and, on WebKit, the isolated-world bridge"
+    );
     assert_eq!(env.overlays.lock().last(), Some(&true));
     assert_eq!(manager.themes().host(), Some("github.com".into()));
     let pillars = manager.pillars(KITCHEN).expect("pillars run");

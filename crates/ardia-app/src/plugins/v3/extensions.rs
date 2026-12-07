@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use super::crx;
 use super::staging::{self, Journal, Owned, valid_extension_id};
 
 pub const LIST: &str = "ac_extensions_list";
@@ -105,30 +106,65 @@ struct Round<'a> {
     out: Synced,
 }
 
+pub const ALREADY_HAD: &str = "you already had this extension, so the plugin leaves it alone";
+pub const OTHER_ID: &str = "the updated package has a different extension id";
+
 impl Round<'_> {
-    fn install(&mut self, profile: &str, wanted: &Wanted, list: &[Listed]) {
-        let service = if wanted.crx { INSTALL_CRX } else { INSTALL };
-        let id = match self
+    fn problem(&mut self, profile: &str, wanted: &Wanted, problem: &str) {
+        self.out
+            .problems
+            .push(format!("{} in {profile}: {problem}", wanted.name));
+    }
+
+    fn install_crx(
+        &mut self,
+        profile: &str,
+        wanted: &Wanted,
+        expected: &str,
+        list: &[Listed],
+    ) -> Result<(), String> {
+        let id = self
             .host
-            .call(profile, service, json!({ "path": path_text(&wanted.path) }))
-            .and_then(|reply| installed_id(&reply))
-        {
+            .call(
+                profile,
+                INSTALL_CRX,
+                json!({ "path": path_text(&wanted.path) }),
+            )
+            .and_then(|reply| installed_id(&reply))?;
+        if id == expected {
+            return Ok(());
+        }
+        if !list.iter().any(|item| item.id == id) {
+            let _ = self.host.call(profile, UNINSTALL, json!({ "id": id }));
+        }
+        Err(
+            "the engine installed a different extension than the package names, so it was removed"
+                .into(),
+        )
+    }
+
+    fn install(&mut self, profile: &str, wanted: &Wanted, list: &[Listed]) {
+        let installed = if wanted.crx {
+            crx::id_from_file(&wanted.path).and_then(|expected| {
+                if list.iter().any(|item| item.id == expected) {
+                    return Err(ALREADY_HAD.to_owned());
+                }
+                self.install_crx(profile, wanted, &expected, list)
+                    .map(|()| expected)
+            })
+        } else {
+            self.host
+                .call(profile, INSTALL, json!({ "path": path_text(&wanted.path) }))
+                .and_then(|reply| installed_id(&reply))
+        };
+        let id = match installed {
             Ok(id) => id,
-            Err(problem) => {
-                self.out
-                    .problems
-                    .push(format!("{} in {profile}: {problem}", wanted.name));
-                return;
-            }
+            Err(problem) => return self.problem(profile, wanted, &problem),
         };
         let preexisting = list.iter().find(|item| item.id == id);
         let ours = preexisting.is_none_or(|item| !wanted.crx && under(self.owned_root, &item.path));
         if !ours {
-            self.out.problems.push(format!(
-                "{} in {profile}: you already had this extension, so the plugin leaves it alone",
-                wanted.name
-            ));
-            return;
+            return self.problem(profile, wanted, ALREADY_HAD);
         }
         let owned = Owned {
             plugin: self.plugin.to_owned(),
@@ -143,20 +179,14 @@ impl Round<'_> {
         }
     }
 
-    fn refresh(&mut self, profile: &str, wanted: &Wanted, owned: Owned) {
+    fn refresh(&mut self, profile: &str, wanted: &Wanted, owned: Owned, list: &[Listed]) {
         let reply = if wanted.crx {
-            self.host
-                .call(
-                    profile,
-                    INSTALL_CRX,
-                    json!({ "path": path_text(&wanted.path) }),
-                )
-                .and_then(|reply| installed_id(&reply))
-                .and_then(|id| {
-                    (id == owned.id)
-                        .then_some(())
-                        .ok_or_else(|| "the updated package has a different extension id".into())
-                })
+            crx::id_from_file(&wanted.path).and_then(|expected| {
+                if expected != owned.id {
+                    return Err(OTHER_ID.to_owned());
+                }
+                self.install_crx(profile, wanted, &expected, list)
+            })
         } else {
             self.host
                 .call(profile, RELOAD, json!({ "id": owned.id }))
@@ -198,7 +228,7 @@ impl Round<'_> {
         }
     }
 
-    fn profile(&mut self, profile: &str, wanted: &[Wanted]) {
+    fn profile(&mut self, profile: &str, wanted: &[Wanted], keep: &BTreeSet<String>) {
         let list = match listed(self.host, profile) {
             Ok(list) => list,
             Err(problem) => {
@@ -217,7 +247,7 @@ impl Round<'_> {
             match owned {
                 Some(owned) if list.iter().any(|listed| listed.id == owned.id) => {
                     if owned.digest != item.digest {
-                        self.refresh(profile, item, owned);
+                        self.refresh(profile, item, owned, &list);
                     }
                 }
                 Some(owned) => {
@@ -233,6 +263,7 @@ impl Round<'_> {
             .of(self.plugin)
             .into_iter()
             .filter(|owned| owned.profile == profile)
+            .filter(|owned| !keep.contains(&owned.name))
             .filter(|owned| wanted.iter().all(|item| item.name != owned.name))
             .collect();
         for owned in stale {
@@ -247,6 +278,7 @@ pub fn sync(
     data_dir: &Path,
     plugin: &str,
     wanted: &[Wanted],
+    keep: &BTreeSet<String>,
 ) -> Synced {
     let Some(owned_root) = staging::plugin_dir(data_dir, plugin) else {
         return Synced {
@@ -263,7 +295,7 @@ pub fn sync(
         out: Synced::default(),
     };
     for profile in &profiles {
-        round.profile(profile, wanted);
+        round.profile(profile, wanted, keep);
     }
     round.out
 }

@@ -67,9 +67,9 @@ impl FakeEngine {
             extensions::INSTALL | extensions::INSTALL_CRX => {
                 let path = text("path");
                 let id = if service == extensions::INSTALL_CRX {
-                    fake_id(&String::from_utf8_lossy(
-                        &std::fs::read(&path).map_err(|e| e.to_string())?,
-                    ))
+                    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                    super::crx::id_from_bytes(&bytes)
+                        .unwrap_or_else(|_| fake_id(&String::from_utf8_lossy(&bytes)))
                 } else {
                     fake_id(&path)
                 };
@@ -177,7 +177,14 @@ fn the_journal_installs_in_every_profile_and_removes_only_what_the_plugin_owns()
     );
     let journal = Mutex::new(Journal::load(data.path()));
     let want = vec![wanted(data.path(), plugin.path(), "p", "companion")];
-    let synced = extensions::sync(engine.as_ref(), &journal, data.path(), "p", &want);
+    let synced = extensions::sync(
+        engine.as_ref(),
+        &journal,
+        data.path(),
+        "p",
+        &want,
+        &BTreeSet::new(),
+    );
     assert!(synced.problems.is_empty(), "{:?}", synced.problems);
     assert_eq!(synced.installed.len(), 2);
     assert_eq!(engine.total(), 3);
@@ -187,14 +194,28 @@ fn the_journal_installs_in_every_profile_and_removes_only_what_the_plugin_owns()
         "the journal persists"
     );
 
-    let again = extensions::sync(engine.as_ref(), &journal, data.path(), "p", &want);
+    let again = extensions::sync(
+        engine.as_ref(),
+        &journal,
+        data.path(),
+        "p",
+        &want,
+        &BTreeSet::new(),
+    );
     assert!(
         again.installed.is_empty() && again.reloaded.is_empty(),
         "an unchanged copy isn't touched"
     );
 
     engine.profiles.lock().push("Profile 2".into());
-    let grown = extensions::sync(engine.as_ref(), &journal, data.path(), "p", &want);
+    let grown = extensions::sync(
+        engine.as_ref(),
+        &journal,
+        data.path(),
+        "p",
+        &want,
+        &BTreeSet::new(),
+    );
     assert_eq!(
         grown.installed.len(),
         1,
@@ -203,7 +224,14 @@ fn the_journal_installs_in_every_profile_and_removes_only_what_the_plugin_owns()
 
     write(&plugin.path().join("ext/bg.js"), "changed");
     let changed = vec![wanted(data.path(), plugin.path(), "p", "companion")];
-    let reloaded = extensions::sync(engine.as_ref(), &journal, data.path(), "p", &changed);
+    let reloaded = extensions::sync(
+        engine.as_ref(),
+        &journal,
+        data.path(),
+        "p",
+        &changed,
+        &BTreeSet::new(),
+    );
     assert_eq!(
         reloaded.reloaded.len(),
         3,
@@ -214,7 +242,7 @@ fn the_journal_installs_in_every_profile_and_removes_only_what_the_plugin_owns()
     assert!(removed.problems.is_empty(), "{:?}", removed.problems);
     assert_eq!(
         engine.ids("Default"),
-        vec![users.clone()],
+        vec![users],
         "the user's extension stays"
     );
     assert_eq!(engine.total(), 1);
@@ -232,36 +260,6 @@ fn the_journal_installs_in_every_profile_and_removes_only_what_the_plugin_owns()
 }
 
 #[test]
-fn a_crx_the_user_already_had_is_never_adopted_or_removed() {
-    let plugin = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    write(&plugin.path().join("tool.crx"), "crx bytes");
-    let engine = FakeEngine::with_profiles(&["Default"]);
-    let theirs = fake_id("crx bytes");
-    engine.installed.lock().insert(
-        "Default".into(),
-        vec![(theirs.clone(), "/chromium/Extensions/x".into())],
-    );
-    let target = staging::staged_dir(data.path(), "p", "tool")
-        .unwrap()
-        .with_extension("crx");
-    staging::stage(plugin.path(), "tool.crx", &target).unwrap();
-    let journal = Mutex::new(Journal::in_memory());
-    let want = vec![Wanted {
-        name: "tool".into(),
-        digest: staging::digest(&target),
-        path: target,
-        crx: true,
-    }];
-    let synced = extensions::sync(engine.as_ref(), &journal, data.path(), "p", &want);
-    assert!(synced.installed.is_empty());
-    assert_eq!(synced.problems.len(), 1);
-    assert!(journal.lock().of("p").is_empty());
-    extensions::remove_all(engine.as_ref(), &journal, data.path(), "p");
-    assert_eq!(engine.ids("Default"), vec![theirs]);
-}
-
-#[test]
 fn orphans_are_uninstalled_at_startup_but_unloaded_profiles_keep_their_records() {
     let data = tempfile::tempdir().unwrap();
     let engine = FakeEngine::with_profiles(&["Default"]);
@@ -271,7 +269,7 @@ fn orphans_are_uninstalled_at_startup_but_unloaded_profiles_keep_their_records()
         .lock()
         .insert("Default".into(), vec![(orphan.clone(), "/x".into())]);
     let journal = Mutex::new(Journal::load(data.path()));
-    for (profile, id) in [("Default", orphan.clone()), ("Gone", fake_id("gone"))] {
+    for (profile, id) in [("Default", orphan), ("Gone", fake_id("gone"))] {
         journal
             .lock()
             .record(Owned {
@@ -342,7 +340,7 @@ fn the_synthesized_extension_covers_worlds_timing_frames_and_live_style_updates(
     assert_eq!(entries[1]["js"][0], bridge_shim::MAIN_FILE);
     assert_eq!(
         entries[2]["js"],
-        json!([bridge_shim::CONTENT_FILE]),
+        json!([bridge_shim::RELAY_FILE]),
         "an isolated relay serves the main world"
     );
     assert_eq!(
@@ -353,6 +351,7 @@ fn the_synthesized_extension_covers_worlds_timing_frames_and_live_style_updates(
     assert!(files[bridge_shim::BACKGROUND_FILE].contains(&secret));
     for page_side in [
         bridge_shim::CONTENT_FILE,
+        bridge_shim::RELAY_FILE,
         bridge_shim::MAIN_FILE,
         "js/main/0.js",
     ] {
@@ -367,8 +366,9 @@ fn the_synthesized_extension_covers_worlds_timing_frames_and_live_style_updates(
     assert!(!files.contains_key(bridge_shim::BACKGROUND_FILE));
     assert!(set.update_style("missing", String::new()).is_err());
     assert!(set.remove_style("look") && !set.remove_style("look"));
-    assert_eq!(set.webkit().len(), 1);
-    assert!(set.webkit()[0].main_world && set.webkit()[0].at_start && set.webkit()[0].all_frames);
+    let webkit = set.webkit("plugin:p", Some("p"));
+    assert_eq!(webkit.len(), 1, "a main-world script gets no WebKit bridge");
+    assert!(webkit[0].main_world && webkit[0].at_start && webkit[0].all_frames);
 }
 
 #[test]
@@ -487,6 +487,7 @@ fn themes_apply_live_follow_the_site_and_revert_completely() {
     assert!(
         accent
             .radii
+            .dark
             .iter()
             .any(|(name, radius)| name == "control" && *radius <= 12.0)
     );
@@ -518,7 +519,7 @@ fn themes_apply_live_follow_the_site_and_revert_completely() {
     assert_eq!(themes.applied().unwrap().roles, github.roles);
     assert!(themes.set_host(Some("docs.github.com".into())));
     assert_eq!(themes.applied().unwrap().roles, accent.roles);
-    assert!(themes.set_base("q", "other", Some(github.clone())));
+    assert!(themes.set_base("q", "other", Some(github)));
     assert!(themes.clear("p"));
     assert!(themes.clear("q"));
     assert!(themes.applied().is_none(), "every override is gone");

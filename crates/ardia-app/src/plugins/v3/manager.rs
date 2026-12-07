@@ -422,7 +422,25 @@ impl Manager {
     }
 
     fn disable_locked(&self, id: &str) -> bool {
-        self.stop_locked(id, true)
+        let stopped = self.stop_locked(id, true);
+        if !stopped {
+            self.retire_leftovers(id);
+        }
+        stopped
+    }
+
+    fn retire_leftovers(&self, id: &str) {
+        if self.pillar_shared.holds(id) {
+            self.pillar_shared.retire_plugin(id);
+        }
+    }
+
+    fn start_or_retire(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let started = self.enable_locked(id);
+        if started.is_err() || !self.is_running(id) {
+            self.retire_leftovers(id);
+        }
+        started
     }
 
     fn stop_locked(&self, id: &str, retire: bool) -> bool {
@@ -460,7 +478,7 @@ impl Manager {
         self.stop_locked(id, false);
         self.discover_locked();
         telemetry::note(Event::Reloaded);
-        self.enable_locked(id)
+        self.start_or_retire(id)
     }
 
     pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {
@@ -514,7 +532,7 @@ impl Manager {
                     return Ok(());
                 }
                 self.stop_locked(id, false);
-                self.enable_locked(id)
+                self.start_or_retire(id)
             }
             (Some(_), None) => self.enable_locked(id),
             (None, Some(_)) => {

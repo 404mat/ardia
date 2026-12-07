@@ -59,7 +59,9 @@ pub trait V3Env: Send + Sync {
 
     fn theme_overlay(&self, _overlay: Option<ardia_theme::plugin_overlay::Overlay>) {}
 
-    fn webkit_scripts(&self, _owner: &str, _scripts: Vec<super::scripts::WebKitScript>) {}
+    fn webkit_scripts(&self, _owner: &str, _plan: super::webkit_bridge::WebKitPlan) {}
+
+    fn webkit_bridge(&self, _owner: &str, _frame: Value) {}
 }
 
 pub const NO_ENGINE: &str = "Ardia's engine isn't running";
@@ -380,15 +382,29 @@ impl V3Env for CoordinatorV3Env {
         }
     }
 
-    fn webkit_scripts(&self, owner: &str, scripts: Vec<super::scripts::WebKitScript>) {
+    fn webkit_scripts(&self, owner: &str, plan: super::webkit_bridge::WebKitPlan) {
         #[cfg(target_os = "macos")]
         {
             let owner = owner.to_owned();
-            self.with(|c| c.post(move |_| crate::webkit::plugin_scripts::set(&owner, scripts)));
+            self.with(|c| c.post(move |_| crate::webkit::plugin_scripts::set(&owner, plan)));
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (owner, scripts);
+            let _ = (owner, plan);
+        }
+    }
+
+    fn webkit_bridge(&self, owner: &str, frame: Value) {
+        #[cfg(target_os = "macos")]
+        {
+            let owner = owner.to_owned();
+            self.with(|c| {
+                c.post(move |_| crate::webkit::plugin_scripts::bridge_frame(&owner, &frame))
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (owner, frame);
         }
     }
 

@@ -6,6 +6,7 @@ pub const SHIM_DIR: &str = "__ardia";
 pub const BACKGROUND_FILE: &str = "__ardia/background.js";
 pub const WORKER_FILE: &str = "__ardia/worker.js";
 pub const CONTENT_FILE: &str = "__ardia/content.js";
+pub const RELAY_FILE: &str = "__ardia/relay.js";
 pub const MAIN_FILE: &str = "__ardia/main.js";
 pub const PORT_NAME: &str = "ardia-plugin-bridge";
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -149,66 +150,81 @@ pub fn content_js(plugin_id: &str, relay_main: bool) -> String {
     let port_name = literal(&Value::String(PORT_NAME.to_owned()));
     format!(
         r#"(() => {{
-  if (globalThis.ardiaPluginBridge) return;
   const mark = {mark};
   const relayMain = {relay_main};
-  {API}
-  const pending = new Map();
-  let nextId = 1;
-  let port = null;
-  const open = () => {{
-    port = chrome.runtime.connect({{ name: {port_name} }});
-    port.onMessage.addListener((message) => {{
-      if (!message || typeof message !== "object") return;
-      if (message.type === "response") {{
-        const waiting = pending.get(message.id);
-        if (!waiting) return;
-        pending.delete(message.id);
-        if (message.ok) waiting.resolve(message.payload);
-        else waiting.reject(new Error(message.error || "the plugin refused the request"));
-      }} else if (message.type === "message") {{
-        deliver(message.topic, message.payload, "plugin");
-        if (relayMain) window.postMessage({{ [mark]: "down", topic: message.topic, payload: message.payload }}, "*");
-      }}
+  const coreKey = Symbol.for(mark + ":core");
+  let core = globalThis[coreKey];
+  if (!core) {{
+    {API}
+    const pending = new Map();
+    const downstream = new Set();
+    let nextId = 1;
+    let port = null;
+    const open = () => {{
+      port = chrome.runtime.connect({{ name: {port_name} }});
+      port.onMessage.addListener((message) => {{
+        if (!message || typeof message !== "object") return;
+        if (message.type === "response") {{
+          const waiting = pending.get(message.id);
+          if (!waiting) return;
+          pending.delete(message.id);
+          if (message.ok) waiting.resolve(message.payload);
+          else waiting.reject(new Error(message.error || "the plugin refused the request"));
+        }} else if (message.type === "message") {{
+          deliver(message.topic, message.payload, "plugin");
+          for (const forward of downstream) forward(message);
+        }}
+      }});
+      port.onDisconnect.addListener(() => {{ port = null; }});
+    }};
+    const post = (message) => {{
+      if (!port) open();
+      try {{ port.postMessage(message); }} catch (error) {{ port = null; open(); port.postMessage(message); }}
+    }};
+    const request = (topic, payload, source) => {{
+      const id = nextId++;
+      return new Promise((resolve, reject) => {{
+        pending.set(id, {{ resolve, reject }});
+        post({{ type: "request", id, topic: String(topic), payload: payload === undefined ? null : payload, source }});
+      }});
+    }};
+    const api = Object.freeze({{
+      pluginId: {plugin},
+      send: (topic, payload) => post({{ type: "send", topic: String(topic), payload: payload === undefined ? null : payload, source: "content" }}),
+      request: (topic, payload) => request(topic, payload, "content"),
+      on,
     }});
-    port.onDisconnect.addListener(() => {{ port = null; }});
-  }};
-  const post = (message) => {{
-    if (!port) open();
-    try {{ port.postMessage(message); }} catch (error) {{ port = null; open(); port.postMessage(message); }}
-  }};
-  const request = (topic, payload, source) => {{
-    const id = nextId++;
-    return new Promise((resolve, reject) => {{
-      pending.set(id, {{ resolve, reject }});
-      post({{ type: "request", id, topic: String(topic), payload: payload === undefined ? null : payload, source }});
-    }});
-  }};
-  const api = Object.freeze({{
-    pluginId: {plugin},
-    send: (topic, payload) => post({{ type: "send", topic: String(topic), payload: payload === undefined ? null : payload, source: "content" }}),
-    request: (topic, payload) => request(topic, payload, "content"),
-    on,
-  }});
-  if (relayMain) {{
-    window.addEventListener("message", (event) => {{
-      const data = event.data;
-      if (event.source !== window || !data || typeof data !== "object" || data[mark] !== "up") return;
-      if (data.type === "send") {{
-        post({{ type: "send", topic: String(data.topic), payload: data.payload === undefined ? null : data.payload, source: "main" }});
-      }} else if (data.type === "request") {{
-        request(data.topic, data.payload, "main").then(
-          (payload) => window.postMessage({{ [mark]: "reply", id: data.id, ok: true, payload }}, "*"),
-          (error) => window.postMessage({{ [mark]: "reply", id: data.id, ok: false, error: String((error && error.message) || error) }}, "*"),
-        );
-      }}
-    }});
+    core = {{ post, request, downstream, relaying: false }};
+    Object.defineProperty(globalThis, coreKey, {{ value: core }});
+    globalThis.ardiaPluginBridge = api;
+    globalThis.__ardiaPlugin = api;
   }}
-  globalThis.ardiaPluginBridge = api;
-  globalThis.__ardiaPlugin = api;
+  if (!relayMain || core.relaying) return;
+  core.relaying = true;
+  core.downstream.add((message) => window.postMessage({{ [mark]: "down", topic: message.topic, payload: message.payload }}, "*"));
+  window.addEventListener("message", (event) => {{
+    const data = event.data;
+    if (event.source !== window || !data || typeof data !== "object" || data[mark] !== "up") return;
+    if (data.type === "send") {{
+      core.post({{ type: "send", topic: String(data.topic), payload: data.payload === undefined ? null : data.payload, source: "main" }});
+    }} else if (data.type === "request") {{
+      core.request(data.topic, data.payload, "main").then(
+        (payload) => window.postMessage({{ [mark]: "reply", id: data.id, ok: true, payload }}, "*"),
+        (error) => window.postMessage({{ [mark]: "reply", id: data.id, ok: false, error: String((error && error.message) || error) }}, "*"),
+      );
+    }}
+  }});
 }})();
 "#
     )
+}
+
+pub fn shim_files(plugin_id: &str) -> Vec<(String, String)> {
+    vec![
+        (CONTENT_FILE.to_owned(), content_js(plugin_id, false)),
+        (RELAY_FILE.to_owned(), content_js(plugin_id, true)),
+        (MAIN_FILE.to_owned(), main_js(plugin_id)),
+    ]
 }
 
 pub fn main_js(plugin_id: &str) -> String {
@@ -277,7 +293,7 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
 }
 
 pub fn exposes_shim(manifest: &Map<String, Value>) -> bool {
-    let probes = [BACKGROUND_FILE, WORKER_FILE, CONTENT_FILE];
+    let probes = [BACKGROUND_FILE, WORKER_FILE, CONTENT_FILE, RELAY_FILE];
     manifest
         .get("web_accessible_resources")
         .and_then(Value::as_array)
@@ -350,12 +366,10 @@ pub fn patch_manifest(
     let mut next_background = background;
     next_background.insert("service_worker".into(), Value::String(WORKER_FILE.into()));
     manifest.insert("background".into(), Value::Object(next_background));
-    let mut relay_main = false;
     let mut added = Vec::new();
     if let Some(Value::Array(entries)) = manifest.get_mut("content_scripts") {
         for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
             if entry.get("world").and_then(Value::as_str) == Some("MAIN") {
-                relay_main = true;
                 prepend(entry, MAIN_FILE);
                 let mut relay = Map::new();
                 for key in [
@@ -371,7 +385,7 @@ pub fn patch_manifest(
                         relay.insert(key.into(), value.clone());
                     }
                 }
-                relay.insert("js".into(), json!([CONTENT_FILE]));
+                relay.insert("js".into(), json!([RELAY_FILE]));
                 relay.insert("run_at".into(), json!("document_start"));
                 added.push(Value::Object(relay));
             } else {
@@ -380,11 +394,9 @@ pub fn patch_manifest(
         }
         entries.extend(added);
     }
-    Ok(vec![
-        (WORKER_FILE.to_owned(), worker),
-        (CONTENT_FILE.to_owned(), content_js(plugin_id, relay_main)),
-        (MAIN_FILE.to_owned(), main_js(plugin_id)),
-    ])
+    let mut files = vec![(WORKER_FILE.to_owned(), worker)];
+    files.extend(shim_files(plugin_id));
+    Ok(files)
 }
 
 pub fn inject(dir: &Path, config: &BridgeConfig) -> Result<(), String> {

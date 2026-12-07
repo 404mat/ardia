@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ardia_theme::RgbaColor;
 use ardia_theme::plugin_overlay::{self, Overlay};
-use ardia_theme::theme_file::RoleValue;
+use ardia_theme::theme_file::{RoleValue, ThemeRoles};
 use ardia_theme::tokens::{self, ColorRoles};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
@@ -48,8 +48,37 @@ fn glass_fill(roles: &ColorRoles, name: &str) -> Option<RgbaColor> {
     })
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModeRadii {
+    pub light: Vec<(String, f32)>,
+    pub dark: Vec<(String, f32)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Override {
+    pub roles: ThemeRoles,
+    pub radii: ModeRadii,
+}
+
+impl Override {
+    pub fn for_mode(&self, dark: bool) -> Overlay {
+        Overlay {
+            roles: self.roles.clone(),
+            radii: if dark {
+                self.radii.dark.clone()
+            } else {
+                self.radii.light.clone()
+            },
+        }
+    }
+
+    fn radii(&self) -> usize {
+        self.radii.light.len().max(self.radii.dark.len())
+    }
+}
+
 struct Builder {
-    overlay: Overlay,
+    overlay: Override,
     mode: Mode,
     problems: Vec<String>,
 }
@@ -88,9 +117,16 @@ impl Builder {
                 .push(format!("{at} must be a number from 0 to {widest}"));
             return;
         };
-        for (name, max) in ardia_theme::theme_look::radius_limits() {
-            self.overlay.radii.retain(|(given, _)| given != name);
-            self.overlay.radii.push((name.to_owned(), radius.min(max)));
+        for &dark in self.mode.darks() {
+            let list = if dark {
+                &mut self.overlay.radii.dark
+            } else {
+                &mut self.overlay.radii.light
+            };
+            for (name, max) in ardia_theme::theme_look::radius_limits() {
+                list.retain(|(given, _)| given != name);
+                list.push((name.to_owned(), radius.min(max)));
+            }
         }
     }
 
@@ -191,7 +227,7 @@ fn object_at<'a>(
     }
 }
 
-pub fn parse_override(spec: &Value) -> Result<Overlay, Vec<String>> {
+pub fn parse_override(spec: &Value) -> Result<Override, Vec<String>> {
     let Some(spec) = spec.as_object() else {
         return Err(vec!["a theme override must be an object".into()]);
     };
@@ -216,7 +252,7 @@ pub fn parse_override(spec: &Value) -> Result<Overlay, Vec<String>> {
     let glass = object_at(spec, "glass", &mut problems);
     let backdrop = object_at(spec, "backdrop", &mut problems);
     let mut builder = Builder {
-        overlay: Overlay::default(),
+        overlay: Override::default(),
         mode,
         problems,
     };
@@ -253,8 +289,8 @@ pub fn web_host(url: &str) -> Option<String> {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginThemes {
-    pub base: Option<(String, Overlay)>,
-    pub sites: Vec<(String, String, Overlay)>,
+    pub base: Option<(String, Override)>,
+    pub sites: Vec<(String, String, Override)>,
 }
 
 impl PluginThemes {
@@ -262,7 +298,7 @@ impl PluginThemes {
         self.base.is_none() && self.sites.is_empty()
     }
 
-    pub fn for_host(&self, host: Option<&str>) -> Option<&Overlay> {
+    pub fn for_host(&self, host: Option<&str>) -> Option<&Override> {
         let site = host.and_then(|host| {
             self.sites
                 .iter()
@@ -305,6 +341,7 @@ struct State {
     plugins: BTreeMap<String, PluginThemes>,
     listeners: BTreeMap<String, Listener>,
     host: Option<String>,
+    light: bool,
     applied: Option<Overlay>,
 }
 
@@ -352,7 +389,7 @@ impl Themes {
         self.edit(plugin, |slot| *slot = themes)
     }
 
-    pub fn set_base(&self, plugin: &str, label: &str, overlay: Option<Overlay>) -> bool {
+    pub fn set_base(&self, plugin: &str, label: &str, overlay: Option<Override>) -> bool {
         self.edit(plugin, |slot| {
             slot.base = overlay.map(|overlay| (label.to_owned(), overlay));
         })
@@ -363,7 +400,7 @@ impl Themes {
         plugin: &str,
         site: &str,
         label: &str,
-        overlay: Option<Overlay>,
+        overlay: Option<Override>,
     ) -> Result<bool, String> {
         if !valid_site(site) {
             return Err("site must be a host like example.com or *.example.com".into());
@@ -404,6 +441,17 @@ impl Themes {
         self.recompose()
     }
 
+    pub fn set_dark(&self, dark: bool) -> bool {
+        {
+            let mut state = self.state.lock();
+            if state.light != dark {
+                return false;
+            }
+            state.light = !dark;
+        }
+        self.recompose()
+    }
+
     fn edit(&self, plugin: &str, change: impl FnOnce(&mut PluginThemes)) -> bool {
         {
             let mut state = self.state.lock();
@@ -420,7 +468,7 @@ impl Themes {
         let mut out = Overlay::default();
         for themes in state.plugins.values() {
             if let Some(overlay) = themes.for_host(state.host.as_deref()) {
-                out.layer(overlay);
+                out.layer(&overlay.for_mode(!state.light));
             }
         }
         (!out.is_empty()).then_some(out)
@@ -454,7 +502,7 @@ impl Themes {
         let state = self.state.lock();
         let themes = state.plugins.get(plugin).cloned().unwrap_or_default();
         let active = themes.for_host(state.host.as_deref()).is_some();
-        let label = |overlay: &Overlay| {
+        let label = |overlay: &Override| {
             let roles: Vec<&String> = overlay
                 .roles
                 .dark
@@ -462,7 +510,7 @@ impl Themes {
                 .chain(&overlay.roles.light)
                 .map(|(name, _)| name)
                 .collect();
-            json!({ "roles": roles, "radii": overlay.radii.len() })
+            json!({ "roles": roles, "radii": overlay.radii() })
         };
         json!({
             "active": active,

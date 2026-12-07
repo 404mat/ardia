@@ -1,11 +1,10 @@
 use std::sync::Arc;
 
 use ardia_shell::{HostModule, Signature};
-use ardia_theme::plugin_overlay::Overlay;
 use serde_json::{Value, json};
 
 use super::super::pillars::{OVERRIDES, Pillars};
-use super::super::themes::{PluginThemes, parse_override};
+use super::super::themes::{Override, PluginThemes, parse_override};
 use super::{PluginCtx, STOPPED, text_arg};
 
 pub const MODULE: &str = "ardia/theme";
@@ -18,7 +17,7 @@ const OVERRIDE_TS: &str = "string | null | { mode?: \"light\" | \"dark\" | \"any
 pub fn resolve(
     pillars: &Pillars,
     given: Option<&Value>,
-) -> Result<(String, Option<Overlay>), String> {
+) -> Result<(String, Option<Override>), String> {
     match given {
         None | Some(Value::Null) => Ok((String::new(), None)),
         Some(Value::String(id)) => {

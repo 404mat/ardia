@@ -135,11 +135,31 @@ impl Drop for LiveGuard {
     }
 }
 
+#[path = "bridge_local.rs"]
+mod local;
+
+pub type LocalSink = Arc<dyn Fn(Value) + Send + Sync>;
+
+enum Outlet {
+    Socket {
+        outgoing: Sender<String>,
+        queued: Arc<AtomicUsize>,
+        stream: TcpStream,
+    },
+    Local(LocalSink),
+}
+
+impl Outlet {
+    fn shut(&self) {
+        if let Outlet::Socket { stream, .. } = self {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
 struct Client {
     extension: String,
-    outgoing: Sender<String>,
-    queued: Arc<AtomicUsize>,
-    stream: TcpStream,
+    outlet: Outlet,
     authed: bool,
 }
 
@@ -230,14 +250,28 @@ impl Bridge {
             .get(&client)
             .filter(|client| client.authed)
             .ok_or_else(|| format!("there's no bridge client {client}"))?;
-        let charged = target.queued.fetch_add(text.len(), Ordering::AcqRel) + text.len();
+        let (outgoing, queued) = match &target.outlet {
+            Outlet::Socket {
+                outgoing, queued, ..
+            } => (outgoing, queued),
+            Outlet::Local(sink) => {
+                if text.len() > MAX_MESSAGE_BYTES {
+                    return Err("the message is too large for the page".into());
+                }
+                let sink = Arc::clone(sink);
+                drop(clients);
+                sink(frame.clone());
+                return Ok(());
+            }
+        };
+        let charged = queued.fetch_add(text.len(), Ordering::AcqRel) + text.len();
         if text.len() > MAX_MESSAGE_BYTES || charged > MAX_QUEUE_BYTES {
-            target.queued.fetch_sub(text.len(), Ordering::AcqRel);
+            queued.fetch_sub(text.len(), Ordering::AcqRel);
             return Err("the extension isn't keeping up; the message was dropped".into());
         }
         let length = text.len();
-        target.outgoing.send(text).map_err(|_| {
-            target.queued.fetch_sub(length, Ordering::AcqRel);
+        outgoing.send(text).map_err(|_| {
+            queued.fetch_sub(length, Ordering::AcqRel);
             "the extension disconnected".to_owned()
         })
     }
@@ -276,10 +310,13 @@ impl Bridge {
             .map(|(id, _)| *id)
             .collect();
         let frame = json!({ "type": "message", "topic": topic, "payload": payload });
-        Ok(ids
-            .into_iter()
-            .filter(|id| self.deliver(*id, &frame).is_ok())
-            .count())
+        let mut sent = 0;
+        for id in ids {
+            if self.deliver(id, &frame).is_ok() {
+                sent += 1;
+            }
+        }
+        Ok(sent)
     }
 
     pub fn close(&self) -> bool {
@@ -288,7 +325,7 @@ impl Bridge {
         }
         let clients = std::mem::take(&mut *self.shared.clients.lock());
         for client in clients.values() {
-            let _ = client.stream.shutdown(Shutdown::Both);
+            client.outlet.shut();
         }
         let wake = SocketAddr::from((Ipv4Addr::LOCALHOST, self.shared.port));
         let _ = TcpStream::connect_timeout(&wake, Duration::from_millis(200));
@@ -353,9 +390,11 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
             id,
             Client {
                 extension: String::new(),
-                outgoing,
-                queued: Arc::clone(&queued),
-                stream: control,
+                outlet: Outlet::Socket {
+                    outgoing,
+                    queued: Arc::clone(&queued),
+                    stream: control,
+                },
                 authed: false,
             },
         );
@@ -383,7 +422,7 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
                 && let Some(client) = shared.clients.lock().get(&id)
                 && !client.authed
             {
-                let _ = client.stream.shutdown(Shutdown::Both);
+                client.outlet.shut();
             }
         });
     }
@@ -395,6 +434,7 @@ fn refuse(stream: &TcpStream, why: &str) {
     let _ = stream.shutdown(Shutdown::Both);
 }
 
+#[allow(clippy::result_large_err)]
 fn serve(
     stream: TcpStream,
     id: u64,

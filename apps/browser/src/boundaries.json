@@ -1370,6 +1370,20 @@
       "count": 1
     },
     {
+      "id": "rust-webkit-handler:ardia-app/src/webkit/plugin_scripts.rs",
+      "source": "plugin-extension",
+      "guard": "The WebKit plugin script bridge (a reply handler named ardiaPluginBridge): it is added only in a running plugin's own isolated content world (ardia-plugin:<id>), never the page world, so only that plugin's ISOLATED scripts reach it, and only on web views whose controller is not private unless the plugin holds the private windows grant. received maps the world name back to its owner (owner_of_world), page_frame takes only a JSON text of at most 1 MiB that is a send or a request with a 1 to 128 byte topic and no control characters, the source is forced to content, at most 256 requests per plugin wait for an answer and each is answered exactly once (an Answer gives the fallback when the plugin stops); replies go only to the request id the same owner made",
+      "checks": [
+        "crates/ardia-app/src/webkit/plugin_scripts.rs#fn received(",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#pub fn page_frame(",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#pub fn admits(",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#pub fn owner_of_world(",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#MAX_PENDING",
+        "crates/ardia-app/src/plugins/v3/webkit_bridge.rs#the_webkit_bridge_reaches_only_isolated_scripts_and_validates_frames"
+      ],
+      "count": 1
+    },
+    {
       "id": "rust-webkit-handler:ardia-app/src/webkit/services.rs",
       "source": "page",
       "guard": "The autofill and services handler: forward parses the body with message_json (at most 64 KiB) and parse_body, takes only OWNED_KINDS unless it came through the autofill world, routes each kind only to the tab that owns the web view (owner_of), and validates pip messages through webkit::media::pip_report so active is a boolean and ended/unloaded are absent or booleans before mutating AutoPip or media.book",
@@ -2949,7 +2963,7 @@
     {
       "id": "programmable-plugin:bridge",
       "source": "plugin-extension",
-      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s of connecting, or a timer shuts the socket even if the handshake or frame is still trickling in. At most 8 clients (authenticated or pending), 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret: content scripts reach it through chrome.runtime ports, and MAIN-world scripts only through window.postMessage to the isolated relay, so page JavaScript never sees it and plugins are told the source of every message. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
+      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s of connecting, or a timer shuts the socket even if the handshake or frame is still trickling in. At most 8 clients (authenticated or pending), 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret: content scripts reach it through chrome.runtime ports, and MAIN-world scripts only through window.postMessage to the isolated relay, which is injected only on the MAIN entries' own matches (relay.js) while every other isolated entry gets content.js with no window listener, so page JavaScript never sees the secret and a site with no MAIN script can't speak for the page and plugins are told the source of every message. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
       "checks": [
         "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn handshake_refusal(",
         "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn same_secret(",

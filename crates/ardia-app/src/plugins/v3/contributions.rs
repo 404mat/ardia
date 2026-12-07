@@ -434,7 +434,7 @@ fn read_styles(contributes: &Map<String, Value>, problems: &mut Vec<String>) -> 
                 problems,
             );
             let all_frames = bool_field(item, "allFrames", &at, problems);
-            (problems.len() == before).then(|| StyleDecl {
+            (problems.len() == before).then_some(StyleDecl {
                 id,
                 matches,
                 exclude_matches,

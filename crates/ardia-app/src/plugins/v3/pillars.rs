@@ -12,13 +12,14 @@ use super::bridge::{Bridge, BridgeEvent};
 use super::bridge_shim::{self, BridgeConfig};
 use super::contributions::SCRIPTS_NAME;
 use super::env::{Guard, V3Env};
-use super::extensions::{self, Wanted};
+use super::extensions::{self, ExtensionHost as _, Wanted};
 use super::host::PluginCtx;
 use super::lane::{EnvHost, Lane};
 use super::manifest::ManifestV3;
 use super::scripts::ScriptSet;
 use super::staging::{self, Journal, Owned};
 use super::themes::{PluginThemes, Themes};
+use super::webkit_bridge::{Inbound, WebKitPlan};
 
 pub const EXTENSIONS_MODULE: &str = "ardia/extensions";
 pub const SCRIPTS_MODULE: &str = "ardia/scripts";
@@ -36,6 +37,21 @@ pub struct Shared {
     pub themes: Arc<Themes>,
     pub journal: Arc<Mutex<Journal>>,
     pub lane: Arc<Lane>,
+    pending: Mutex<BTreeSet<String>>,
+    live: Mutex<BTreeSet<String>>,
+    kept: Mutex<BTreeSet<String>>,
+    watch: Mutex<Option<Guard>>,
+    profiles_seen: Mutex<Option<String>>,
+}
+
+pub fn profiles_key(state: &ardia_state::BrowserState) -> String {
+    state
+        .profile_order
+        .iter()
+        .filter(|id| !id.is_incognito())
+        .map(|id| id.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Shared {
@@ -56,34 +72,134 @@ impl Shared {
             env,
             journal: Arc::new(Mutex::new(journal)),
             lane: Lane::new(),
+            pending: Mutex::default(),
+            live: Mutex::default(),
+            kept: Mutex::default(),
+            watch: Mutex::new(None),
+            profiles_seen: Mutex::new(None),
         })
     }
 
     pub fn reconcile_orphans(self: &Arc<Self>, keep: BTreeSet<String>) {
-        self.reconcile_orphans_after(keep, 0);
+        let live = self.live.lock().clone();
+        let orphans: Vec<String> = self
+            .journal
+            .lock()
+            .all()
+            .iter()
+            .map(|owned| owned.plugin.clone())
+            .filter(|plugin| !keep.contains(plugin) && !live.contains(plugin))
+            .collect();
+        self.pending.lock().extend(orphans);
+        self.kept.lock().extend(keep);
+        self.watch_profiles();
+        self.schedule_cleanup(0);
     }
 
-    fn reconcile_orphans_after(self: &Arc<Self>, keep: BTreeSet<String>, attempt: u32) {
-        let shared = Arc::clone(self);
-        self.lane.push(Box::new(move || {
-            if shared.env.extension_profiles().is_empty() {
-                if attempt < PROFILE_RETRIES {
-                    let again = Arc::clone(&shared);
-                    crate::counted::schedule_under(
-                        "ardia-plugins-v3-orphans",
-                        PROFILE_RETRY,
-                        move || again.reconcile_orphans_after(keep, attempt + 1),
-                    );
+    pub fn claim(&self, plugin: &str) {
+        self.live.lock().insert(plugin.to_owned());
+        self.pending.lock().remove(plugin);
+    }
+
+    pub fn holds(&self, plugin: &str) -> bool {
+        self.live.lock().contains(plugin) || !self.journal.lock().of(plugin).is_empty()
+    }
+
+    pub fn pending(&self) -> BTreeSet<String> {
+        self.pending.lock().clone()
+    }
+
+    pub fn retire_plugin(self: &Arc<Self>, plugin: &str) {
+        self.live.lock().remove(plugin);
+        self.kept.lock().remove(plugin);
+        self.pending.lock().insert(plugin.to_owned());
+        self.themes.clear(plugin);
+        self.env
+            .webkit_scripts(&super::host::owner_of(plugin), WebKitPlan::cleared());
+        self.watch_profiles();
+        self.schedule_cleanup(0);
+    }
+
+    pub fn profiles_changed(self: &Arc<Self>) {
+        if !self.pending.lock().is_empty() {
+            self.schedule_cleanup(0);
+        }
+    }
+
+    fn watch_profiles(self: &Arc<Self>) {
+        let mut slot = self.watch.lock();
+        if slot.is_some() {
+            return;
+        }
+        if let Some(state) = self.env.state() {
+            *self.profiles_seen.lock() = Some(profiles_key(&state));
+        }
+        let weak = Arc::downgrade(self);
+        *slot = self.env.watch(Box::new(move |state| {
+            if let Some(shared) = weak.upgrade() {
+                let seen = profiles_key(&state);
+                let changed = shared.profiles_seen.lock().replace(seen.clone()) != Some(seen);
+                if changed {
+                    shared.profiles_changed();
                 }
-                return;
-            }
-            let host = EnvHost(Arc::clone(&shared.env));
-            let done =
-                extensions::reconcile_orphans(&host, &shared.journal, &shared.data_dir, &keep);
-            for problem in done.problems {
-                log::warn!(target: "ardia_app::plugins::v3", "plugin extension cleanup: {problem}");
             }
         }));
+    }
+
+    fn schedule_cleanup(self: &Arc<Self>, attempt: u32) {
+        let shared = Arc::clone(self);
+        self.lane.push(Box::new(move || {
+            if shared.cleanup_now() && attempt < PROFILE_RETRIES {
+                let again = Arc::clone(&shared);
+                crate::counted::schedule_under(
+                    "ardia-plugins-v3-orphans",
+                    PROFILE_RETRY,
+                    move || again.schedule_cleanup(attempt + 1),
+                );
+            }
+        }));
+    }
+
+    pub fn cleanup_now(&self) -> bool {
+        let host = EnvHost(Arc::clone(&self.env));
+        if host.profiles().is_empty() {
+            return true;
+        }
+        let live = self.live.lock().clone();
+        let pending: BTreeSet<String> = self
+            .pending
+            .lock()
+            .iter()
+            .filter(|plugin| !live.contains(*plugin))
+            .cloned()
+            .collect();
+        let mut keep: BTreeSet<String> = self
+            .journal
+            .lock()
+            .all()
+            .iter()
+            .map(|owned| owned.plugin.clone())
+            .collect();
+        keep.extend(live.iter().cloned());
+        keep.extend(self.kept.lock().iter().cloned());
+        keep.retain(|plugin| !pending.contains(plugin));
+        let done = extensions::reconcile_orphans(&host, &self.journal, &self.data_dir, &keep);
+        for problem in done.problems {
+            if problem.contains(extensions::PROFILE_NOT_LOADED) {
+                log::debug!(target: "ardia_app::plugins::v3", "plugin extension cleanup: {problem}");
+            } else {
+                log::warn!(target: "ardia_app::plugins::v3", "plugin extension cleanup: {problem}");
+            }
+        }
+        let journal = self.journal.lock();
+        let mut pending = self.pending.lock();
+        pending.retain(|plugin| !live.contains(plugin) && !journal.of(plugin).is_empty());
+        !pending.is_empty()
+    }
+
+    pub fn stop(&self) {
+        self.watch.lock().take();
+        self.lane.stop();
     }
 }
 
@@ -103,6 +219,8 @@ pub struct Pillars {
     dir: PathBuf,
     manifest: ManifestV3,
     ui_overrides: bool,
+    allow_private: bool,
+    webkit_client: Mutex<Option<u64>>,
     shared: Arc<Shared>,
     bridge: Option<Arc<Bridge>>,
     pub scripts: Mutex<ScriptSet>,
@@ -146,6 +264,8 @@ impl Pillars {
             name: manifest.name.clone(),
             dir: ctx.dir.clone(),
             ui_overrides: ctx.effective.ui_overrides,
+            allow_private: ctx.effective.private_windows,
+            webkit_client: Mutex::new(None),
             manifest,
             shared: Arc::clone(shared),
             bridge,
@@ -201,6 +321,7 @@ impl Pillars {
     }
 
     pub fn start(self: &Arc<Self>) {
+        self.shared.claim(&self.id);
         if self.ui_overrides {
             let ctx = self.ctx.clone();
             let themes = Arc::clone(&self.shared.themes);
@@ -242,13 +363,7 @@ impl Pillars {
                 .and_then(|tab| super::themes::web_host(&tab.url));
             self.shared.themes.set_host(host);
         }
-        let profiles: Vec<&str> = state
-            .profile_order
-            .iter()
-            .filter(|id| !id.is_incognito())
-            .map(|id| id.as_str())
-            .collect();
-        let seen = profiles.join("\n");
+        let seen = profiles_key(state);
         let changed = {
             let mut last = self.profiles_seen.lock();
             let changed = last.as_ref().is_some_and(|last| *last != seen);
@@ -260,13 +375,54 @@ impl Pillars {
         }
     }
 
-    fn publish_webkit(&self) {
-        let scripts = if self.is_retired() {
-            Vec::new()
-        } else {
-            self.scripts.lock().webkit()
+    fn webkit_inbound(&self) -> Option<Inbound> {
+        if !cfg!(target_os = "macos") || self.manifest.capabilities.scripts.is_none() {
+            return None;
+        }
+        let bridge = self.bridge.as_ref()?;
+        let mut client = self.webkit_client.lock();
+        let id = match *client {
+            Some(id) => id,
+            None => {
+                let env = Arc::clone(&self.shared.env);
+                let owner = self.owner();
+                let id = bridge
+                    .attach_local(
+                        "webkit",
+                        Arc::new(move |frame: Value| env.webkit_bridge(&owner, frame)),
+                    )
+                    .ok()?;
+                *client = Some(id);
+                id
+            }
         };
-        self.shared.env.webkit_scripts(&self.owner(), scripts);
+        let weak = Arc::downgrade(bridge);
+        Some(Arc::new(move |frame: Value| {
+            if let Some(bridge) = weak.upgrade() {
+                bridge.local_incoming(id, &frame);
+            }
+        }))
+    }
+
+    fn publish_webkit(&self) {
+        let owner = self.owner();
+        if self.is_retired() {
+            return self
+                .shared
+                .env
+                .webkit_scripts(&owner, WebKitPlan::cleared());
+        }
+        let inbound = self.webkit_inbound();
+        let plugin = inbound.as_ref().map(|_| self.id.as_str());
+        let scripts = self.scripts.lock().webkit(&owner, plugin);
+        self.shared.env.webkit_scripts(
+            &owner,
+            WebKitPlan {
+                scripts,
+                allow_private: self.allow_private,
+                inbound,
+            },
+        );
     }
 
     pub fn scripts_changed(self: &Arc<Self>) {
@@ -292,13 +448,19 @@ impl Pillars {
         }
     }
 
-    fn stage_all(&self, config: Option<&BridgeConfig>, problems: &mut Vec<String>) -> Vec<Wanted> {
+    fn stage_all(
+        &self,
+        config: Option<&BridgeConfig>,
+        problems: &mut Vec<String>,
+    ) -> (Vec<Wanted>, BTreeSet<String>) {
         let data_dir = &self.shared.data_dir;
         let mut wanted = Vec::new();
+        let mut declared = BTreeSet::new();
         for decl in &self.manifest.contributions.extensions {
             let Some(folder) = staging::staged_dir(data_dir, &self.id, &decl.name) else {
                 continue;
             };
+            declared.insert(decl.name.clone());
             let target = if decl.crx {
                 folder.with_extension("crx")
             } else {
@@ -323,6 +485,7 @@ impl Pillars {
         if !set.is_empty()
             && let Some(target) = staging::staged_dir(data_dir, &self.id, SCRIPTS_NAME)
         {
+            declared.insert(SCRIPTS_NAME.to_owned());
             match staging::write_tree(&target, &set.synthesize(&self.name, config)) {
                 Ok(()) => wanted.push(Wanted {
                     name: SCRIPTS_NAME.to_owned(),
@@ -333,7 +496,7 @@ impl Pillars {
                 Err(problem) => problems.push(format!("page scripts: {problem}")),
             }
         }
-        wanted
+        (wanted, declared)
     }
 
     pub fn sync_now(self: &Arc<Self>) {
@@ -358,7 +521,7 @@ impl Pillars {
         self.waits.store(0, Ordering::Release);
         let mut problems = Vec::new();
         let config = self.bridge_config();
-        let wanted = self.stage_all(config.as_ref(), &mut problems);
+        let (wanted, declared) = self.stage_all(config.as_ref(), &mut problems);
         if self.force.swap(false, Ordering::AcqRel)
             && let Err(problem) = self.shared.journal.lock().clear_digests(&self.id)
         {
@@ -371,6 +534,7 @@ impl Pillars {
             &self.shared.data_dir,
             &self.id,
             &wanted,
+            &declared,
         );
         problems.extend(synced.problems);
         for problem in &problems {
@@ -396,7 +560,9 @@ impl Pillars {
     fn stop_live(&self) {
         self.watch.lock().take();
         self.shared.themes.clear(&self.id);
-        self.shared.env.webkit_scripts(&self.owner(), Vec::new());
+        self.shared
+            .env
+            .webkit_scripts(&self.owner(), WebKitPlan::cleared());
         if let Some(bridge) = &self.bridge {
             bridge.close();
         }
@@ -407,16 +573,7 @@ impl Pillars {
             return;
         }
         self.stop_live();
-        let shared = Arc::clone(&self.shared);
-        let id = self.id.clone();
-        let lane = Arc::clone(&shared.lane);
-        lane.push(Box::new(move || {
-            let host = EnvHost(Arc::clone(&shared.env));
-            let done = extensions::remove_all(&host, &shared.journal, &shared.data_dir, &id);
-            for problem in done.problems {
-                log::warn!(target: "ardia_app::plugins::v3", "{id}: {problem}");
-            }
-        }));
+        self.shared.retire_plugin(&self.id);
     }
 
     pub fn park(&self) {

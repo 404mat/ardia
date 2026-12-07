@@ -88,7 +88,8 @@ impl Manager {
     pub fn install_from(self: &Arc<Self>, source: &Path) -> Result<String, String> {
         let text = discovery::read_manifest_text(source)
             .ok_or_else(|| format!("{} has no readable {MANIFEST_FILE}", source.display()))?;
-        let manifest = super::manifest::parse(&text).map_err(|problems| problems.join("; "))?;
+        let manifest =
+            super::super::manifest::parse(&text).map_err(|problems| problems.join("; "))?;
         let target = self.roots()[0].0.join(&manifest.id);
         let _serial = self.lifecycle.lock();
         self.stop_locked(&manifest.id, false);
@@ -101,6 +102,7 @@ impl Manager {
         let _ = std::fs::remove_dir_all(&target);
         std::fs::rename(&staged, &target).map_err(|error| error.to_string())?;
         self.discover_locked();
+        self.retire_leftovers(&manifest.id);
         self.env.changed();
         Ok(manifest.id)
     }
@@ -176,7 +178,7 @@ impl Manager {
             }
         }
         drop(serial);
-        self.pillar_shared.lane.stop();
+        self.pillar_shared.stop();
         if count > 0 {
             telemetry::note_many(Event::ShutDown, count as u64);
         }
@@ -198,6 +200,7 @@ impl Manager {
     }
 
     pub fn set_theme(&self, palette: ThemePalette, dark: bool) -> bool {
+        self.pillar_shared.themes.set_dark(dark);
         let revision = self.theme.read().revision + 1;
         let info = theme_info(&palette, dark, revision);
         {
@@ -397,7 +400,7 @@ impl Manager {
         self.pillar_shared.lane.settle(within)
     }
 
-    pub fn themes(&self) -> Arc<super::themes::Themes> {
+    pub fn themes(&self) -> Arc<super::super::themes::Themes> {
         Arc::clone(&self.pillar_shared.themes)
     }
 }

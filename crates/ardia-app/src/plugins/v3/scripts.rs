@@ -11,6 +11,7 @@ pub const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 pub const MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 pub const SCRIPTS_VERSION: &str = "1.0.0";
 pub const WEBKIT_STYLE_MARK: &str = "data-ardia-plugin-style";
+pub const WEBKIT_STYLE_ID: &str = "data-ardia-plugin-style-id";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rule {
@@ -49,6 +50,7 @@ pub struct WebKitScript {
     pub at_start: bool,
     pub main_world: bool,
     pub all_frames: bool,
+    pub style: bool,
 }
 
 pub fn allowed(pattern: &str, declared: Option<&[String]>) -> bool {
@@ -338,11 +340,6 @@ impl ScriptSet {
     pub fn synthesize(&self, name: &str, bridge: Option<&BridgeConfig>) -> Vec<(String, String)> {
         let mut files = Vec::new();
         let mut entries = Vec::new();
-        let relay_main = bridge.is_some()
-            && self
-                .scripts
-                .iter()
-                .any(|script| script.world == World::Main);
         for style in &self.styles {
             let file = format!("css/{}.css", style.id);
             files.push((file.clone(), style.css.clone()));
@@ -382,7 +379,7 @@ impl ScriptSet {
                 entries.push(json!({
                     "matches": script.rule.matches,
                     "exclude_matches": script.rule.exclude_matches,
-                    "js": [bridge_shim::CONTENT_FILE],
+                    "js": [bridge_shim::RELAY_FILE],
                     "run_at": "document_start",
                     "all_frames": script.rule.all_frames,
                 }));
@@ -401,33 +398,35 @@ impl ScriptSet {
                 bridge_shim::BACKGROUND_FILE.to_owned(),
                 bridge_shim::background_js(config),
             ));
-            files.push((
-                bridge_shim::CONTENT_FILE.to_owned(),
-                bridge_shim::content_js(&config.plugin_id, relay_main),
-            ));
-            files.push((
-                bridge_shim::MAIN_FILE.to_owned(),
-                bridge_shim::main_js(&config.plugin_id),
-            ));
+            files.extend(bridge_shim::shim_files(&config.plugin_id));
         }
         let manifest = serde_json::to_string_pretty(&manifest).unwrap_or_default();
         files.push(("manifest.json".to_owned(), manifest));
         files
     }
 
-    pub fn webkit(&self) -> Vec<WebKitScript> {
+    pub fn webkit(&self, owner: &str, bridge_plugin: Option<&str>) -> Vec<WebKitScript> {
         let mut out = Vec::new();
+        let isolated = self
+            .scripts
+            .iter()
+            .any(|script| script.world == World::Isolated);
+        if let Some(plugin) = bridge_plugin.filter(|_| isolated) {
+            out.push(super::webkit_bridge::shim_script(plugin));
+        }
+        let owner = serde_json::to_string(owner).unwrap_or_default();
         for style in &self.styles {
             let css = serde_json::to_string(&style.css).unwrap_or_default();
             let id = serde_json::to_string(&style.id).unwrap_or_default();
             let body = format!(
-                "const style = document.createElement(\"style\");\nstyle.setAttribute(\"{WEBKIT_STYLE_MARK}\", {id});\nstyle.textContent = {css};\n(document.head || document.documentElement).appendChild(style);"
+                "const style = document.createElement(\"style\");\nstyle.setAttribute(\"{WEBKIT_STYLE_MARK}\", {owner});\nstyle.setAttribute(\"{WEBKIT_STYLE_ID}\", {id});\nstyle.textContent = {css};\n(document.head || document.documentElement).appendChild(style);"
             );
             out.push(WebKitScript {
                 source: guarded(&style.rule, &body),
                 at_start: true,
                 main_world: false,
                 all_frames: style.rule.all_frames,
+                style: true,
             });
         }
         for script in &self.scripts {
@@ -436,6 +435,7 @@ impl ScriptSet {
                 at_start: script.run_at == RunAt::DocumentStart,
                 main_world: script.world == World::Main,
                 all_frames: script.rule.all_frames,
+                style: false,
             });
         }
         out
