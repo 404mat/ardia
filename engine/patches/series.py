@@ -303,22 +303,31 @@ def ancestors(path, is_dir):
     return ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
 
 
-def ardia_roots(src, layer_paths):
-    candidates = sorted({a for path, is_dir in layer_paths for a in ancestors(path, is_dir)})
-    tracked = tracked_in(src, candidates) if candidates else set()
+def ardia_only(src, dirs):
+    dirs = sorted(set(dirs))
+    tracked = tracked_in(src, dirs) if dirs else set()
     if tracked is None:
         return set()
-    holds_tracked = {a for a in candidates for t in tracked if t == a or t.startswith(a + "/")}
+    holds_tracked = {d for d in dirs for t in tracked if t == d or t.startswith(d + "/")}
+    return {d for d in dirs if d not in holds_tracked and not (
+        os.path.isdir(os.path.join(src, d)) and git_toplevel(os.path.join(src, d)) != os.path.realpath(src))}
+
+
+def ardia_roots(src, layer_paths, known=(), patched=()):
+    candidates = {a for path, is_dir in layer_paths for a in ancestors(path, is_dir)}
+    foreign = ardia_only(src, candidates)
     roots = set()
     for path, is_dir in layer_paths:
         for a in ancestors(path, is_dir):
-            if a in holds_tracked:
-                continue
-            nested = os.path.isdir(os.path.join(src, a)) and git_toplevel(os.path.join(src, a)) != os.path.realpath(src)
-            if not nested:
+            if a in foreign:
                 roots.add(a)
-            break
-    return roots
+                break
+    roots |= ardia_only(src, known)
+    return {root for root in roots if not any(under(path, {root}) for path in patched)}
+
+
+def patched_paths(steps):
+    return {path for s in steps if s.kind == "chromium" for path, is_dir in s.paths() if not is_dir}
 
 
 def under(path, roots):
@@ -351,7 +360,7 @@ def files_in(root, rel):
 def cmd_capture_base(args):
     steps = read_series()
     created = set().union(*(s.created() for s in steps))
-    roots = ardia_roots(SRC, layer_written(steps))
+    roots = ardia_roots(SRC, layer_written(steps), patched=patched_paths(steps))
     generated = layer_outputs(steps)
     os.makedirs(BASE, exist_ok=True)
     pathlib.Path(BASE, '.ardia-series-target').write_text(json.dumps({'platform': TARGET_OS, 'cpu': TARGET_CPU}, sort_keys=True) + '\n')
