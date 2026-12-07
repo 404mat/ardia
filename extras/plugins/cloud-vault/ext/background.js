@@ -47,16 +47,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
+async function activeTab() {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  return tab && typeof tab.id === "number" && tab.url ? tab : null;
+}
+
 bridge.on("autofill.offer", async (payload) => {
   const itemId = payload && typeof payload.itemId === "string" ? payload.itemId : "";
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!itemId || !tab || typeof tab.id !== "number" || !tab.url) return;
-  const sender = { url: tab.url, frameId: 0, tabActive: await focused(tab) };
-  const answer = await bridge.request("autofill.fill", { sender, itemId }).catch(() => null);
-  if (!answer || answer.ok !== true) return;
+  const tab = await activeTab();
+  if (!itemId || !tab) return;
   const expectOrigin = new URL(tab.url).origin;
+  const page = await chrome.tabs.sendMessage(tab.id, { type: "identify" }, { frameId: 0 }).catch(() => null);
+  if (!page || typeof page.document !== "string" || page.origin !== expectOrigin) return;
+  const sender = { url: tab.url, frameId: 0, tabActive: await focused(tab), document: page.document };
+  const answer = await bridge.request("autofill.fill", { sender, itemId }).catch(() => null);
+  if (!answer || answer.ok !== true || answer.document !== page.document) return;
+  const still = await activeTab();
+  if (!still || still.id !== tab.id || new URL(still.url).origin !== expectOrigin || !(await focused(still))) return;
   chrome.tabs
-    .sendMessage(tab.id, { type: "fill", expectOrigin, username: answer.username, password: answer.password, totp: answer.totp }, { frameId: 0 })
+    .sendMessage(tab.id, { type: "fill", document: page.document, expectOrigin, username: answer.username, password: answer.password, totp: answer.totp }, { frameId: 0 })
     .catch(() => {});
 });
 

@@ -85,6 +85,7 @@ fewer than 600,000 rounds).
 | Wrapping key | `HKDF-SHA256(masterKey, salt, "acv1/wrap") → 32 bytes`, never leaves the device |
 | Vault key | 32 random bytes, `AES-256-GCM(wrapKey, iv96, vaultKey, aad = "acv1|key|<user>|<keyVersion>|1")` |
 | Item | `AES-256-GCM(vaultKey, iv96, pad256(len32 ‖ JSON), aad = "acv1|item|<user>|<item>|<version>|<kind>|1")` |
+| Tombstone | The same item envelope over `{"tombstone":"acv1-tombstone","deletedAt":<ms>}` at the delete's version |
 | Envelope | `base64url(0x01 ‖ iv ‖ ciphertext ‖ tag)` |
 
 - The server stores the auth key only as Better Auth's scrypt hash of it, so the database holds a hash of a
@@ -114,13 +115,29 @@ Every item row on the server is `(user_id, item_id, kind, version, revision, del
 - **Revision** is a per-user counter. Writes lock the user's `vault_cursors` row (`SELECT … FOR UPDATE`), so
   revisions are handed out in commit order and a reader with `since = n` never misses a later commit.
 - **Pull**: `GET /api/v1/vault/items?since=<cursor>&limit=<n>` returns envelopes and tombstones in revision
-  order with `nextRevision` and `hasMore`.
-- **Optimistic concurrency**: every write names `expectedVersion`. A mismatch returns `409` with the current
-  envelope; nothing is written.
+  order with `nextRevision` and `hasMore`. The client checks every page (pull and sync replies alike): each
+  revision must be a safe integer above the cursor and above the one before it, `nextRevision` must equal the
+  last revision it sent (or `since` for an empty page), and `hasMore` must come with progress. The cursor only
+  ever moves to the last revision actually applied, and a sync stops after 100 pages. A page that breaks any of
+  these stops sync with an error, so a hostile server can neither skip updates nor keep the client looping.
+- **Optimistic concurrency**: every write names `expectedVersion`. A mismatch returns `409` with
+  `{conflicts, stale, conflictsTruncated, missing}`; nothing is written. `conflicts` carries full envelopes up to
+  the same 2 MiB response budget pages use (always at least one), and the rest come back in `stale` as
+  `{id, kind, version, revision, deleted}` with `conflictsTruncated: true`, so a batch of 100 large stale edits
+  can't produce a 10 MB reply. The client resolves the bodies it got, then pulls the rest with paged `GET`s.
+  It only acts on `conflicts`, `stale` and `missing` ids that were in the batch it sent.
 - **Batch**: `POST /api/v1/vault/sync {since, changes[]}` applies up to 100 changes in one transaction, all or
   none, then returns what was applied plus everything since `since`.
-- **Tombstones**: delete writes `deleted = true, data = NULL` at a new version and revision, so every device
-  sees it. A tombstone can be revived by a write that expects its version.
+- **Tombstones**: a delete is `{deleted: true, data: <sealed tombstone>}` at a new version and revision
+  (`DELETE /api/v1/vault/items/:id {version, data}` or a sync change), and the server stores and serves its
+  ciphertext; `vault_items.data` is `NOT NULL`. A client accepts a deletion only after opening the tombstone with
+  the vault key under the item's user, id, version and kind, and checks that the plaintext's tombstone marker
+  agrees with the `deleted` flag in both directions, so the server can neither forge a delete nor turn a real
+  item into one (or back). A tombstone can be revived by a write that expects its version.
+- **Quotas**: inside the write transaction, a user may hold at most 2,000 live items and 16 MiB of ciphertext
+  (tombstones included). A write that would grow past either answers `413 {"error": "vault storage quota
+  exceeded"}`; edits that shrink usage and deletes always go through. The audit log keeps the newest 500 events
+  per user and prunes the rest on every insert.
 - **Client**: edits are sealed immediately into an encrypted pending queue in plugin storage (offline-safe),
   pushed with `expectedVersion = baseVersion` in batches of at most 100 changes and 1.5 MiB, one after another
   until the queue drains. Every envelope the server sends is opened with the vault key before it touches local
@@ -129,17 +146,36 @@ Every item row on the server is `(user_id, item_id, kind, version, revision, del
   On a conflict between authenticated copies the newer `updatedAt` (from inside the ciphertext, never the
   server's column) wins; a losing local edit is dropped and the panel says so; a winning one is re-sealed on top
   of the server's version and pushed again (3 attempts). An edit always beats a tombstone, whose time the server
-  could forge. When the server reports an item `missing`, a pending edit is kept as a copy under a fresh id at
-  version 1 (reusing the old id would restart its version, which every device that saw a higher one rejects as a
-  rollback) and a pending delete is dropped; when it holds a different kind under the same id (`409`), the edit is
-  kept as a copy under a new id too. The queued edit is removed only after its copy is sealed and staged, so
-  locking mid-recovery leaves it queued for the next sync. Recording a fill (`lastUsedAt`) keeps the item's `updatedAt`, so using a login on one device
+  could forge. When the server reports an item `missing`, a pending edit is uploaded as a copy under a fresh id
+  at version 1 (reusing the old id would restart its version, which every device that saw a higher one rejects
+  as a rollback) and a pending delete is dropped, but the device's last trusted copy of the original stays, so a
+  compromised server can't wipe it; when it holds a different kind under the same id (`409`), the edit is kept as
+  a copy under a new id too. Deleting an item whose first upload hasn't been acknowledged queues a sealed
+  tombstone at version 1: if the upload landed (its reply arrives, or the delete gets a `409`), the tombstone is
+  re-sealed on top of it and pushed, and if it never landed (`missing`) the delete is dropped, so an in-flight
+  create can never resurrect a deleted login. Recording a fill (`lastUsedAt`) keeps the item's `updatedAt`, so using a login on one device
   never outranks a real edit made on another. An envelope older than the version this device has already seen
   raises `RollbackError`; one with no trusted local copy is set aside as damaged while the rest of the vault
   keeps working.
+- **Durable before visible**: every change to local state (saves, deletes, each pulled page with its cursor,
+  each sync reply, conflict recovery, the vault key record) is built on a copy, sealed, and written to plugin
+  storage first; only after `storage.set` succeeds does it replace the in-memory state and the decrypted view.
+  A failed write leaves memory exactly as it was and reports an actionable error, so an offline edit or a cursor
+  move never shows up and then vanishes on restart. A lock mid-way through a page aborts the whole page, so a
+  rebased edit and the acknowledged envelope it rests on always move together, and an equal-version conflict
+  seen again on retry is rebased instead of skipped. Writes run one at a time.
+- **Storage budget**: Ardia caps each plugin's storage at 4 MiB (`MAX_STORE_BYTES` in
+  `crates/ardia-app/src/plugins/v3/host/storage.rs`), settings included. Cloud Vault keeps the serialized vault
+  at most 4 MiB minus 64 KiB of headroom and refuses (before writing) a change that would pass it, asking the user
+  to delete items. That, not the server's 16 MiB quota, bounds how much one Mac can cache.
 - **Lock races**: the vault counts locks. Unlock, item decrypts, saves and sync capture the count before every
   crypto call and drop the answer (wiping any returned key) when a lock landed in between, so a late reply
-  can't reinstall the vault key or repopulate items. The panel clears its editor, search, selection, typed
+  can't reinstall the vault key or repopulate items. Fills, verification-code copies, sign-in and re-auth capture
+  the controller's lock epoch before their first await and check it after every one, so a lock mid-way never
+  releases a password, writes the clipboard (a code that raced a lock is cleared again) or installs a key.
+- **One at a time**: syncs are single-flight (a sync asked for while one runs gets one more pass afterwards), and
+  sign-up, sign-in, re-auth, unlock and sign-out run in order. Key setup is bound to the session token, user id
+  and epoch that started it, so two sign-ins started together can't store one account's key under another. The panel clears its editor, search, selection, typed
   secrets and error banners on every lock or account change, and a generated password that arrives after a
   lock or after the editor closed is discarded.
 
@@ -151,17 +187,30 @@ Every item row on the server is `(user_id, item_id, kind, version, revision, del
   base64url auth key, so a raw master password is refused.
 - `POST /api/auth/sign-in/email` returns a session token in `set-auth-token` (bearer plugin). The plugin keeps
   `{server, token, userId, email}` only in `ardia/secrets` (the keychain), never in plugin storage.
-- `GET /api/auth/get-session` revalidates on start; a `401` forgets the token. `POST /api/auth/sign-out` ends it.
+- `GET /api/v1/vault/session` revalidates on start; a `401` forgets the token. `POST /api/auth/sign-out` ends it.
+- **Only five Better Auth routes are public**: `POST /api/auth/sign-up/email`, `POST /api/auth/sign-in/email`,
+  `POST /api/auth/sign-out`, `GET /api/auth/verify-email` and `POST /api/auth/send-verification-email`. Every other
+  `/api/auth/*` path answers `404` before Better Auth sees it, even with a valid bearer token, so
+  `list-sessions` can't leak session tokens and `update-user` can't rewrite an account.
+- **The account's `kdf` is write-once**: a `databaseHooks.user.update.before` hook refuses any update that
+  carries `kdf`, and a Postgres trigger (`user_kdf_write_once`) refuses any `UPDATE` that changes it.
 - A `401` while signed in marks the session expired without touching local data. The panel shows "Session
   expired — Sign in again to resume sync"; the master password signs in again for the same account
   (`Controller.reauthenticate`, refused if the server answers with a different user id), stores the new token,
   unlocks if needed and pushes the queued edits. Only an explicit Sign Out deletes the local encrypted vault.
 - **Email verification** (`VAULT_REQUIRE_EMAIL_VERIFICATION=1`): sign-up still returns a session, Better Auth
-  emails a 24-hour link from `/api/auth/verify-email`, and `PUT /api/v1/vault/key` answers `403` until
-  `emailVerified` is true, so nobody can create a vault for an address they don't control. Links go through
+  emails a 24-hour link from `/api/auth/verify-email`, and every vault route (`GET`/`PUT /api/v1/vault/key`,
+  `/items*`, `/sync`, `/session`, `/devices*`) answers `403` until `emailVerified` is true, so nobody can create or
+  read a vault for an address they don't control. A user whose link expired asks for a new one from the panel
+  (Resend Verification Email → `POST /api/auth/send-verification-email`), limited to 3 per address per 10 minutes
+  by the service and by Better Auth's own rate limiter. Links go through
   the `sendVerificationEmail` hook in `apps/vault/src/auth.ts`; `src/mail.ts` posts them to an HTTPS mail relay
   (`VAULT_VERIFICATION_WEBHOOK` with bearer `VAULT_VERIFICATION_WEBHOOK_TOKEN`). Self-hosted and test servers
   leave it off and take the key straight away.
+- **The wrapped vault key is write-once**: `PUT /api/v1/vault/key {expectedKeyVersion: 0, wrappedKey}` creates
+  version 1 only when the account has no key; any later write answers `409` with the stored key and changes
+  nothing, until a master-password-authenticated rotation protocol exists. A lost creation race reads the winner
+  on the same database connection.
 - The plugin keeps a vault key only once the server holds it: a new key is wrapped and sent with
   `PUT /api/v1/vault/key` before it is installed or written to plugin storage. A `403` wipes it, signs the
   session out and asks the user to verify their email and sign in again, which re-runs `GET`/`PUT`; a `409`
@@ -195,8 +244,11 @@ the focused window) and forwards it with `ardiaPluginBridge.request`. The plugin
 `src/autofill.ts`) refuses anything not sourced from the background, any frame but 0, any unfocused or
 inactive tab, any origin that differs from the `ardia/tabs` active URL, and any non-https page except
 loopback. Queries return titles and usernames only; a fill returns a login only when it matches the page.
-Plugin-started fills (the Fill command) send only an item id; the companion asks for the login itself and the
-page script checks the origin it was issued for before typing. Submitted logins are captured in memory (at
+Plugin-started fills (the Fill command) send only an item id; the companion first asks the page for its
+per-document token, asks for the login with that token, and the plugin echoes the token back. Before typing,
+the page script checks that the token is its own (a navigation loads a new script with a new token), that its
+origin is unchanged, that it still has focus and that the field focused when the fill started still is. The
+companion also rechecks that the same tab is still active and focused. Every fill needs a document token. Submitted logins are captured in memory (at
 most 3, wiped on lock) and offered in the panel as Save or Update.
 
 **Panel.** A right dock (`src/panel.tsx`) with sign-in, unlock (masked entry), search, per-site matches, item
@@ -209,13 +261,14 @@ capture checks the idle deadline too, so a vault whose companion stops ticking s
 
 ## 7. Service and deployment
 
-`apps/vault` is Elysia (typed `t.Object` schemas, extra fields refused) with Better Auth mounted at
-`/api/auth/*`, served by `srvx` on Node 26 from a pinned, multi-stage Alpine image that runs as `node`.
+`apps/vault` is Elysia (typed `t.Object` schemas, extra fields refused) with Better Auth behind the five-route
+allowlist at `/api/auth/*`, served by `srvx` on Node 26 from a pinned, multi-stage Alpine image that runs as `node`.
 
 - Postgres schema: `migrations/0001_auth.sql` (Better Auth tables plus `kdf` and `rateLimit`, checked against
   Better Auth's own schema diff in tests) and `0002_vault.sql` (`vault_keys`, `vault_cursors`, `vault_items`,
   `vault_audit_events`, all `ON DELETE CASCADE` from `user`, with check constraints on kinds, ids, versions,
-  envelope sizes and tombstone shape, and a unique `(user_id, revision)` index). Migrations run under an
+  envelope sizes and non-null ciphertext for every row, tombstones included, a unique `(user_id, revision)`
+  index, and the write-once `kdf` trigger). Migrations run under an
   advisory lock, so several instances can start at once.
 - Every vault query is scoped by `user_id = $1` (asserted in tests). Envelopes must be base64url, version 1 and
   at least 29 bytes; wrapped keys 40–512 characters. Bodies over 2 MB get `413`; 300 requests a minute per user
@@ -249,13 +302,15 @@ environment through the service's own `readConfig`.
 
 ## 8. Not yet
 
-- Master-password change and vault-key rotation in the client (the server already supports versioned key
-  rotation with `expectedKeyVersion`).
+- Master-password change and vault-key rotation. The server keeps the wrapped key write-once until a rotation
+  protocol that proves the master password exists.
 - Filling WebKit tabs (the companion is a Chromium extension), inline card and address fill, and passkey
   creation; passkey records are metadata only.
-- Pruning old tombstones, and a full Public Suffix List for the optional site-wide match mode. Until then site
-  mode fails closed: it reaches sibling hosts only under known generic TLDs (`com`, `org`, `net`, `io`, `dev`,
-  `app`, `ai` …) or a country code's known second levels (`co.uk`, `com.au`, `co.jp`, `com.pl` …), treats
-  listed hosting platforms (`github.io`, `blogspot.com`, `vercel.app` …) as suffixes, and falls back to the
-  exact host for anything else, so `a.ne.jp` and `b.ne.jp` or `bank.co.ve` and `phish.co.ve` never match. The
-  default exact-origin mode needs none of it.
+- Pruning old tombstones.
+
+The optional site-wide match mode uses the full Mozilla Public Suffix List, ICANN and private sections
+(`src/psl.ts`, regenerated with `node scripts/psl.mjs public_suffix_list.dat` from
+https://publicsuffix.org/list/public_suffix_list.dat), with the standard algorithm: exact, wildcard (`*.foo`) and
+exception (`!bar.foo`) rules, longest match wins, lowercase and punycode, and `*` for unlisted TLDs. So
+`a.duckdns.org` and `b.duckdns.org`, or two `*.compute.amazonaws.com` hosts, never share a login, while
+`mail.google.com` and `accounts.google.com` do. The default exact-origin mode needs none of it.

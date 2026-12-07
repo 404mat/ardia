@@ -1,5 +1,5 @@
-import { MAX_RESPONSE_BYTES, checkChanges, withinBudget } from "./repository.ts";
-import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Page, VaultRepository } from "./repository.ts";
+import { MAX_AUDIT_EVENTS, MAX_RESPONSE_BYTES, checkChanges, conflicted, judge, overQuota, storedKind, withinBudget } from "./repository.ts";
+import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Page, Usage, VaultRepository } from "./repository.ts";
 
 type UserRow = { id: string; email: string; kdf?: string };
 
@@ -23,6 +23,14 @@ export class MemoryRepository implements VaultRepository {
     return next;
   }
 
+  private record(userId: string, event: AuditEvent, itemCount: number): void {
+    this.events.push({ userId, event, itemCount });
+    const mine = this.events.filter((entry) => entry.userId === userId);
+    if (mine.length <= MAX_AUDIT_EVENTS) return;
+    const drop = new Set(mine.slice(0, mine.length - MAX_AUDIT_EVENTS));
+    this.events = this.events.filter((entry) => !drop.has(entry));
+  }
+
   async ping(): Promise<boolean> {
     return true;
   }
@@ -36,14 +44,13 @@ export class MemoryRepository implements VaultRepository {
     return found ? { ...found } : null;
   }
 
-  putKey(userId: string, expectedKeyVersion: number, wrappedKey: string): Promise<KeyWrite> {
+  createKey(userId: string, wrappedKey: string): Promise<KeyWrite> {
     return this.serial(() => {
       const current = this.keys.get(userId) ?? null;
-      if ((current?.keyVersion ?? 0) !== expectedKeyVersion) return { ok: false as const, current: current ? { ...current } : null };
-      const keyVersion = expectedKeyVersion + 1;
-      this.keys.set(userId, { keyVersion, wrappedKey });
-      this.events.push({ userId, event: current ? "key.rotated" : "key.created", itemCount: 0 });
-      return { ok: true as const, keyVersion };
+      if (current) return { ok: false as const, current: { ...current } };
+      this.keys.set(userId, { keyVersion: 1, wrappedKey });
+      this.record(userId, "key.created", 0);
+      return { ok: true as const, keyVersion: 1 as const };
     });
   }
 
@@ -53,32 +60,32 @@ export class MemoryRepository implements VaultRepository {
     return { items, nextRevision: items.length ? items[items.length - 1].revision : since, hasMore: all.length > items.length };
   }
 
+  usage(userId: string): Usage {
+    let live = 0;
+    let bytes = 0;
+    for (const item of this.items.get(userId)?.values() ?? []) {
+      if (!item.deleted) live++;
+      bytes += item.data.length;
+    }
+    return { live, bytes };
+  }
+
   applyChanges(userId: string, changes: Change[]): Promise<Applied> {
     checkChanges(changes);
-    return this.serial(() => {
+    return this.serial((): Applied => {
       const items = this.items.get(userId) ?? new Map<string, Envelope>();
-      const conflicts: Envelope[] = [];
-      const missing: string[] = [];
-      for (const change of changes) {
-        const current = items.get(change.id);
-        if (!current && change.data === null) missing.push(change.id);
-        else if ((current?.version ?? 0) !== change.expectedVersion) {
-          if (current) conflicts.push({ ...current });
-          else missing.push(change.id);
-        } else if (current && change.data !== null && !current.deleted && current.kind !== change.kind) {
-          conflicts.push({ ...current });
-        }
-      }
-      if (conflicts.length || missing.length) return { ok: false as const, conflicts, missing };
+      const { conflicts, missing } = judge(changes, items);
+      if (conflicts.length || missing.length) return conflicted(conflicts, missing);
+      if (overQuota(this.usage(userId), changes, items)) return { ok: false, reason: "quota" };
       let revision = this.cursors.get(userId) ?? 0;
       const applied = changes.map((change) => {
         revision += 1;
         const envelope: Envelope = {
           id: change.id,
-          kind: change.data === null ? (items.get(change.id)?.kind ?? change.kind) : change.kind,
+          kind: storedKind(change, items.get(change.id)),
           version: change.expectedVersion + 1,
           revision,
-          deleted: change.data === null,
+          deleted: change.deleted,
           data: change.data,
           updatedAt: new Date(this.now()).toISOString(),
         };
@@ -87,12 +94,12 @@ export class MemoryRepository implements VaultRepository {
       });
       this.items.set(userId, items);
       this.cursors.set(userId, revision);
-      this.events.push({ userId, event: "items.synced", itemCount: applied.length });
-      return { ok: true as const, applied };
+      this.record(userId, "items.synced", applied.length);
+      return { ok: true, applied };
     });
   }
 
   async audit(userId: string, event: AuditEvent, itemCount: number): Promise<void> {
-    this.events.push({ userId, event, itemCount });
+    this.record(userId, event, itemCount);
   }
 }

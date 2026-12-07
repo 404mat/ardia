@@ -12,8 +12,6 @@ import { Controller } from "./controller.ts";
 import type { HttpRequest, HttpResponse } from "./api.ts";
 import { CryptoQueue } from "./rpc.ts";
 
-type Tab = { id: string; url: string; title: string } | null;
-
 const queue = new CryptoQueue((client, requestId, payload) => reply(client, requestId, payload));
 
 export const controller = new Controller({
@@ -22,7 +20,7 @@ export const controller = new Controller({
   secrets: { get: secretGet, set: secretSet, remove: secretRemove },
   storage: { get: storageGet, set: storageSet },
   clipboard: { readText, writeText },
-  activeUrl: () => (active() as Tab)?.url ?? null,
+  activeUrl: () => active()?.url ?? null,
   now: () => Date.now(),
 });
 

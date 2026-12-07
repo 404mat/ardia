@@ -127,3 +127,15 @@ export class PanelState {
     return saved;
   }
 }
+
+export type SignInSource = {
+  view(): { server: string };
+  configure(server: string): Promise<boolean>;
+  signIn(email: string, password: string): Promise<void | null>;
+  signUp(email: string, password: string): Promise<void | null>;
+};
+
+export async function submitSignIn(source: SignInSource, form: { server: string; email: string }, password: string, create: boolean): Promise<void> {
+  if (form.server !== source.view().server && !(await source.configure(form.server))) return;
+  await (create ? source.signUp(form.email, password) : source.signIn(form.email, password));
+}

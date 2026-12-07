@@ -161,3 +161,16 @@ export async function openItem(backend: CryptoBackend, vaultKey: Uint8Array, hea
     wipe(plain);
   }
 }
+
+export const TOMBSTONE_MARK = "acv1-tombstone";
+
+export type Tombstone = { tombstone: typeof TOMBSTONE_MARK; deletedAt: number };
+
+export function isTombstone(value: unknown): value is Tombstone {
+  return !!value && typeof value === "object" && (value as Record<string, unknown>).tombstone === TOMBSTONE_MARK;
+}
+
+export function sealTombstone(backend: CryptoBackend, vaultKey: Uint8Array, header: ItemHeader, deletedAt: number): Promise<string> {
+  const tombstone: Tombstone = { tombstone: TOMBSTONE_MARK, deletedAt };
+  return sealItem(backend, vaultKey, header, tombstone);
+}

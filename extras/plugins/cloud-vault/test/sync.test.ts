@@ -104,7 +104,7 @@ test("an older local edit loses to a newer remote one and is dropped", async () 
   assert.deepEqual(b.vault.state.pending, {});
 });
 
-test("deletes travel as tombstones and a never-synced item just disappears", async () => {
+test("deletes travel as sealed tombstones and a never-synced item disappears without reaching the server", async () => {
   const server = new FakeServer();
   const a = await device(server, "t@example.com", true);
   const item = await a.vault.save("login", login("Doomed", "x"));
@@ -116,9 +116,17 @@ test("deletes travel as tombstones and a never-synced item just disappears", asy
   await syncNow(b.vault, b.api);
   assert.equal(b.vault.items.has(item.id), false);
   assert.equal(b.vault.state.envelopes[item.id].deleted, true);
+  const tombstone = server.user("t@example.com").items.get(item.id)!;
+  assert.equal(typeof tombstone.data, "string");
+  assert.ok(tombstone.data.length >= 40);
   const draft = await a.vault.save("note", { title: "Draft", body: "" });
   await a.vault.remove(draft.id);
+  assert.equal(a.vault.items.has(draft.id), false);
+  assert.equal(a.vault.state.pending[draft.id].deleted, true);
+  await syncNow(a.vault, a.api);
   assert.deepEqual(a.vault.state.pending, {});
+  assert.equal(server.user("t@example.com").items.has(draft.id), false);
+  assert.equal(a.vault.items.has(draft.id), false);
 });
 
 test("a server replaying an older copy of an item is caught as a rollback", async () => {

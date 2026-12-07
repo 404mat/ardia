@@ -8,7 +8,8 @@ const VAULT_ROUTES: [string, string, unknown?][] = [
   ["PUT", "/api/v1/vault/key", { expectedKeyVersion: 0, wrappedKey: "A".repeat(60) }],
   ["GET", "/api/v1/vault/items?since=0"],
   ["PUT", "/api/v1/vault/items/item-0000000000000001", { kind: "login", expectedVersion: 0, data: "A".repeat(60) }],
-  ["DELETE", "/api/v1/vault/items/item-0000000000000001?expectedVersion=1"],
+  ["DELETE", "/api/v1/vault/items/item-0000000000000001", { version: 1, data: "A".repeat(60) }],
+  ["GET", "/api/v1/vault/session"],
   ["POST", "/api/v1/vault/sync", { since: 0, changes: [] }],
   ["GET", "/api/v1/vault/devices"],
   ["DELETE", "/api/v1/vault/devices/abc"],
@@ -62,8 +63,8 @@ for (const store of STORES) {
     const right = await call(h, "POST", "/api/auth/sign-in/email", { email: "e@example.com", password: password("e@example.com") });
     assert.equal(right.status, 200);
     const token = right.headers.get("set-auth-token") as string;
-    const session = await call(h, "GET", "/api/auth/get-session", undefined, token);
-    assert.equal(session.body.user.email, "e@example.com");
+    const session = await call(h, "GET", "/api/v1/vault/session", undefined, token);
+    assert.equal(session.body.email, "e@example.com");
     assert.equal((await call(h, "GET", "/api/v1/vault/items", undefined, token)).status, 200);
     await h.close();
   });

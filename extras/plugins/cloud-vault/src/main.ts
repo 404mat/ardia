@@ -4,8 +4,6 @@ import { writeText } from "ardia/clipboard";
 import { controller, offerFill, startRuntime } from "./runtime.ts";
 import { hostLabel } from "./mask.ts";
 
-type Tab = { id: string; url: string; title: string } | null;
-
 startRuntime();
 
 function say(title: string, body: string): void {
@@ -34,7 +32,7 @@ async function run(name: string): Promise<void> {
     say("Cloud Vault is locked", "Open the Cloud Vault panel and unlock it first.");
     return;
   }
-  const url = (active() as Tab)?.url ?? null;
+  const url = active()?.url ?? null;
   const best = controller.bestFor(url);
   if (!best) {
     say("No saved login", `Cloud Vault has no login for ${hostLabel(url) || "this page"}.`);

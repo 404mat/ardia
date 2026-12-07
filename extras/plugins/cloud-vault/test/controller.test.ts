@@ -52,7 +52,7 @@ test("sign up creates the vault, then save, search, copy and fill work end to en
   await controller.tick();
   assert.equal(clipboard.state.text, "");
   assert.equal(controller.view().notice, null);
-  const fill = await controller.broker.fill({ url: "https://github.com/login", frameId: 0, tabActive: true }, saved.id);
+  const fill = await controller.broker.fill({ url: "https://github.com/login", frameId: 0, tabActive: true, document: "doc-0123456789abcdef" }, saved.id);
   assert.equal(fill.ok && fill.password, "gh-pass");
   assert.ok(((controller.item(saved.id)?.data as Login).lastUsedAt ?? 0) > 0);
 });
@@ -71,7 +71,7 @@ test("the clipboard is left alone when something else was copied over it", async
 test("idle time locks the vault, wipes captures, and unlocking needs the master password", async () => {
   const server = new FakeServer();
   const { controller, time } = await ready(server);
-  controller.broker.capture({ url: "https://github.com/login", frameId: 0, tabActive: true }, "octo", "captured-pass");
+  controller.broker.capture({ url: "https://github.com/login", frameId: 0, tabActive: true, document: "doc-0123456789abcdef" }, "octo", "captured-pass");
   assert.equal(controller.view().captures.length, 1);
   time.advance(16 * 60 * 1000);
   await controller.tick();
@@ -171,7 +171,7 @@ test("filling a login never outranks a real edit made on another device", async 
   const login = second.controller.item(saved!.id)?.data as Login;
   await second.controller.vault!.save("login", { ...login, password: "new-pass" }, saved!.id);
   first.time.advance(120_000);
-  const fill = await first.controller.broker.fill({ url: "https://github.com/login", frameId: 0, tabActive: true }, saved!.id);
+  const fill = await first.controller.broker.fill({ url: "https://github.com/login", frameId: 0, tabActive: true, document: "doc-0123456789abcdef" }, saved!.id);
   assert.equal(fill.ok, true);
   const used = first.controller.item(saved!.id)?.data as Login;
   assert.equal(used.updatedAt, login.updatedAt);
@@ -188,7 +188,7 @@ test("an idle vault refuses to fill and locks itself even when the companion sto
   const { controller, time } = await ready(server);
   const saved = await controller.save("login", { title: "GitHub", username: "octo", password: "gh-pass", urls: ["https://github.com"] });
   time.advance(16 * 60 * 1000);
-  const sender = { url: "https://github.com/login", frameId: 0, tabActive: true };
+  const sender = { url: "https://github.com/login", frameId: 0, tabActive: true, document: "doc-0123456789abcdef" };
   assert.deepEqual(await controller.broker.fill(sender, saved!.id), { ok: false, reason: "Cloud Vault is locked" });
   assert.equal(controller.phase, "locked");
   assert.equal(controller.vault?.vaultKey, null);

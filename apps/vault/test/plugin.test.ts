@@ -45,7 +45,7 @@ test("the Cloud Vault plugin syncs two devices through the real server and Postg
     b.controller.list("").map((summary) => summary.title),
     ["GitHub", "Travel card"],
   );
-  const fill = await b.controller.broker.fill({ url: "https://github.com/login", frameId: 0, tabActive: true }, github.id);
+  const fill = await b.controller.broker.fill({ url: "https://github.com/login", frameId: 0, tabActive: true, document: "doc-0123456789abcdef" }, github.id);
   assert.ok(fill.ok && fill.password === "gh-very-secret" && /^\d{6}$/.test(fill.totp ?? ""));
 
   b.time.advance(5_000);
@@ -56,7 +56,7 @@ test("the Cloud Vault plugin syncs two devices through the real server and Postg
   assert.equal(a.controller.item(card.id), null);
 
   const pool = h.pool!;
-  const rows = await pool.query<{ data: string | null; deleted: boolean }>("SELECT data, deleted FROM vault_items");
+  const rows = await pool.query<{ data: string; deleted: boolean }>("SELECT data, deleted FROM vault_items");
   const keys = await pool.query<{ wrapped_key: string }>("SELECT wrapped_key FROM vault_keys");
   const accounts = await pool.query<{ password: string }>(`SELECT password FROM "account"`);
   const users = await pool.query<{ kdf: string }>(`SELECT kdf FROM "user"`);
@@ -64,7 +64,8 @@ test("the Cloud Vault plugin syncs two devices through the real server and Postg
   for (const secret of ["gh-very-secret", "rotated-from-b", "4111111111111111", "GitHub", "octo", "JBSWY3DPEHPK3PXP", MASTER]) {
     assert.ok(!stored.includes(secret), `the server stored ${secret}`);
   }
-  assert.ok(rows.rows.some((row) => row.deleted && row.data === null));
+  const tombstone = rows.rows.find((row) => row.deleted);
+  assert.ok(tombstone && typeof tombstone.data === "string" && tombstone.data.length >= 40);
   await h.close();
 });
 

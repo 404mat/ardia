@@ -9,7 +9,8 @@ import { CryptoQueue } from "../src/rpc.ts";
 import { FakeServer } from "./fakeServer.ts";
 import { backend, clock, fromFetch, memoryClipboard, memorySecrets, memoryStorage } from "./helpers.ts";
 
-const SENDER = { url: "https://github.com/login", frameId: 0, tabActive: true };
+const DOC = "doc-0123456789abcdef";
+const SENDER = { url: "https://github.com/login", frameId: 0, tabActive: true, document: DOC };
 
 async function unlockedController() {
   const server = new FakeServer();
@@ -66,7 +67,7 @@ test("background requests query, fill and capture through the broker", async () 
   await handleMessage(message("autofill.capture", { sender: SENDER, username: "new", password: "pw" }, "background", 3), controller, queue, out);
   await handleMessage(message("nonsense", {}, "background", 4), controller, queue, out);
   assert.deepEqual((replies[0][2] as { candidates: { id: string }[] }).candidates.map((candidate) => candidate.id), [saved.id]);
-  assert.deepEqual(replies[1][2], { ok: true, username: "octo", password: "gh-pass", totp: null });
+  assert.deepEqual(replies[1][2], { ok: true, username: "octo", password: "gh-pass", totp: null, document: DOC });
   assert.deepEqual(replies[2][2], { ok: true, saved: "new" });
   assert.equal((replies[3][2] as { ok: boolean }).ok, false);
   assert.deepEqual(notices, ["Save login?"]);
@@ -83,10 +84,10 @@ test("ticks from the companion drive idle lock", async () => {
 });
 
 test("the companion stamps each page request with the browser's own sender facts", async () => {
-  assert.deepEqual(senderOf({ url: "https://github.com/login", origin: "https://github.com", frameId: 0 }, true), SENDER);
-  assert.equal(senderOf({ url: "https://github.com/login", origin: "https://evil.example", frameId: 0 }, true), null);
-  assert.equal(senderOf({ url: "not a url", frameId: 0 }, true), null);
-  assert.deepEqual(senderOf({ url: "https://x.example/" }, false), { url: "https://x.example/", frameId: -1, tabActive: false });
+  assert.deepEqual(senderOf({ url: "https://github.com/login", origin: "https://github.com", frameId: 0 }, true, DOC), SENDER);
+  assert.equal(senderOf({ url: "https://github.com/login", origin: "https://evil.example", frameId: 0 }, true, DOC), null);
+  assert.equal(senderOf({ url: "not a url", frameId: 0 }, true, DOC), null);
+  assert.deepEqual(senderOf({ url: "https://x.example/" }, false, "<script>"), { url: "https://x.example/", frameId: -1, tabActive: false, document: null });
   const requests: [string, unknown][] = [];
   const handle = relay({
     request: async (topic: string, payload: unknown) => {
@@ -96,7 +97,7 @@ test("the companion stamps each page request with the browser's own sender facts
     focused: async () => true,
   });
   const tab = { active: true, windowId: 1 };
-  await handle({ type: "fill", itemId: "abc", url: "https://evil.example" }, { url: "https://github.com/login", frameId: 0, tab });
+  await handle({ type: "fill", itemId: "abc", url: "https://evil.example", document: DOC }, { url: "https://github.com/login", frameId: 0, tab });
   await handle({ type: "capture", username: "octo", password: "p".repeat(9000) }, { url: "https://github.com/login", frameId: 0, tab });
   assert.deepEqual(await handle({ type: "steal" }, { url: "https://github.com/login", frameId: 0, tab }), { ok: false, reason: "unknown request" });
   assert.deepEqual(await handle({ type: "activity" }, { url: "https://github.com/login", frameId: 0, tab }), { ok: false, reason: "unknown request" });

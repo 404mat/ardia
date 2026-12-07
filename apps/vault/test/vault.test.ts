@@ -8,7 +8,7 @@ async function put(h: Harness, token: string, n: number, expectedVersion: number
 }
 
 for (const store of STORES) {
-  test(`${store}: the vault key is set once at version 1 and rotates only from the version it expects`, async () => {
+  test(`${store}: the vault key is write-once at version 1 and a second write gets 409 with the stored key`, async () => {
     const h = await harness(store);
     const { token } = await signUp(h, "k@example.com");
     assert.equal((await call(h, "GET", "/api/v1/vault/key", undefined, token)).status, 404);
@@ -19,9 +19,11 @@ for (const store of STORES) {
     assert.equal(stale.body.current.keyVersion, 1);
     assert.equal(stale.body.current.wrappedKey, envelope(1, 60));
     const rotated = await call(h, "PUT", "/api/v1/vault/key", { expectedKeyVersion: 1, wrappedKey: envelope(3, 60) }, token);
-    assert.deepEqual(rotated.body, { keyVersion: 2 });
+    assert.equal(rotated.status, 409);
+    assert.deepEqual(rotated.body.current, { keyVersion: 1, wrappedKey: envelope(1, 60) });
     const read = await call(h, "GET", "/api/v1/vault/key", undefined, token);
-    assert.equal(read.body.wrappedKey, envelope(3, 60));
+    assert.equal(read.body.keyVersion, 1);
+    assert.equal(read.body.wrappedKey, envelope(1, 60));
     assert.equal(read.body.kdf.algorithm, "pbkdf2-sha256");
     await h.close();
   });
@@ -63,30 +65,36 @@ for (const store of STORES) {
     assert.equal(second.body.item.version, 2);
     const stale = await put(h, token, 1, 1, 3);
     assert.equal(stale.status, 409);
-    assert.equal(stale.body.current.version, 2);
-    assert.equal(stale.body.current.data, envelope(2));
+    assert.equal(stale.body.conflicts[0].version, 2);
+    assert.equal(stale.body.conflicts[0].data, envelope(2));
     const missing = await put(h, token, 2, 4);
     assert.equal(missing.status, 409);
     assert.deepEqual(missing.body.missing, [itemId(2)]);
     const changeKind = await call(h, "PUT", `/api/v1/vault/items/${itemId(1)}`, { kind: "note", expectedVersion: 2, data: envelope() }, token);
     assert.equal(changeKind.status, 409);
-    assert.equal(changeKind.body.current.kind, "login");
-    assert.equal(changeKind.body.current.version, 2);
+    assert.equal(changeKind.body.conflicts[0].kind, "login");
+    assert.equal(changeKind.body.conflicts[0].version, 2);
     await h.close();
   });
 
-  test(`${store}: delete leaves a tombstone other devices pull, and checks the version`, async () => {
+  test(`${store}: delete stores the client's sealed tombstone other devices pull, and checks the version`, async () => {
     const h = await harness(store);
     const { token } = await signUp(h, "d@example.com");
     await put(h, token, 1, 0);
-    assert.equal((await call(h, "DELETE", `/api/v1/vault/items/${itemId(1)}?expectedVersion=0`, undefined, token)).status, 409);
-    const deleted = await call(h, "DELETE", `/api/v1/vault/items/${itemId(1)}?expectedVersion=1`, undefined, token);
+    const tombstone = envelope(4);
+    assert.equal((await call(h, "DELETE", `/api/v1/vault/items/${itemId(1)}`, { version: 0, data: tombstone }, token)).status, 409);
+    assert.equal((await call(h, "DELETE", `/api/v1/vault/items/${itemId(1)}`, { version: 1 }, token)).status, 400);
+    assert.equal((await call(h, "DELETE", `/api/v1/vault/items/${itemId(1)}`, { version: 1, data: null }, token)).status, 400);
+    const deleted = await call(h, "DELETE", `/api/v1/vault/items/${itemId(1)}`, { version: 1, data: tombstone }, token);
     assert.equal(deleted.status, 200);
-    assert.deepEqual({ ...deleted.body.item, updatedAt: "" }, { id: itemId(1), kind: "login", version: 2, revision: 2, deleted: true, data: null, updatedAt: "" });
+    assert.deepEqual({ ...deleted.body.item, updatedAt: "" }, { id: itemId(1), kind: "login", version: 2, revision: 2, deleted: true, data: tombstone, updatedAt: "" });
     const pulled = await call(h, "GET", "/api/v1/vault/items?since=1", undefined, token);
     assert.equal(pulled.body.items.length, 1);
     assert.equal(pulled.body.items[0].deleted, true);
-    assert.equal((await call(h, "DELETE", `/api/v1/vault/items/${itemId(9)}?expectedVersion=0`, undefined, token)).status, 404);
+    assert.equal(pulled.body.items[0].data, tombstone);
+    const unsealed = await call(h, "POST", "/api/v1/vault/sync", { since: 0, changes: [{ id: itemId(1), kind: "login", expectedVersion: 2, data: null, deleted: true }] }, token);
+    assert.equal(unsealed.status, 400);
+    assert.equal((await call(h, "DELETE", `/api/v1/vault/items/${itemId(9)}`, { version: 0, data: tombstone }, token)).status, 404);
     const revived = await put(h, token, 1, 2, 5);
     assert.equal(revived.body.item.version, 3);
     assert.equal(revived.body.item.deleted, false);
@@ -167,7 +175,7 @@ for (const store of STORES) {
     const overwrite = await put(h, bob.token, 1, 1, 6);
     assert.equal(overwrite.status, 409);
     assert.deepEqual(overwrite.body.missing, [itemId(1)]);
-    assert.equal((await call(h, "DELETE", `/api/v1/vault/items/${itemId(1)}?expectedVersion=1`, undefined, bob.token)).status, 404);
+    assert.equal((await call(h, "DELETE", `/api/v1/vault/items/${itemId(1)}`, { version: 1, data: envelope(4) }, bob.token)).status, 404);
     const own = await put(h, bob.token, 1, 0, 6);
     assert.equal(own.body.item.revision, 1);
     const alices = await call(h, "GET", "/api/v1/vault/items?since=0", undefined, alice.token);

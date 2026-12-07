@@ -9,14 +9,20 @@ Elysia routes, Better Auth sessions and PostgreSQL. It stores only ciphertext; t
 | Route | What it does |
 | --- | --- |
 | `GET /healthz` | `{ ok, db }`, `503` when Postgres doesn't answer |
-| `/api/auth/*` | Better Auth: `sign-up/email`, `sign-in/email`, `get-session`, `sign-out` (bearer tokens in `set-auth-token`) |
+| `/api/auth/*` | Better Auth, allow-listed to `POST sign-up/email`, `POST sign-in/email`, `POST sign-out`, `GET verify-email` and `POST send-verification-email` (3 per address per 10 minutes); every other path is `404` (bearer tokens in `set-auth-token`) |
 | `GET /api/v1/prelogin?email=` | The account's KDF settings, or a stable decoy for an unknown email |
-| `GET`, `PUT /api/v1/vault/key` | The wrapped vault key; `PUT` takes `expectedKeyVersion` and answers `409` when it's stale, `403` before the email is verified when verification is on |
+| `GET /api/v1/vault/session` | `{ userId, email, sessionId, expiresAt }` for the bearer session |
+| `GET`, `PUT /api/v1/vault/key` | The wrapped vault key; write-once: `PUT {expectedKeyVersion: 0}` creates version 1, and any later write answers `409` with the stored key |
 | `GET /api/v1/vault/items?since=&limit=` | Envelopes and tombstones after a revision, with `nextRevision` and `hasMore`; a page stops at about 2 MiB (always at least one item), so keep pulling from `nextRevision` while `hasMore` |
-| `PUT /api/v1/vault/items/:id` | Upsert with `expectedVersion`; `409` carries the server's envelope (also when the id holds another kind) |
-| `DELETE /api/v1/vault/items/:id?expectedVersion=` | Writes a tombstone other devices pull |
-| `POST /api/v1/vault/sync` | Up to 100 changes in one transaction, all or none, then a pull page that shares the 2 MiB budget with `applied` |
+| `PUT /api/v1/vault/items/:id` | Upsert with `expectedVersion`; `409` carries the server's envelope in `conflicts` (also when the id holds another kind) |
+| `DELETE /api/v1/vault/items/:id` `{version, data}` | Stores the client's sealed tombstone envelope at the next version; other devices pull and verify it |
+| `POST /api/v1/vault/sync` | Up to 100 changes (`{id, kind, expectedVersion, data, deleted?}`) in one transaction, all or none, then a pull page that shares the 2 MiB budget with `applied`; a `409` keeps conflict bodies inside the same budget and lists the rest in `stale` with `conflictsTruncated: true` |
 | `GET /api/v1/vault/devices`, `DELETE /api/v1/vault/devices/:id` | List and sign out sessions |
+
+With `VAULT_REQUIRE_EMAIL_VERIFICATION=1`, every `/api/v1/vault/*` route answers `403` until the account's
+email is verified. Each user may store at most 2,000 live items and 16 MiB of ciphertext; a write that would grow
+past either answers `413 {"error": "vault storage quota exceeded"}`. The audit log keeps the newest 500 events per
+user. An account's `kdf` can't change after sign-up (Better Auth hook and Postgres trigger).
 
 ## Run it locally
 

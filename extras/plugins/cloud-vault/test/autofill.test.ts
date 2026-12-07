@@ -8,6 +8,7 @@ import { CryptoQueue, JOB_TIMEOUT_MS } from "../src/rpc.ts";
 import { clock } from "./helpers.ts";
 
 const PAGE = "https://github.com/login";
+const DOC = "doc-0123456789abcdef";
 
 function login(id: string, username: string, password: string, urls: string[], totp?: string): VaultItem {
   return { id, kind: "login", version: 1, revision: 1, data: normalizePayload("login", { title: id, username, password, urls, totp }, 1) };
@@ -29,12 +30,13 @@ function broker(options: { unlocked?: boolean; active?: string | null } = {}) {
     markUsed: async (id) => {
       used.push(id);
     },
+    epoch: () => 0,
     now: time.now,
   });
   return { instance, used, items };
 }
 
-const top = (url = PAGE) => ({ url, frameId: 0, tabActive: true });
+const top = (url = PAGE) => ({ url, frameId: 0, tabActive: true, document: DOC });
 
 test("only the top frame of the active https tab may ask", () => {
   assert.deepEqual(checkSender(top(), PAGE), { ok: true, origin: "https://github.com" });
@@ -63,8 +65,10 @@ test("a query lists matching logins by name only, never their secrets", () => {
 
 test("fill returns the login and its current code only for a login saved for this site", async () => {
   const { instance, used } = broker();
-  assert.deepEqual(await instance.fill(top(), "gh"), { ok: true, username: "octo", password: "gh-pass", totp: "123456" });
-  assert.deepEqual(await instance.fill(top(), "gh2"), { ok: true, username: "work", password: "gh-work", totp: null });
+  assert.deepEqual(await instance.fill(top(), "gh"), { ok: true, username: "octo", password: "gh-pass", totp: "123456", document: DOC });
+  assert.deepEqual(await instance.fill(top(), "gh2"), { ok: true, username: "work", password: "gh-work", totp: null, document: DOC });
+  assert.equal((await instance.fill({ ...top(), document: null }, "gh")).ok, false);
+  assert.equal((await instance.fill({ ...top(), document: "short" }, "gh")).ok, false);
   assert.equal((await instance.fill(top(), "bank")).ok, false);
   assert.equal((await instance.fill({ ...top(), frameId: 1 }, "gh")).ok, false);
   assert.deepEqual(used, ["gh", "gh2"]);

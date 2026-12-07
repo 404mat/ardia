@@ -3,13 +3,19 @@
   Object.defineProperty(globalThis, "__cloudVaultAutofill", { value: true });
 
   const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  const DOCUMENT_TOKEN = crypto.randomUUID().replace(/-/g, "");
+  const ORIGIN = location.origin;
   const USER_TYPES = new Set(["text", "email", "tel", ""]);
   let host = null;
   let root = null;
   let anchor = null;
   let captured = false;
+  let offerTarget = null;
 
-  const ask = (message) => chrome.runtime.sendMessage(message).catch(() => ({ ok: false }));
+  const ask = (message) => chrome.runtime.sendMessage({ ...message, document: DOCUMENT_TOKEN }).catch(() => ({ ok: false }));
+
+  const samePage = (answer, target) =>
+    answer.document === DOCUMENT_TOKEN && location.origin === ORIGIN && document.visibilityState === "visible" && document.hasFocus() && (!target || target.isConnected);
 
   const visible = (input) => {
     const box = input.getBoundingClientRect();
@@ -42,7 +48,7 @@
   };
 
   const fill = (answer, target) => {
-    if (!answer || answer.ok !== true) return;
+    if (!answer || answer.ok !== true || !samePage(answer, target)) return;
     const password = target && target.type === "password" ? target : passwordsIn(document)[0];
     if (password) {
       setValue(usernameFor(password), answer.username);
@@ -146,9 +152,17 @@
     true,
   );
 
-  chrome.runtime.onMessage.addListener((message, sender) => {
-    if (sender.id !== chrome.runtime.id || !message || message.type !== "fill") return;
-    if (message.expectOrigin !== location.origin) return;
-    fill({ ok: true, username: message.username, password: message.password, totp: message.totp }, document.activeElement instanceof HTMLInputElement ? document.activeElement : null);
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id || !message) return;
+    if (message.type === "identify") {
+      offerTarget = document.activeElement instanceof HTMLInputElement ? document.activeElement : null;
+      sendResponse({ document: DOCUMENT_TOKEN, origin: location.origin });
+      return;
+    }
+    if (message.type !== "fill" || message.expectOrigin !== location.origin) return;
+    const target = offerTarget;
+    offerTarget = null;
+    if (target && document.activeElement !== target) return;
+    fill({ ok: true, document: message.document, username: message.username, password: message.password, totp: message.totp }, target);
   });
 })();

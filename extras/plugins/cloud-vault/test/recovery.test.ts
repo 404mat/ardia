@@ -43,7 +43,7 @@ test("a large offline queue drains in batches the server accepts", async () => {
 });
 
 test("batches respect both the change count and the body size", () => {
-  const big = (n: number) => ({ id: `item-${String(n).padStart(16, "0")}`, kind: "note", expectedVersion: 0, data: "A".repeat(90_000) });
+  const big = (n: number) => ({ id: `item-${String(n).padStart(16, "0")}`, kind: "note", expectedVersion: 0, data: "A".repeat(90_000), deleted: false });
   const small = (n: number) => ({ ...big(n), data: "A".repeat(100) });
   const many = batches(Array.from({ length: 250 }, (_, n) => small(n)));
   assert.deepEqual(
@@ -93,7 +93,7 @@ test("a forged reply keeps an unsynced edit queued and the trusted copy untouche
   user.items.set(item.id, { ...trusted, version: 9, revision: user.cursor, data: tamper(trusted.data!), updatedAt: FUTURE });
   const page = await a.api.pull(a.vault.state.cursor, 200);
   const resolutions: Resolution[] = [];
-  await apply(a.vault, page.items, resolutions);
+  await a.vault.transact((txn) => apply(a.vault, txn, page.items, resolutions));
   assert.deepEqual(resolutions, [{ id: item.id, kept: "local" }]);
   assert.deepEqual(a.vault.state.envelopes[item.id], trusted);
   assert.equal(a.vault.state.pending[item.id].baseVersion, 9);
@@ -110,7 +110,7 @@ test("a remote tombstone dated in the future never deletes a newer local edit", 
   await a.vault.save("login", login("Keep", "still-here"), item.id);
   const user = server.user("tomb@example.com");
   user.cursor += 1;
-  user.items.set(item.id, { ...user.items.get(item.id)!, version: 2, revision: user.cursor, deleted: true, data: null, updatedAt: FUTURE });
+  user.items.set(item.id, { ...user.items.get(item.id)!, version: 2, revision: user.cursor, deleted: true, data: "", updatedAt: FUTURE });
   await syncNow(a.vault, a.api);
   assert.equal((a.vault.items.get(item.id)?.data as Login).password, "still-here");
   assert.equal(user.items.get(item.id)?.deleted, false);

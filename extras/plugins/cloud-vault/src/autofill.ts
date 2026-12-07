@@ -4,7 +4,11 @@ import { fillable, parseOrigin, rankMatches, sameOrigin } from "./matching.ts";
 export const MAX_CAPTURES = 3;
 export const MAX_FIELD = 4096;
 
-export type Sender = { url: string; frameId: number; tabActive: boolean };
+export const DOCUMENT_TOKEN = /^[A-Za-z0-9_-]{16,128}$/;
+
+export type Sender = { url: string; frameId: number; tabActive: boolean; document: string | null };
+
+export type Filled = { ok: true; username: string; password: string; totp: string | null; document: string };
 
 export type Candidate = { id: string; title: string; username: string; tier: string };
 
@@ -18,6 +22,7 @@ export type AutofillDeps = {
   logins(): VaultItem[];
   totp(item: VaultItem): Promise<string | null>;
   markUsed(id: string): Promise<void>;
+  epoch(): number;
   now(): number;
 };
 
@@ -30,7 +35,8 @@ export function senderOf(raw: unknown): Sender | null {
   const fields = raw as Record<string, unknown>;
   if (typeof fields.url !== "string" || fields.url.length > 8192) return null;
   if (typeof fields.frameId !== "number" || typeof fields.tabActive !== "boolean") return null;
-  return { url: fields.url, frameId: fields.frameId, tabActive: fields.tabActive };
+  const document = typeof fields.document === "string" && DOCUMENT_TOKEN.test(fields.document) ? fields.document : null;
+  return { url: fields.url, frameId: fields.frameId, tabActive: fields.tabActive, document };
 }
 
 export function checkSender(sender: Sender | null, activeUrl: string | null): { ok: true; origin: string } | Denied {
@@ -80,16 +86,26 @@ export class AutofillBroker {
     return { ok: true, candidates };
   }
 
-  async fill(rawSender: unknown, itemId: unknown): Promise<{ ok: true; username: string; password: string; totp: string | null } | Denied> {
+  private stillFor(sender: Sender, epoch: number): Denied | null {
+    if (this.deps.epoch() !== epoch) return deny("Cloud Vault locked before the fill finished");
+    const checked = this.ready(sender);
+    return checked.ok ? null : checked;
+  }
+
+  async fill(rawSender: unknown, itemId: unknown): Promise<Filled | Denied> {
+    const epoch = this.deps.epoch();
     const sender = senderOf(rawSender);
     const checked = this.ready(sender);
-    if (!checked.ok) return checked;
-    const found = this.matches((sender as Sender).url).find(({ item }) => item.id === itemId);
+    if (!checked.ok || !sender) return checked.ok ? deny("the request didn't say where it came from") : checked;
+    if (!sender.document) return deny("the page didn't say which document asked");
+    const found = this.matches(sender.url).find(({ item }) => item.id === itemId);
     if (!found) return deny("that login isn't saved for this site");
     const login = found.item.data as Login;
     const totp = login.totp ? await this.deps.totp(found.item) : null;
-    await this.deps.markUsed(found.item.id);
-    return { ok: true, username: login.username, password: login.password, totp };
+    const moved = this.stillFor(sender, epoch);
+    if (moved) return moved;
+    await this.deps.markUsed(found.item.id).catch(() => {});
+    return this.stillFor(sender, epoch) ?? { ok: true, username: login.username, password: login.password, totp, document: sender.document };
   }
 
   capture(rawSender: unknown, rawUsername: unknown, rawPassword: unknown): { ok: true; saved: "new" | "update" | "known" } | Denied {

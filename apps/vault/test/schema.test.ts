@@ -36,13 +36,13 @@ test("migrations are numbered, comment-free and apply once", async () => {
 test("the auth tables match what Better Auth expects, including the kdf field and rate limits", async () => {
   const pool = await migrated();
   const config = authConfig({ database: pool, secret: SECRET, baseURL: BASE, trustedOrigins: [], rateLimit: true, rateLimitStorage: "database" });
-  const plan = await getMigrations(config as never);
+  const plan = await getMigrations(config);
   assert.deepEqual(plan.toBeCreated, []);
   assert.deepEqual(plan.toBeAdded, []);
   await pool.end();
 });
 
-test("vault tables refuse bad kinds, ids, oversize envelopes and live rows without data", async () => {
+test("vault tables refuse bad kinds, ids, oversize envelopes and any row, tombstones included, without sealed data", async () => {
   const pool = await migrated();
   await user(pool, "u1");
   const insert = (id: string, kind: string, deleted: boolean, data: string | null, revision = 1) =>
@@ -50,8 +50,9 @@ test("vault tables refuse bad kinds, ids, oversize envelopes and live rows witho
   await insert(itemId(1), "login", false, envelope());
   await rejects(insert(itemId(2), "wallet", false, envelope(), 2), /check/i);
   await rejects(insert("short", "login", false, envelope(), 3), /check/i);
-  await rejects(insert(itemId(4), "login", false, null, 4), /check/i);
-  await rejects(insert(itemId(5), "login", true, envelope(), 5), /check/i);
+  await rejects(insert(itemId(4), "login", false, null, 4), /null|check/i);
+  await rejects(insert(itemId(5), "login", true, null, 5), /null|check/i);
+  await insert(itemId(8), "login", true, envelope(), 8);
   await rejects(insert(itemId(6), "login", false, "A".repeat(98305), 6), /check/i);
   await rejects(insert(itemId(7), "login", false, envelope(), 1), /unique|duplicate/i);
   await rejects(
@@ -94,5 +95,15 @@ test("the audit log only accepts known events and never a negative count", async
   await user(pool, "u1");
   await rejects(pool.query("INSERT INTO vault_audit_events (user_id, event) VALUES ('u1', 'password.seen')"), /check/i);
   await rejects(pool.query("INSERT INTO vault_audit_events (user_id, event, item_count) VALUES ('u1', 'items.synced', -1)"), /check/i);
+  await pool.end();
+});
+
+test("an account's kdf is write-once in Postgres, even for a direct UPDATE", async () => {
+  const pool = await migrated();
+  await user(pool, "u1");
+  await rejects(pool.query(`UPDATE "user" SET kdf = '{"algorithm":"pbkdf2-sha256","iterations":600000,"salt":"BBBBBBBBBBBBBBBBBBBBBB"}' WHERE id = 'u1'`), /kdf can't change/);
+  await pool.query(`UPDATE "user" SET "emailVerified" = true WHERE id = 'u1'`);
+  const row = await pool.query<{ kdf: string; emailVerified: boolean }>(`SELECT kdf, "emailVerified" FROM "user" WHERE id = 'u1'`);
+  assert.deepEqual(row.rows[0], { kdf: "{}", emailVerified: true });
   await pool.end();
 });

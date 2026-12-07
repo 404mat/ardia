@@ -67,3 +67,21 @@ export function gatedBackend(base: CryptoBackend = backend) {
     },
   };
 }
+
+export function holdReply(server: FakeServer, path: string) {
+  let release: () => void = () => {};
+  let reached: () => void = () => {};
+  const arrived = new Promise<void>((done) => {
+    reached = done;
+  });
+  const held = new Promise<void>((done) => {
+    release = done;
+  });
+  server.beforeReply = async (seen) => {
+    if (seen !== path) return;
+    server.beforeReply = null;
+    reached();
+    await held;
+  };
+  return { arrived, release };
+}

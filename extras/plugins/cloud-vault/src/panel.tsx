@@ -3,11 +3,12 @@ import { LiquidGlass, TextInput } from "ardia/widgets";
 import { active, activeChanged } from "ardia/tabs";
 import { companionReady, controller, offerFill, startRuntime } from "./runtime.ts";
 import { hostLabel, masked, maskedEdit, syncLabel } from "./mask.ts";
-import { EMPTY_DRAFT, PanelState, draftOf } from "./editor.ts";
+import { EMPTY_DRAFT, PanelState, draftOf, submitSignIn } from "./editor.ts";
 import type { Draft } from "./editor.ts";
 import type { Login, Summary } from "./items.ts";
+import { VERIFY_EMAIL } from "./controller.ts";
 
-type Tab = { id: string; url: string; title: string } | null;
+type Tab = ReturnType<typeof active>;
 
 const MAX_ROWS = 200;
 
@@ -64,14 +65,9 @@ function SignIn(props: { form: Form }) {
   const { form } = props;
   const { state } = form;
   const submit = (create: boolean) => {
-    const password = state.takeSecret();
-    const go = async () => {
-      if (form.server !== controller.view().server) await controller.configure(form.server);
-      if (controller.error) return;
-      await (create ? controller.signUp(form.email, password) : controller.signIn(form.email, password));
-    };
-    go().catch(() => {});
+    submitSignIn(controller, form, state.takeSecret(), create).catch(() => {});
   };
+  const unverified = controller.view().error === VERIFY_EMAIL;
   return (
     <div class="flex flex-col gap-2 p-3">
       <div class="text-sm font-semibold">Sign in to Cloud Vault</div>
@@ -82,6 +78,7 @@ function SignIn(props: { form: Form }) {
       <div class="flex flex-row gap-2">
         <Button label="Sign In" primary onClick={() => submit(false)} />
         <Button label="Create Vault" onClick={() => submit(true)} />
+        {unverified ? <Button label="Resend Verification Email" onClick={() => controller.resendVerification(form.email).catch(() => {})} /> : null}
       </div>
     </div>
   );
@@ -259,7 +256,7 @@ export default function CloudVault(_props: {}, cx: ViewContext<{}>) {
   const [, setVersion] = cx.useState<number>(0);
   const [server, setServer] = cx.useState<string>(() => controller.view().server);
   const [email, setEmail] = cx.useState<string>(() => controller.view().email);
-  const [tab, setTab] = cx.useState<Tab>(() => active() as Tab);
+  const [tab, setTab] = cx.useState<Tab>(() => active());
   const panel = cx.useRef<PanelState | null>(null);
   if (!panel.current) {
     const rerender = () => setVersion((version) => version + 1);

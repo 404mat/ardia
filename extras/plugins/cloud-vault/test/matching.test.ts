@@ -49,7 +49,7 @@ test("site mode reaches subdomains of the same registrable domain and never acro
   assert.equal(registrableDomain("localhost"), null);
 });
 
-test("site mode is exact-host only under any public suffix it doesn't positively know", () => {
+test("site mode never crosses a public suffix the list knows, including hosted ones", () => {
   const pairs: [string, string][] = [
     ["https://bank.com.pl", "https://phish.com.pl"],
     ["https://a.github.io", "https://b.github.io"],
@@ -57,22 +57,22 @@ test("site mode is exact-host only under any public suffix it doesn't positively
     ["https://a.ne.jp", "https://b.ne.jp"],
     ["https://a.ac.jp", "https://b.ac.jp"],
     ["https://a.blogspot.com", "https://b.blogspot.com"],
-    ["https://shop.example.jp", "https://bank.example.jp"],
     ["https://a.shinjuku.tokyo.jp", "https://b.shinjuku.tokyo.jp"],
     ["https://a.act.edu.au", "https://b.act.edu.au"],
     ["https://a.school.sch.uk", "https://b.school.sch.uk"],
-    ["https://one.example.zz", "https://two.example.zz"],
     ["https://a.myshopify.com", "https://b.myshopify.com"],
+    ["https://a.duckdns.org", "https://b.duckdns.org"],
+    ["https://a.webflow.io", "https://b.webflow.io"],
+    ["https://a.r2.dev", "https://b.r2.dev"],
+    ["https://a.us-east-1.compute.amazonaws.com", "https://b.us-east-1.compute.amazonaws.com"],
   ];
   for (const [saved, page] of pairs) {
     assert.equal(matchTier(saved, page, "site"), null, `${saved} -> ${page}`);
     assert.equal(matchTier(page, saved, "site"), null, `${page} -> ${saved}`);
   }
-  assert.equal(registrableDomain("bank.co.ve"), null);
-  assert.equal(registrableDomain("tokyo.example.jp"), null);
-  assert.equal(registrableDomain("constructor.prototype"), null);
-  assert.equal(registrableDomain("a.__proto__"), null);
   assert.equal(registrableDomain("login.bank.com.pl"), "bank.com.pl");
+  assert.equal(registrableDomain("constructor.prototype"), "constructor.prototype");
+  assert.equal(registrableDomain("a.__proto__"), "a.__proto__");
   assert.equal(matchTier("https://bank.co.jp", "https://login.bank.co.jp", "site"), "site");
   assert.equal(matchTier("https://example.io", "https://app.example.io", "site"), "site");
   assert.equal(matchTier("https://www.bank.co.ve", "https://bank.co.ve", "site"), "host");

@@ -7,6 +7,22 @@ import { RateLimiter, bounded, clientIp, corsHeaders, forwardedHeaders, json, se
 
 const HEALTH_PATH = "/healthz";
 const HEALTH_CACHE_MS = 2_000;
+const AUTH_PREFIX = "/api/auth/";
+const RESEND_PATH = "/api/auth/send-verification-email";
+export const RESENDS_PER_WINDOW = 3;
+export const RESEND_WINDOW_MS = 10 * 60_000;
+
+export const AUTH_ROUTES = new Set([
+  "POST /api/auth/sign-up/email",
+  "POST /api/auth/sign-in/email",
+  "POST /api/auth/sign-out",
+  "GET /api/auth/verify-email",
+  `POST ${RESEND_PATH}`,
+]);
+
+export function authRouteAllowed(method: string, pathname: string): boolean {
+  return AUTH_ROUTES.has(`${method.toUpperCase()} ${pathname}`);
+}
 
 export type AppOptions = {
   auth: Auth;
@@ -25,6 +41,7 @@ export function createApp(options: AppOptions) {
   const now = options.now ?? Date.now;
   const perUser = new RateLimiter(options.perUserPerMinute ?? 300, 60_000, now);
   const perIp = new RateLimiter(options.perIpPerMinute ?? 600, 60_000, now);
+  const resends = new RateLimiter(RESENDS_PER_WINDOW, RESEND_WINDOW_MS, now);
   const allowed = new Set(options.allowedOrigins);
   const https = options.baseURL.startsWith("https://");
   let healthCache: { ok: boolean; expiresAt: number } | null = null;
@@ -57,20 +74,24 @@ export function createApp(options: AppOptions) {
       const db = await checkHealth();
       return db ? { ok: true, db: true } : json(503, { ok: false, db: false });
     })
-    .mount(options.auth.handler)
     .use(vaultRoutes({ auth: options.auth, repo: options.repo, secret: options.secret, perUser, requireEmailVerification: options.requireEmailVerification ?? false }));
 
   const fetch = async (request: ServerRequest): Promise<Response> => {
     const cors = corsHeaders(request.headers.get("origin"), allowed);
     if (request.method === "OPTIONS") return secured(new Response(null, { status: cors ? 204 : 403 }), cors, https);
     const ip = clientIp(request, options.clientIpHeader);
-    const limited = new URL(request.url).pathname === HEALTH_PATH ? null : perIp.take(ip ?? "unknown");
+    const pathname = new URL(request.url).pathname;
+    const limited = pathname === HEALTH_PATH ? null : perIp.take(ip ?? "unknown");
     if (limited && !limited.ok) return secured(json(429, { error: "too many requests" }, { "retry-after": String(limited.retryAfter) }), cors, https);
+    const isAuth = pathname.startsWith(AUTH_PREFIX);
+    if (isAuth && !authRouteAllowed(request.method, pathname)) return secured(json(404, { error: "not found" }), cors, https);
+    const resend = isAuth && pathname === RESEND_PATH ? resends.take(ip ?? "unknown") : null;
+    if (resend && !resend.ok) return secured(json(429, { error: "too many requests" }, { "retry-after": String(resend.retryAfter) }), cors, https);
     const checked = await bounded(request, forwardedHeaders(request.headers, ip));
     if (!checked) return secured(json(413, { error: "the request is too large" }), cors, https);
     let response: Response;
     try {
-      response = await app.handle(checked);
+      response = isAuth ? await options.auth.handler(checked) : await app.handle(checked);
     } catch {
       response = json(500, { error: "the vault server hit a problem" });
     }

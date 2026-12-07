@@ -11,12 +11,14 @@ export type Envelope = {
   version: number;
   revision: number;
   deleted: boolean;
-  data: string | null;
+  data: string;
   updatedAt: string;
 };
 
+export type Stale = { id: string; kind: string; version: number; revision: number; deleted: boolean };
+
 export type KeyRecord = { keyVersion: number; wrappedKey: string; kdf: KdfParams };
-export type Change = { id: string; kind: string; expectedVersion: number; data: string | null };
+export type Change = { id: string; kind: string; expectedVersion: number; data: string; deleted: boolean };
 export type Page = { items: Envelope[]; nextRevision: number; hasMore: boolean };
 export type SyncResult = Page & { applied: Envelope[] };
 export type SessionInfo = { userId: string; email: string; sessionId: string; expiresAt: string };
@@ -40,13 +42,17 @@ export class ApiError extends Error {
 export class ConflictError extends ApiError {
   conflicts: Envelope[];
   missing: string[];
+  stale: Stale[];
+  truncated: boolean;
 
   constructor(body: unknown) {
     super(409, "the vault changed on another device", body);
     this.name = "ConflictError";
-    const fields = (body ?? {}) as { current?: Envelope; conflicts?: Envelope[]; missing?: unknown };
+    const fields = (body ?? {}) as { current?: Envelope; conflicts?: Envelope[]; missing?: unknown; stale?: unknown; conflictsTruncated?: unknown };
     this.conflicts = Array.isArray(fields.conflicts) ? fields.conflicts : fields.current ? [fields.current] : [];
     this.missing = Array.isArray(fields.missing) ? fields.missing.filter((id): id is string => typeof id === "string") : [];
+    this.stale = Array.isArray(fields.stale) ? fields.stale.filter((entry): entry is Stale => !!entry && typeof entry === "object" && typeof entry.id === "string") : [];
+    this.truncated = fields.conflictsTruncated === true || this.stale.length > 0;
   }
 }
 
@@ -119,10 +125,10 @@ export class VaultApi {
   }
 
   async session(): Promise<SessionInfo | null> {
-    const { body } = await this.request("GET", "/api/auth/get-session");
-    const found = body as { user?: { id: string; email: string }; session?: { id: string; expiresAt: string } } | null;
-    if (!found?.user || !found.session) return null;
-    return { userId: found.user.id, email: found.user.email, sessionId: found.session.id, expiresAt: found.session.expiresAt };
+    const { body } = await this.request("GET", "/api/v1/vault/session");
+    const found = (body ?? {}) as Partial<SessionInfo>;
+    if (typeof found.userId !== "string" || typeof found.email !== "string") return null;
+    return { userId: found.userId, email: found.email, sessionId: String(found.sessionId ?? ""), expiresAt: String(found.expiresAt ?? "") };
   }
 
   async signOut(): Promise<void> {
@@ -156,9 +162,13 @@ export class VaultApi {
     return (body as { item: Envelope }).item;
   }
 
-  async deleteItem(id: string, expectedVersion: number): Promise<Envelope> {
-    const { body } = await this.request("DELETE", `/api/v1/vault/items/${encodeURIComponent(id)}?expectedVersion=${expectedVersion}`);
+  async deleteItem(id: string, version: number, tombstone: string): Promise<Envelope> {
+    const { body } = await this.request("DELETE", `/api/v1/vault/items/${encodeURIComponent(id)}`, { version, data: tombstone });
     return (body as { item: Envelope }).item;
+  }
+
+  async resendVerification(email: string): Promise<void> {
+    await this.request("POST", "/api/auth/send-verification-email", { email });
   }
 
   async sync(since: number, changes: Change[]): Promise<SyncResult> {

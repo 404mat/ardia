@@ -13,6 +13,11 @@ export const MAX_PAGE = 500;
 export const DEFAULT_PAGE = 200;
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const ENVELOPE_OVERHEAD_BYTES = 256;
+export const STALE_OVERHEAD_BYTES = 160;
+export const CONFLICT_REPLY_RESERVE_BYTES = 1024;
+export const MAX_USER_ITEMS = 2_000;
+export const MAX_USER_BYTES = 16 * 1024 * 1024;
+export const MAX_AUDIT_EVENTS = 500;
 
 export type Envelope = {
   id: string;
@@ -20,19 +25,25 @@ export type Envelope = {
   version: number;
   revision: number;
   deleted: boolean;
-  data: string | null;
+  data: string;
   updatedAt: string;
 };
 
-export type Change = { id: string; kind: Kind; expectedVersion: number; data: string | null };
+export type Change = { id: string; kind: Kind | null; expectedVersion: number; data: string; deleted: boolean };
+
+export type Stale = Omit<Envelope, "data" | "updatedAt">;
+
+export type Usage = { live: number; bytes: number };
 
 export type KeyRecord = { keyVersion: number; wrappedKey: string };
 
 export type Page = { items: Envelope[]; nextRevision: number; hasMore: boolean };
 
-export type Applied = { ok: true; applied: Envelope[] } | { ok: false; conflicts: Envelope[]; missing: string[] };
+export type Conflicted = { ok: false; reason: "conflict"; conflicts: Envelope[]; stale: Stale[]; missing: string[] };
 
-export type KeyWrite = { ok: true; keyVersion: number } | { ok: false; current: KeyRecord | null };
+export type Applied = { ok: true; applied: Envelope[] } | Conflicted | { ok: false; reason: "quota" };
+
+export type KeyWrite = { ok: true; keyVersion: 1 } | { ok: false; current: KeyRecord | null };
 
 export type AuditEvent = "key.created" | "key.rotated" | "items.synced" | "device.revoked";
 
@@ -40,7 +51,7 @@ export interface VaultRepository {
   ping(): Promise<boolean>;
   kdfForEmail(email: string): Promise<string | null>;
   getKey(userId: string): Promise<KeyRecord | null>;
-  putKey(userId: string, expectedKeyVersion: number, wrappedKey: string): Promise<KeyWrite>;
+  createKey(userId: string, wrappedKey: string): Promise<KeyWrite>;
   listItems(userId: string, since: number, limit: number, budget?: number): Promise<Page>;
   applyChanges(userId: string, changes: Change[]): Promise<Applied>;
   audit(userId: string, event: AuditEvent, itemCount: number): Promise<void>;
@@ -82,17 +93,59 @@ export function checkChanges(changes: Change[]): void {
     if (!ITEM_ID.test(change.id)) throw new InvalidChange("an item id isn't valid");
     if (seen.has(change.id)) throw new InvalidChange("an item appears twice in one sync");
     seen.add(change.id);
-    if (!isKind(change.kind)) throw new InvalidChange("an item kind isn't valid");
+    if (typeof change.deleted !== "boolean") throw new InvalidChange("deleted must be true or false");
+    if (change.kind === null ? !change.deleted : !isKind(change.kind)) throw new InvalidChange("an item kind isn't valid");
     if (!Number.isInteger(change.expectedVersion) || change.expectedVersion < 0) throw new InvalidChange("expectedVersion must be a whole number");
-    if (change.data !== null) {
-      const problem = envelopeProblem(change.data);
-      if (problem) throw new InvalidChange(problem);
-    }
+    if (typeof change.data !== "string") throw new InvalidChange("every change, deletes included, carries an encrypted envelope");
+    const problem = envelopeProblem(change.data);
+    if (problem) throw new InvalidChange(problem);
   }
 }
 
+export function judge(changes: Change[], existing: Map<string, Envelope>): { conflicts: Envelope[]; missing: string[] } {
+  const conflicts: Envelope[] = [];
+  const missing: string[] = [];
+  for (const change of changes) {
+    const current = existing.get(change.id);
+    if (!current) {
+      if (change.deleted || change.expectedVersion !== 0) missing.push(change.id);
+    } else if (current.version !== change.expectedVersion) {
+      conflicts.push({ ...current });
+    } else if (change.kind !== null && !current.deleted && current.kind !== change.kind) {
+      conflicts.push({ ...current });
+    }
+  }
+  return { conflicts, missing };
+}
+
+export function storedKind(change: Change, current: Envelope | undefined): Kind {
+  if (change.deleted && current) return current.kind;
+  if (change.kind === null) throw new InvalidChange("an item kind isn't valid");
+  return change.kind;
+}
+
+export function overQuota(before: Usage, changes: Change[], existing: Map<string, Envelope>): boolean {
+  let { live, bytes } = before;
+  for (const change of changes) {
+    const current = existing.get(change.id);
+    bytes += change.data.length - (current?.data.length ?? 0);
+    live += (change.deleted ? 0 : 1) - (current && !current.deleted ? 1 : 0);
+  }
+  return (live > MAX_USER_ITEMS && live > before.live) || (bytes > MAX_USER_BYTES && bytes > before.bytes);
+}
+
+export function staleOf(envelope: Envelope): Stale {
+  return { id: envelope.id, kind: envelope.kind, version: envelope.version, revision: envelope.revision, deleted: envelope.deleted };
+}
+
+export function conflicted(conflicts: Envelope[], missing: string[], budget = MAX_RESPONSE_BYTES): Conflicted {
+  const reserve = CONFLICT_REPLY_RESERVE_BYTES + (conflicts.length + missing.length) * STALE_OVERHEAD_BYTES;
+  const kept = withinBudget(conflicts, conflicts.length, Math.max(0, budget - reserve));
+  return { ok: false, reason: "conflict", conflicts: kept, stale: conflicts.slice(kept.length).map(staleOf), missing };
+}
+
 export function envelopeBytes(envelope: Pick<Envelope, "data">): number {
-  return (envelope.data?.length ?? 0) + ENVELOPE_OVERHEAD_BYTES;
+  return envelope.data.length + ENVELOPE_OVERHEAD_BYTES;
 }
 
 export function withinBudget<T extends Pick<Envelope, "data">>(candidates: T[], limit: number, budget: number): T[] {

@@ -18,7 +18,7 @@ for (const store of STORES) {
     const refused = await call(h, "PUT", "/api/v1/vault/key", { expectedKeyVersion: 0, wrappedKey: WRAPPED }, token);
     assert.equal(refused.status, 403);
     assert.match(refused.body.error, /verify your email/);
-    assert.equal((await call(h, "GET", "/api/v1/vault/key", undefined, token)).status, 404);
+    assert.equal((await call(h, "GET", "/api/v1/vault/key", undefined, token)).status, 403);
     const link = new URL(sent[0].url);
     assert.equal(link.origin, BASE);
     await call(h, "GET", link.pathname + link.search);
@@ -50,10 +50,10 @@ test("verification config needs an https mail webhook with a long token", () => 
 test("the webhook sender posts the link with its bearer token and fails loudly when the relay refuses", async () => {
   const seen: { url: string; init: RequestInit }[] = [];
   let status = 202;
-  const fetcher = (async (url: string, init: RequestInit) => {
-    seen.push({ url, init });
+  const fetcher: typeof fetch = async (input, init = {}) => {
+    seen.push({ url: input instanceof Request ? input.url : String(input), init });
     return new Response(null, { status });
-  }) as unknown as typeof fetch;
+  };
   const send = webhookSender("https://mail.example/send", "t".repeat(32), fetcher);
   await send({ email: "me@example.com", url: "https://vault.example/api/auth/verify-email?token=abc" });
   assert.equal(seen[0].url, "https://mail.example/send");

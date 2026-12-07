@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 
 import type { Login } from "../src/items.ts";
 import { syncNow } from "../src/sync.ts";
-import { LockedError } from "../src/vault.ts";
+import { LockedError, STATE_KEY } from "../src/vault.ts";
+import type { LocalState } from "../src/vault.ts";
 import { PASSWORD, device, gatedBackend, login } from "./devices.ts";
 import { FakeServer } from "./fakeServer.ts";
 import { clock } from "./helpers.ts";
@@ -34,7 +35,7 @@ for (const op of ["random", "seal"]) {
     await assert.rejects(syncing, LockedError);
     assert.deepEqual(Object.keys(a.vault.state.pending), [item.id]);
     assert.deepEqual(a.vault.state.pending[item.id], queued);
-    await a.vault.persist();
+    assert.deepEqual((a.storage.data.get(STATE_KEY) as LocalState).pending[item.id], queued);
     await a.vault.unlock(PASSWORD);
     const report = await syncNow(a.vault, a.api);
     const copy = report.resolutions.find((resolution) => resolution.kept === "copy");
@@ -68,13 +69,14 @@ async function shared(email: string) {
   return { server, gate, a, b, item };
 }
 
-test("an item the server lost comes back under a fresh id so other devices pull it without a rollback", async () => {
+test("an item the server lost comes back under a fresh id while this device keeps its last trusted copy", async () => {
   const { server, a, b, item } = await shared("lost-fresh@example.com");
   const report = await syncNow(a.vault, a.api);
   const copy = report.resolutions.find((resolution) => resolution.kept === "copy");
   assert.ok(copy && copy.id !== item.id);
   assert.deepEqual(a.vault.state.pending, {});
-  assert.equal(a.vault.items.has(item.id), false);
+  assert.equal(a.vault.state.envelopes[item.id].version, 3);
+  assert.equal((a.vault.items.get(item.id)?.data as Login).password, "v3");
   assert.equal((a.vault.items.get(copy.id)?.data as Login).password, "v4");
   const stored = server.user("lost-fresh@example.com").items;
   assert.equal(stored.get(copy.id)?.version, 1);

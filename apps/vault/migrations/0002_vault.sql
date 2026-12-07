@@ -18,10 +18,9 @@ CREATE TABLE vault_items (
   version integer NOT NULL CHECK (version >= 1),
   revision bigint NOT NULL CHECK (revision >= 1),
   deleted boolean NOT NULL DEFAULT false,
-  data text CHECK (data IS NULL OR length(data) <= 98304),
+  data text NOT NULL CHECK (length(data) BETWEEN 40 AND 98304),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (user_id, item_id),
-  CHECK ((deleted AND data IS NULL) OR (NOT deleted AND data IS NOT NULL))
+  PRIMARY KEY (user_id, item_id)
 );
 
 CREATE UNIQUE INDEX vault_items_user_revision_idx ON vault_items (user_id, revision);
@@ -34,4 +33,15 @@ CREATE TABLE vault_audit_events (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE INDEX vault_audit_events_user_idx ON vault_audit_events (user_id, created_at);
+CREATE INDEX vault_audit_events_user_idx ON vault_audit_events (user_id, id);
+
+CREATE FUNCTION vault_kdf_write_once() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW."kdf" IS DISTINCT FROM OLD."kdf" THEN
+    RAISE EXCEPTION 'an account''s kdf can''t change after sign-up' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER user_kdf_write_once BEFORE UPDATE OF "kdf" ON "user" FOR EACH ROW EXECUTE FUNCTION vault_kdf_write_once();

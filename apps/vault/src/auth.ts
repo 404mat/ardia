@@ -102,6 +102,7 @@ export function authConfig(options: AuthOptions) {
       customRules: {
         "/sign-in/email": { window: 60, max: 5 },
         "/sign-up/email": { window: 3600, max: 5 },
+        "/send-verification-email": { window: 600, max: 3 },
       },
     },
     databaseHooks: {
@@ -111,6 +112,12 @@ export function authConfig(options: AuthOptions) {
             const kdf = parseKdf(user.kdf);
             if (!kdf) throw new APIError("BAD_REQUEST", { message: "kdf must be pbkdf2-sha256 with at least 600000 iterations and a 16 to 64 byte salt" });
             return { data: { ...user, kdf: JSON.stringify(kdf), email: String(user.email).toLowerCase() } };
+          },
+        },
+        update: {
+          before: async (user: Record<string, unknown>) => {
+            if (user.kdf !== undefined) throw new APIError("FORBIDDEN", { message: "an account's key settings can't change after sign-up" });
+            return { data: user };
           },
         },
       },

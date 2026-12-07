@@ -3078,39 +3078,48 @@
     {
       "id": "cloud-vault:page-autofill",
       "source": "page",
-      "guard": "The Cloud Vault plugin fills and saves logins only through its companion extension: the content script asks the companion background with chrome.runtime messages, the background stamps each request with Chrome's own MessageSender facts (sender.url checked against sender.origin, the frame id, and whether the tab is active in the focused window) and caps every field at 4096 characters. The plugin answers only bridge requests whose source is the companion background, only for frame 0 of the focused active tab whose origin equals the ardia/tabs active URL, and only for https pages or loopback http. Queries return names and usernames, never secrets; a fill returns a login only when its saved URL matches the page (exact origin, its www twin, an http-to-https upgrade, or the registrable domain when the user opted in, never across public suffixes), and a fill the plugin starts carries the tab origin it was checked for so a page that navigated meanwhile gets nothing. Captured passwords stay in memory, at most 3, and are wiped on lock",
+      "guard": "The Cloud Vault plugin fills and saves logins only through its companion extension: the content script asks the companion background with chrome.runtime messages, the background stamps each request with Chrome's own MessageSender facts (sender.url checked against sender.origin, the frame id, and whether the tab is active in the focused window) and caps every field at 4096 characters. The plugin answers only bridge requests whose source is the companion background, only for frame 0 of the focused active tab whose origin equals the ardia/tabs active URL, and only for https pages or loopback http. Queries return names and usernames, never secrets; a fill returns a login only when its saved URL matches the page (exact origin, its www twin, an http-to-https upgrade, or the registrable domain when the user opted in, never across public suffixes), and a fill the plugin starts carries the tab origin it was checked for so a page that navigated meanwhile gets nothing. Every fill names the asking page's per-document token, which the plugin echoes and the page script compares with its own (a navigation loads a new token) along with its origin, focus and focused field before typing; the plugin captures the lock epoch before its first await and refuses the fill if the vault locked or the active tab moved before it answers. Captured passwords stay in memory, at most 3, and are wiped on lock",
       "checks": [
         "extras/plugins/cloud-vault/ext/relay.js#export function senderOf(",
         "extras/plugins/cloud-vault/src/bridge.ts#Cloud Vault only answers its companion",
         "extras/plugins/cloud-vault/src/autofill.ts#export function checkSender(",
         "extras/plugins/cloud-vault/src/matching.ts#export function matchTier(",
-        "extras/plugins/cloud-vault/ext/autofill.js#message.expectOrigin !== location.origin"
+        "extras/plugins/cloud-vault/ext/autofill.js#message.expectOrigin !== location.origin",
+        "extras/plugins/cloud-vault/ext/autofill.js#answer.document === DOCUMENT_TOKEN",
+        "extras/plugins/cloud-vault/src/autofill.ts#private stillFor("
       ],
       "detected": false
     },
     {
       "id": "cloud-vault:server-envelopes",
       "source": "sync",
-      "guard": "Everything the Cloud Vault plugin reads from its server is treated as hostile: the server address must be https (http only on loopback), key settings must be pbkdf2-sha256 with 600000 to 10000000 iterations and a 16 to 64 byte salt, and the wrapped vault key and every item are AES-256-GCM envelopes whose associated data binds the user, item id, version, kind and schema, so a swapped, edited or cross-user envelope fails to open and is set aside as damaged without breaking the rest of the vault, and an item whose version is older than one this device already saw is refused as a rollback",
+      "guard": "Everything the Cloud Vault plugin reads from its server is treated as hostile: the server address must be https (http only on loopback), key settings must be pbkdf2-sha256 with 600000 to 10000000 iterations and a 16 to 64 byte salt, and the wrapped vault key and every item are AES-256-GCM envelopes whose associated data binds the user, item id, version, kind and schema, so a swapped, edited or cross-user envelope fails to open and is set aside as damaged without breaking the rest of the vault, and an item whose version is older than one this device already saw is refused as a rollback. A deletion counts only when its sealed tombstone opens under the vault key and its marker agrees with the deleted flag, 409 conflict and missing entries count only for ids in the batch the device sent, a missing item never erases the device's trusted copy, and every pull or sync page must carry strictly ascending revisions above the cursor with nextRevision equal to the last one sent and progress whenever hasMore is set, at most 100 pages per sync",
       "checks": [
         "extras/plugins/cloud-vault/src/api.ts#export function checkedServer(",
         "extras/plugins/cloud-vault/src/crypto.ts#export function validKdf(",
         "extras/plugins/cloud-vault/src/crypto.ts#export async function openItem(",
         "extras/plugins/cloud-vault/src/vault.ts#checkRollback(",
-        "extras/plugins/cloud-vault/src/vault.ts#this.damaged.add("
+        "extras/plugins/cloud-vault/src/vault.ts#this.damaged.add(",
+        "extras/plugins/cloud-vault/src/vault.ts#the server changed whether an item is deleted",
+        "extras/plugins/cloud-vault/src/pages.ts#export function checkedPage(",
+        "extras/plugins/cloud-vault/src/sync.ts#sent.has(remote.id)"
       ],
       "detected": false
     },
     {
       "id": "cloud-vault:service-requests",
       "source": "vault-client",
-      "guard": "The Cloud Vault service trusts only the client address its proxy adds: the configured header (fly-client-ip on Hexclave, else the last x-forwarded-for hop) must parse as an IP, becomes the only x-forwarded-for value before Better Auth sees the request, and keys both the per-address limiter and Better Auth's sign-in limits, so a client that writes its own forwarded hops neither dodges a limit nor lands in a shared bucket; limiter buckets are capped, bodies over 2 MB are refused while streaming, every vault route needs a session and scopes each query to its user id, and prelogin answers an unknown email with stable decoy key settings",
+      "guard": "The Cloud Vault service trusts only the client address its proxy adds: the configured header (fly-client-ip on Hexclave, else the last x-forwarded-for hop) must parse as an IP, becomes the only x-forwarded-for value before Better Auth sees the request, and keys both the per-address limiter and Better Auth's sign-in limits, so a client that writes its own forwarded hops neither dodges a limit nor lands in a shared bucket; limiter buckets are capped, bodies over 2 MB are refused while streaming, every vault route needs a session (and a verified email when verification is required) and scopes each query to its user id, and prelogin answers an unknown email with stable decoy key settings. Only five Better Auth routes are reachable (sign-up, sign-in, sign-out, verify-email and a per-address rate-limited send-verification-email); every other /api/auth path is 404 even with a valid token. The wrapped vault key and the account kdf are write-once, each user is held to 2000 live items and 16 MiB of ciphertext inside the write transaction, deletes must carry a sealed tombstone, 409 replies keep conflict bodies inside the 2 MiB response budget, and the audit log keeps 500 events per user",
       "checks": [
         "apps/vault/src/security.ts#export function clientIp(",
         "apps/vault/src/security.ts#export function forwardedHeaders(",
         "apps/vault/src/security.ts#private makeRoom(",
         "apps/vault/src/security.ts#export async function bounded(",
-        "apps/vault/src/routes.ts#decoyKdf(deps.secret, email)"
+        "apps/vault/src/routes.ts#decoyKdf(deps.secret, email)",
+        "apps/vault/src/app.ts#export function authRouteAllowed(",
+        "apps/vault/src/routes.ts#VERIFY_FIRST",
+        "apps/vault/src/repository.ts#export function overQuota(",
+        "apps/vault/src/repository.ts#export function conflicted("
       ],
       "detected": false
     }

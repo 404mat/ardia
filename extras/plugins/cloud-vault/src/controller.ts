@@ -1,6 +1,6 @@
 import { ApiError, ConflictError, VaultApi } from "./api.ts";
 import type { Device, Http } from "./api.ts";
-import { AuthClient } from "./auth.ts";
+import { AuthClient, normalizeEmail } from "./auth.ts";
 import type { SecretStore, Signed } from "./auth.ts";
 import { AutofillBroker } from "./autofill.ts";
 import type { CryptoBackend } from "./backend.ts";
@@ -21,6 +21,7 @@ export const CLIPBOARD_CLEAR_MS = 30_000;
 export const DEFAULT_IDLE_MINUTES = 15;
 export const SYNC_EVERY_MS = 60_000;
 export const VERIFY_EMAIL = "verify your email address with the link in your inbox, then sign in again to finish setting up your vault";
+export const VERIFICATION_SENT = "A new verification link is on its way. Open it, then sign in again.";
 
 export type Phase = "signedOut" | "locked" | "unlocked";
 export type Settings = { server: string; idleMinutes: number; email: string };
@@ -72,6 +73,9 @@ export class Controller {
   epoch = 0;
   clip: { text: string; at: number } | null = null;
   listeners = new Set<() => void>();
+  private transitions: Promise<unknown> = Promise.resolve();
+  private syncing: Promise<void> | null = null;
+  private syncAgain = false;
 
   constructor(deps: ControllerDeps) {
     this.deps = deps;
@@ -83,8 +87,19 @@ export class Controller {
       logins: () => this.vault?.list() ?? [],
       totp: (item) => this.totpFor(item),
       markUsed: (id) => this.markUsed(id),
+      epoch: () => this.epoch,
       now: () => deps.now(),
     });
+  }
+
+  private transition<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.transitions.then(work);
+    this.transitions = next.catch(() => {});
+    return next;
+  }
+
+  private still(epoch: number): void {
+    if (epoch !== this.epoch) throw new LockedError("Cloud Vault locked or switched accounts before that finished");
   }
 
   subscribe(listener: () => void): () => void {
@@ -179,26 +194,36 @@ export class Controller {
     this.changed();
   }
 
-  async configure(server: string, idleMinutes = this.settings.idleMinutes): Promise<void> {
-    await this.run("Saving", async () => {
+  async configure(server: string, idleMinutes = this.settings.idleMinutes): Promise<boolean> {
+    const done = await this.run("Saving", async () => {
       if (this.vault) throw new Error("sign out before changing the server");
       this.useServer(server);
       this.settings.idleMinutes = settingsOf({ idleMinutes }).idleMinutes;
       await this.deps.storage.set(SETTINGS_KEY, this.settings);
+      return true;
     });
+    return done === true;
   }
 
   private async open(signed: Signed, create: boolean): Promise<void> {
-    this.epoch++;
-    this.sessionExpired = false;
-    this.settings.email = signed.session.email;
-    await this.deps.storage.set(SETTINGS_KEY, this.settings);
-    const vault = await Vault.load(this.deps.backend, this.deps.storage, signed.session.server, signed.session.userId, this.deps.now);
+    const epoch = ++this.epoch;
+    const token = this.api.token;
+    let vault: Vault | null = null;
     try {
-      await this.establish(vault, signed, create);
+      this.still(epoch);
+      if (!token || token !== signed.session.token) throw new LockedError("another sign-in replaced this one before it finished");
+      this.sessionExpired = false;
+      this.settings.email = signed.session.email;
+      await this.deps.storage.set(SETTINGS_KEY, this.settings);
+      this.still(epoch);
+      vault = await Vault.load(this.deps.backend, this.deps.storage, signed.session.server, signed.session.userId, this.deps.now);
+      this.still(epoch);
+      await this.establish(vault, signed, create, epoch);
+      this.still(epoch);
     } catch (error) {
-      vault.lock();
-      await this.auth.signOut();
+      wipe(signed.keys.authKey, signed.keys.wrapKey);
+      vault?.lock();
+      if (this.api.token === signed.session.token) await this.auth.signOut();
       if (error instanceof ApiError && error.status === 403) throw new Error(VERIFY_EMAIL);
       throw error;
     }
@@ -206,16 +231,21 @@ export class Controller {
     await this.syncQuietly();
   }
 
-  private async establish(vault: Vault, signed: Signed, create: boolean): Promise<void> {
+  private async establish(vault: Vault, signed: Signed, create: boolean, epoch: number): Promise<void> {
     const spare = { authKey: signed.keys.authKey.slice(), wrapKey: signed.keys.wrapKey.slice() };
+    const bound = <T>(value: T): T => {
+      this.still(epoch);
+      if (this.api.token !== signed.session.token || vault.state.userId !== signed.session.userId) throw new LockedError("another sign-in replaced this one before it finished");
+      return value;
+    };
     try {
-      const record = create ? null : await this.api.getKey();
+      const record = create ? null : bound(await this.api.getKey());
       if (record) return await vault.adoptKey(record, signed.keys, signed.kdf);
       try {
-        await vault.create(signed.keys, signed.kdf, (wrappedKey) => this.api.putKey(0, wrappedKey));
+        await vault.create(signed.keys, signed.kdf, async (wrappedKey) => bound(await this.api.putKey(0, bound(wrappedKey))));
       } catch (error) {
         if (!(error instanceof ConflictError)) throw error;
-        const taken = await this.api.getKey();
+        const taken = bound(await this.api.getKey());
         if (!taken) throw error;
         await vault.adoptKey(taken, spare, signed.kdf);
       }
@@ -225,31 +255,57 @@ export class Controller {
   }
 
   signUp(email: string, password: string): Promise<void | null> {
-    return this.run("Creating your vault", async () => this.open(await this.auth.signUp(email, password), true));
+    return this.run("Creating your vault", () => this.transition(async () => this.open(await this.auth.signUp(email, password), true)));
   }
 
   signIn(email: string, password: string): Promise<void | null> {
-    return this.run("Signing in", async () => this.open(await this.auth.signIn(email, password), false));
+    return this.run("Signing in", () => this.transition(async () => this.open(await this.auth.signIn(email, password), false)));
+  }
+
+  resendVerification(email: string): Promise<void | null> {
+    return this.run("Sending a new link", async () => {
+      await this.api.resendVerification(normalizeEmail(email));
+      this.notice = VERIFICATION_SENT;
+    });
   }
 
   unlock(password: string): Promise<void | null> {
-    return this.run("Unlocking", async () => {
-      if (!this.vault) throw new Error("sign in first");
-      await this.vault.unlock(password);
-      await this.syncQuietly();
-    });
+    return this.run("Unlocking", () =>
+      this.transition(async () => {
+        const vault = this.vault;
+        if (!vault) throw new Error("sign in first");
+        const epoch = this.epoch;
+        await vault.unlock(password);
+        if (epoch !== this.epoch || vault !== this.vault) {
+          vault.lock();
+          throw new LockedError();
+        }
+        await this.syncQuietly();
+      }),
+    );
   }
 
   reauthenticate(password: string): Promise<void | null> {
-    return this.run("Signing in again", async () => {
-      const vault = this.vault;
-      if (!vault) throw new Error("sign in first");
-      const signed = await this.auth.signIn(this.settings.email, password, vault.state.userId);
-      if (vault.unlocked) wipe(signed.keys.authKey, signed.keys.wrapKey);
-      else await vault.unlockWith(signed.keys);
-      this.sessionExpired = false;
-      await this.syncQuietly();
-    });
+    return this.run("Signing in again", () =>
+      this.transition(async () => {
+        const vault = this.vault;
+        if (!vault) throw new Error("sign in first");
+        const epoch = this.epoch;
+        const signed = await this.auth.signIn(this.settings.email, password, vault.state.userId);
+        if (epoch !== this.epoch || vault !== this.vault) {
+          wipe(signed.keys.authKey, signed.keys.wrapKey);
+          throw new LockedError();
+        }
+        if (vault.unlocked) wipe(signed.keys.authKey, signed.keys.wrapKey);
+        else await vault.unlockWith(signed.keys);
+        if (epoch !== this.epoch || vault !== this.vault) {
+          vault.lock();
+          throw new LockedError();
+        }
+        this.sessionExpired = false;
+        await this.syncQuietly();
+      }),
+    );
   }
 
   lock(): void {
@@ -273,13 +329,34 @@ export class Controller {
   }
 
   signOut(): Promise<void | null> {
-    return this.run("Signing out", () => this.endSession());
+    return this.run("Signing out", () => this.transition(() => this.endSession()));
   }
 
-  async syncQuietly(): Promise<void> {
-    if (!this.vault?.unlocked) return;
+  syncQuietly(): Promise<void> {
+    if (this.syncing) {
+      this.syncAgain = true;
+      return this.syncing;
+    }
+    const running = (async () => {
+      try {
+        do {
+          this.syncAgain = false;
+          await this.syncOnce();
+        } while (this.syncAgain && this.vault?.unlocked);
+      } finally {
+        this.syncing = null;
+      }
+    })();
+    this.syncing = running;
+    return running;
+  }
+
+  private async syncOnce(): Promise<void> {
+    const vault = this.vault;
+    if (!vault?.unlocked) return;
     try {
-      const report = await syncNow(this.vault, this.api);
+      const report = await syncNow(vault, this.api);
+      if (vault !== this.vault) return;
       this.lastSyncAt = this.deps.now();
       this.sessionExpired = false;
       const remoteWins = report.resolutions.filter((resolution) => resolution.kept === "remote").length;
@@ -334,14 +411,21 @@ export class Controller {
   }
 
   async copy(id: string, field: CopyField): Promise<boolean> {
-    const item = this.item(id);
+    const epoch = this.epoch;
+    const item = this.unlockedNow() ? this.item(id) : null;
     if (!item) return false;
     let text: string | null = null;
     if (field === "totp") text = await this.totpFor(item);
     else if (item.kind === "login" && (field === "username" || field === "password")) text = (item.data as Login)[field];
     else if (item.kind === "card" && (field === "number" || field === "code")) text = (item.data as Card)[field];
-    if (!text) return false;
+    if (!text || epoch !== this.epoch || !this.vault?.unlocked) return false;
     await this.deps.clipboard.writeText(text);
+    if (epoch !== this.epoch || !this.vault?.unlocked) {
+      try {
+        if ((await this.deps.clipboard.readText()) === text) await this.deps.clipboard.writeText("");
+      } catch {}
+      return false;
+    }
     this.touch();
     if (field !== "username") {
       this.clip = { text, at: this.deps.now() };

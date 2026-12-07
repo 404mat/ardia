@@ -1,6 +1,6 @@
 import { transaction } from "./db.ts";
 import type { Row, SqlClient, SqlPool } from "./db.ts";
-import { ENVELOPE_OVERHEAD_BYTES, MAX_RESPONSE_BYTES, checkChanges, iso } from "./repository.ts";
+import { ENVELOPE_OVERHEAD_BYTES, MAX_AUDIT_EVENTS, MAX_RESPONSE_BYTES, checkChanges, conflicted, iso, judge, overQuota, storedKind } from "./repository.ts";
 import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Kind, Page, VaultRepository } from "./repository.ts";
 
 const ITEM_COLUMNS = "item_id, kind, version, revision, deleted, data, updated_at";
@@ -23,7 +23,7 @@ function envelopeOf(row: Row): Envelope {
     version: Number(row.version),
     revision: Number(row.revision),
     deleted: Boolean(row.deleted),
-    data: row.data === null || row.data === undefined ? null : String(row.data),
+    data: String(row.data ?? ""),
     updatedAt: iso(row.updated_at),
   };
 }
@@ -32,8 +32,13 @@ function keyOf(row: Row | undefined): KeyRecord | null {
   return row ? { keyVersion: Number(row.key_version), wrappedKey: String(row.wrapped_key) } : null;
 }
 
+const PRUNE_AUDIT = `DELETE FROM vault_audit_events WHERE user_id = $1 AND id <= (
+  SELECT id FROM vault_audit_events WHERE user_id = $1 ORDER BY id DESC OFFSET $2 LIMIT 1
+)`;
+
 async function audit(client: SqlClient | SqlPool, userId: string, event: AuditEvent, itemCount: number): Promise<void> {
   await client.query("INSERT INTO vault_audit_events (user_id, event, item_count) VALUES ($1, $2, $3)", [userId, event, itemCount]);
+  await client.query(PRUNE_AUDIT, [userId, MAX_AUDIT_EVENTS]);
 }
 
 export class PostgresRepository implements VaultRepository {
@@ -62,24 +67,18 @@ export class PostgresRepository implements VaultRepository {
     return keyOf(result.rows[0]);
   }
 
-  async putKey(userId: string, expectedKeyVersion: number, wrappedKey: string): Promise<KeyWrite> {
+  async createKey(userId: string, wrappedKey: string): Promise<KeyWrite> {
     return transaction(this.pool, async (client) => {
-      const found = await client.query("SELECT key_version, wrapped_key FROM vault_keys WHERE user_id = $1 FOR UPDATE", [userId]);
-      const current = keyOf(found.rows[0]);
-      if ((current?.keyVersion ?? 0) !== expectedKeyVersion) return { ok: false, current };
-      if (!current) {
-        const inserted = await client.query(
-          "INSERT INTO vault_keys (user_id, key_version, wrapped_key) VALUES ($1, 1, $2) ON CONFLICT (user_id) DO NOTHING RETURNING key_version",
-          [userId, wrappedKey],
-        );
-        if (inserted.rows.length === 0) return { ok: false, current: await this.getKey(userId) };
-        await audit(client, userId, "key.created", 0);
-        return { ok: true, keyVersion: 1 };
+      const inserted = await client.query(
+        "INSERT INTO vault_keys (user_id, key_version, wrapped_key) VALUES ($1, 1, $2) ON CONFLICT (user_id) DO NOTHING RETURNING key_version",
+        [userId, wrappedKey],
+      );
+      if (inserted.rows.length === 0) {
+        const winner = await client.query("SELECT key_version, wrapped_key FROM vault_keys WHERE user_id = $1", [userId]);
+        return { ok: false, current: keyOf(winner.rows[0]) };
       }
-      const next = expectedKeyVersion + 1;
-      await client.query("UPDATE vault_keys SET key_version = $2, wrapped_key = $3, updated_at = now() WHERE user_id = $1", [userId, next, wrappedKey]);
-      await audit(client, userId, "key.rotated", 0);
-      return { ok: true, keyVersion: next };
+      await audit(client, userId, "key.created", 0);
+      return { ok: true, keyVersion: 1 };
     });
   }
 
@@ -91,7 +90,7 @@ export class PostgresRepository implements VaultRepository {
 
   async applyChanges(userId: string, changes: Change[]): Promise<Applied> {
     checkChanges(changes);
-    return transaction(this.pool, async (client) => {
+    return transaction(this.pool, async (client): Promise<Applied> => {
       await client.query("INSERT INTO vault_cursors (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", [userId]);
       const cursor = await client.query("SELECT revision FROM vault_cursors WHERE user_id = $1 FOR UPDATE", [userId]);
       let revision = Number(cursor.rows[0]?.revision ?? 0);
@@ -100,19 +99,14 @@ export class PostgresRepository implements VaultRepository {
         [userId, changes.map((change) => change.id)],
       );
       const existing = new Map(found.rows.map((row) => [String(row.item_id), envelopeOf(row)]));
-      const conflicts: Envelope[] = [];
-      const missing: string[] = [];
-      for (const change of changes) {
-        const current = existing.get(change.id);
-        if (!current && change.data === null) missing.push(change.id);
-        else if ((current?.version ?? 0) !== change.expectedVersion) {
-          if (current) conflicts.push(current);
-          else missing.push(change.id);
-        } else if (current && change.data !== null && !current.deleted && current.kind !== change.kind) {
-          conflicts.push(current);
-        }
-      }
-      if (conflicts.length || missing.length) return { ok: false, conflicts, missing };
+      const { conflicts, missing } = judge(changes, existing);
+      if (conflicts.length || missing.length) return conflicted(conflicts, missing);
+      const usage = await client.query<{ live: string | number; bytes: string | number }>(
+        "SELECT count(*) FILTER (WHERE NOT deleted) AS live, coalesce(sum(length(data)), 0) AS bytes FROM vault_items WHERE user_id = $1",
+        [userId],
+      );
+      const before = { live: Number(usage.rows[0]?.live ?? 0), bytes: Number(usage.rows[0]?.bytes ?? 0) };
+      if (overQuota(before, changes, existing)) return { ok: false, reason: "quota" };
       const applied: Envelope[] = [];
       for (const change of changes) {
         revision += 1;
@@ -122,7 +116,7 @@ export class PostgresRepository implements VaultRepository {
            ON CONFLICT (user_id, item_id) DO UPDATE SET kind = EXCLUDED.kind, version = EXCLUDED.version,
              revision = EXCLUDED.revision, deleted = EXCLUDED.deleted, data = EXCLUDED.data, updated_at = now()
            RETURNING ${ITEM_COLUMNS}`,
-          [userId, change.id, change.data === null ? (existing.get(change.id)?.kind ?? change.kind) : change.kind, change.expectedVersion + 1, revision, change.data === null, change.data],
+          [userId, change.id, storedKind(change, existing.get(change.id)), change.expectedVersion + 1, revision, change.deleted, change.data],
         );
         applied.push(envelopeOf(written.rows[0]));
       }
