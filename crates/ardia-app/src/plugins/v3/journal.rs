@@ -93,10 +93,7 @@ struct Stored {
     pending: Vec<Pending>,
 }
 
-struct Reloading {
-    id: String,
-    back: bool,
-}
+pub type Owed = Vec<(String, String)>;
 
 type Slot = (String, String);
 
@@ -110,7 +107,8 @@ pub struct Journal {
     pending: Vec<Pending>,
     flying: BTreeSet<Slot>,
     attempts: BTreeMap<Slot, PathBuf>,
-    reloads: BTreeMap<Slot, Reloading>,
+    reloads: BTreeMap<Slot, String>,
+    owed: BTreeMap<String, Owed>,
 }
 
 pub fn encoded(owned: &[Owned], pending: &[Pending]) -> Result<Vec<u8>, String> {
@@ -136,6 +134,7 @@ impl Journal {
             flying: BTreeSet::new(),
             attempts: BTreeMap::new(),
             reloads: BTreeMap::new(),
+            owed: BTreeMap::new(),
         }
     }
 
@@ -162,6 +161,7 @@ impl Journal {
             flying: BTreeSet::new(),
             attempts: BTreeMap::new(),
             reloads: BTreeMap::new(),
+            owed: BTreeMap::new(),
         }
     }
 
@@ -263,10 +263,16 @@ impl Journal {
     }
 
     pub fn flying_anywhere(&self, path: &str) -> bool {
-        self.flying
-            .iter()
-            .chain(self.reloads.keys())
-            .any(|(_, known)| known == path)
+        self.owed.contains_key(path)
+            || self
+                .flying
+                .iter()
+                .chain(self.reloads.keys())
+                .any(|(_, known)| known == path)
+    }
+
+    pub fn reloading_anywhere(&self, path: &str) -> bool {
+        self.reloads.keys().any(|(_, known)| known == path)
     }
 
     pub fn reload_begin(&mut self, profile: &str, path: &str, id: &str) -> bool {
@@ -274,8 +280,7 @@ impl Journal {
         if self.reloads.contains_key(&key) {
             return false;
         }
-        let id = id.to_owned();
-        self.reloads.insert(key, Reloading { id, back: false });
+        self.reloads.insert(key, id.to_owned());
         true
     }
 
@@ -283,28 +288,24 @@ impl Journal {
         self.reloads.remove(&slot(profile, path));
     }
 
-    pub fn reload_defer(&mut self, profile: &str, path: &str) -> bool {
-        match self.reloads.get_mut(&slot(profile, path)) {
-            Some(reloading) => {
-                reloading.back = true;
-                true
+    pub fn owe_rollback(&mut self, path: &str, loaded: Owed) {
+        let owed = self.owed.entry(path.to_owned()).or_default();
+        for entry in loaded {
+            if !owed.contains(&entry) {
+                owed.push(entry);
             }
-            None => false,
         }
     }
 
-    pub fn reload_settled(&mut self, profile: &str, path: &str) -> Option<String> {
-        let key = slot(profile, path);
-        match self.reloads.get_mut(&key) {
-            Some(reloading) if reloading.back => {
-                reloading.back = false;
-                Some(reloading.id.clone())
-            }
-            _ => {
-                self.reloads.remove(&key);
-                None
-            }
+    pub fn owes_rollback(&self, path: &str) -> bool {
+        self.owed.contains_key(path)
+    }
+
+    pub fn rollback_due(&mut self, path: &str) -> Option<Owed> {
+        if self.reloading_anywhere(path) {
+            return None;
         }
+        self.owed.remove(path)
     }
 
     pub fn landed_late(

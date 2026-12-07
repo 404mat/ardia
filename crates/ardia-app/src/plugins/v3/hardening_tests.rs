@@ -11,7 +11,7 @@ use super::crx;
 use super::extensions::{self, ExtensionHost, Wanted};
 use super::journal::TOO_LARGE;
 use super::pillars_tests::{FakeEngine, fake_id};
-use super::scripts::{ScriptSet, parse_style};
+use super::scripts::{ScriptSet, parse_script, parse_style};
 use super::staging::{self, Journal, Pending};
 use super::style_shim;
 use super::webkit_bridge::{FrameBook, tracks_frames};
@@ -467,5 +467,49 @@ fn webkit_tracks_frames_before_the_first_style_and_after_the_last() {
     assert!(
         book.live("plugin:p", living).is_empty(),
         "a stopped plugin forgets"
+    );
+}
+
+const FRAME_RUN: &str = r#"
+const vm = require("node:vm");
+const fs = require("node:fs");
+const sources = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const posted = [];
+const told = [];
+const frames = { postMessage: (signal) => { posted.push(signal); return Promise.resolve(); } };
+const frame = vm.createContext({
+  URL,
+  location: { href: "https://example.com/widget" },
+  top: {},
+  webkit: { messageHandlers: { ardiaPluginFrames: frames } },
+  report: (value) => told.push(value),
+});
+for (const source of sources) vm.runInContext(source, frame);
+console.log(JSON.stringify({ posted, told }));
+"#;
+
+#[test]
+fn a_plugin_script_that_declares_global_this_runs_beside_the_bridge_registration() {
+    let matches = vec!["https://example.com/*".to_owned()];
+    let code = "const globalThis = 1;\nreport(typeof globalThis);";
+    let spec = json!({ "matches": matches, "code": code, "allFrames": true });
+    let mut set = ScriptSet::default();
+    set.put_script(parse_script(&spec, Some(matches.as_slice()), "shadow".into()).unwrap())
+        .unwrap();
+    let register = style_shim::bridge_register_js();
+    let sources: Vec<String> = set
+        .webkit("plugin:p", Some("p"))
+        .into_iter()
+        .map(|script| script.source)
+        .filter(|source| source.contains(&register) || source.contains("report("))
+        .collect();
+    assert_eq!(sources.len(), 2, "the registration is its own script");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sources.json");
+    std::fs::write(&file, serde_json::to_vec(&sources).unwrap()).unwrap();
+    let ran: Value = serde_json::from_str(run_node(FRAME_RUN, &[&file]).trim()).unwrap();
+    assert_eq!(
+        ran,
+        json!({ "posted": [style_shim::BRIDGE_SIGNAL], "told": ["number"] })
     );
 }

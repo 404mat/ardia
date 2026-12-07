@@ -236,8 +236,12 @@ fn a_rollback_reload_waits_for_the_timed_out_reload_so_the_last_copy_wins() {
     };
     assert_eq!(
         *race.seen.lock(),
-        seen(&[("A", "candidate"), ("B", "candidate"), ("A", "last")]),
-        "B's rollback waits while its first reload is unanswered"
+        seen(&[("A", "candidate"), ("B", "candidate")]),
+        "the rollback waits while B's first reload is unanswered"
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("c.js")).unwrap(),
+        "candidate"
     );
     assert!(
         synced
@@ -259,7 +263,10 @@ fn a_rollback_reload_waits_for_the_timed_out_reload_so_the_last_copy_wins() {
         &wanted("companion", &target, false),
         &keep,
     );
-    assert!(again.reloaded.is_empty());
+    assert!(again.reloaded.is_empty() && again.removed.is_empty());
+    for profile in ["A", "B"] {
+        assert_eq!(engine.ids(profile), vec![id.clone()], "{profile} keeps it");
+    }
     let reloads_of_b = || {
         race.seen
             .lock()
@@ -267,13 +274,17 @@ fn a_rollback_reload_waits_for_the_timed_out_reload_so_the_last_copy_wins() {
             .filter(|(who, _)| who == "B")
             .count()
     };
-    assert_eq!(reloads_of_b(), 1, "nothing reloads B meanwhile");
+    assert_eq!(race.seen.lock().len(), 2, "nothing reloads meanwhile");
 
-    let rolled = extensions::reload_settled(&race, &journal, "B", &slot);
-    assert_eq!(rolled.as_deref(), Some(extensions::ROLLED_BACK));
+    let rolled = extensions::reload_settled(&race, &journal, "B", &slot).unwrap();
     assert_eq!(
-        race.seen.lock().last().cloned(),
-        Some(("B".to_owned(), "last".to_owned())),
+        rolled.matches(extensions::ROLLED_BACK).count(),
+        2,
+        "{rolled}"
+    );
+    assert_eq!(
+        race.seen.lock()[2..].to_vec(),
+        seen(&[("A", "last"), ("B", "last")]),
         "the rollback runs after the timed-out reload and loads the last copy"
     );
     assert_eq!(reloads_of_b(), 2);
@@ -293,7 +304,6 @@ fn digests_stay_put_when_the_last_copy_cannot_be_cleared() {
         br#"{"manifest_version":3,"name":"E","version":"1"}"#,
     );
     write(&plugin.path().join("ext/c.js"), b"last");
-    write(&plugin.path().join("ext/locked/x.js"), b"x");
     let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
     staging::stage_prepared(plugin.path(), "ext", &target, ok).unwrap();
     staging::confirm(&target).unwrap();
@@ -310,9 +320,7 @@ fn digests_stay_put_when_the_last_copy_cannot_be_cleared() {
         .unwrap();
     write(&plugin.path().join("ext/c.js"), b"candidate");
     staging::stage_prepared(plugin.path(), "ext", &target, ok).unwrap();
-    let locked = target
-        .with_file_name(format!("companion{}", staging::PREV_SUFFIX))
-        .join("locked");
+    let locked = target.parent().unwrap().to_path_buf();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
     let synced = extensions::sync(
         engine.as_ref(),
@@ -334,4 +342,6 @@ fn digests_stay_put_when_the_last_copy_cannot_be_cleared() {
         synced.problems
     );
     assert_eq!(journal.lock().of("p")[0].digest, "old");
+    let prev = target.with_file_name(format!("companion{}", staging::PREV_SUFFIX));
+    assert_eq!(std::fs::read_to_string(prev.join("c.js")).unwrap(), "last");
 }

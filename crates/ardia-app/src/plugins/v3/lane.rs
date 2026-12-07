@@ -245,7 +245,7 @@ impl ExtensionHost for EnvHost {
 
     fn reload(&self, profile: &str, id: &str, path: &str) -> Result<Value, String> {
         let late = sink(self.reloaded.as_ref(), profile, path);
-        let args = json!({ "id": id });
+        let args = super::extensions::reload_args(id, path);
         self.ask(profile, super::extensions::RELOAD, args, late)
     }
 }

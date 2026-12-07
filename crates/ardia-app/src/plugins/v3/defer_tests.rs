@@ -25,6 +25,7 @@ struct HeldReloads {
     engine: Arc<FakeEngine>,
     hold: AtomicBool,
     held: Mutex<Vec<Held>>,
+    seen: Mutex<Vec<(String, String)>>,
 }
 
 impl HeldReloads {
@@ -33,9 +34,16 @@ impl HeldReloads {
         let held: Vec<Held> = std::mem::take(&mut *self.held.lock());
         let released = held.len();
         for (profile, service, args, done) in held {
+            self.saw(&args);
             done(self.engine.answer(&profile, &service, &args));
         }
         released
+    }
+
+    fn saw(&self, args: &Value) {
+        let path = args["path"].as_str().unwrap_or_default().to_owned();
+        let text = tree_text(Path::new(&path));
+        self.seen.lock().push((path, text));
     }
 }
 
@@ -71,6 +79,9 @@ impl V3Env for HeldReloads {
                 .push((profile.to_owned(), service.to_owned(), args, done));
             return;
         }
+        if service == extensions::RELOAD {
+            self.saw(&args);
+        }
         done(self.engine.answer(profile, service, &args));
     }
 
@@ -88,6 +99,7 @@ fn start(data: &Path, config: &Path, extra: Value) -> (Arc<Manager>, Arc<HeldRel
         engine: FakeEngine::with_profiles(&["Default"]),
         hold: AtomicBool::new(false),
         held: Mutex::default(),
+        seen: Mutex::default(),
     });
     let manager = Manager::new(
         ManagerConfig {
@@ -123,7 +135,7 @@ fn settle_until(manager: &Manager, what: &str, done: impl Fn() -> bool) {
 }
 
 fn tree_text(root: &Path) -> String {
-    let mut out = String::new();
+    let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -131,11 +143,20 @@ fn tree_text(root: &Path) -> String {
             if path.is_dir() {
                 stack.push(path);
             } else {
-                out.push_str(&std::fs::read_to_string(&path).unwrap_or_default());
+                files.push(path);
             }
         }
     }
-    out
+    files.sort();
+    files
+        .iter()
+        .map(|path| std::fs::read_to_string(path).unwrap_or_default())
+        .collect()
+}
+
+fn prev_of(target: &Path) -> PathBuf {
+    let name = target.file_name().unwrap().to_string_lossy();
+    target.with_file_name(format!("{name}{}", staging::PREV_SUFFIX))
 }
 
 fn recorded(data: &Path, name: &str) -> Option<String> {
@@ -177,11 +198,9 @@ fn an_update_asked_for_while_a_reload_is_in_flight_lands_once_it_settles() {
     time_out_a_reload(&manager, &env, || edit("2"));
     edit("3");
     assert!(manager.settle_extensions(WAIT));
-    assert_eq!(
-        std::fs::read_to_string(target.join("bg.js")).unwrap(),
-        "1",
-        "the busy folder isn't restaged"
-    );
+    let read = |dir: &Path| std::fs::read_to_string(dir.join("bg.js")).unwrap();
+    assert_eq!(read(&target), "2", "the folder Chromium reads stays put");
+    assert_eq!(read(&prev_of(&target)), "1", "and so does the last copy");
     let before = reloads(&env);
 
     assert_eq!(env.release(), 1);
@@ -219,20 +238,46 @@ fn generated_page_scripts_wait_for_an_in_flight_reload_before_restaging() {
     assert!(tree_text(&target).contains("first()"));
 
     time_out_a_reload(&manager, &env, || put_script(&pillars, "second()"));
+    let on_disk = || (tree_text(&target), tree_text(&prev_of(&target)));
+    let held = on_disk();
+    assert!(held.0.contains("second()") && held.1.contains("first()"));
     put_script(&pillars, "third()");
     assert!(manager.settle_extensions(WAIT));
-    let staged = tree_text(&target);
-    assert!(
-        !staged.contains("third()"),
-        "nothing rewrites the folder Chromium is still reading"
+    assert_eq!(
+        on_disk(),
+        held,
+        "neither the candidate nor the last copy changes while Chromium may still read them"
     );
     assert_eq!(env.held.lock().len(), 1);
 
+    let before = env.seen.lock().len();
     assert_eq!(env.release(), 1);
     settle_until(&manager, "the deferred page scripts", || {
         tree_text(&target).contains("third()")
             && recorded(data.path(), SCRIPTS_NAME) == Some(staging::digest(&target))
     });
+    let marker = |text: &str| {
+        ["first()", "second()", "third()"]
+            .into_iter()
+            .find(|mark| text.contains(mark))
+            .unwrap_or_default()
+    };
+    let after: Vec<&str> = env.seen.lock()[before..]
+        .iter()
+        .map(|(path, text)| {
+            assert_eq!(
+                *path,
+                path_text(&target),
+                "every reload names the staged folder"
+            );
+            marker(text)
+        })
+        .collect();
+    assert_eq!(
+        after,
+        ["second()", "first()", "third()"],
+        "the timed-out reply lands first, then the last copy comes back and reloads"
+    );
     manager.shutdown();
 }
 
@@ -266,10 +311,12 @@ fn a_deferred_rollback_never_reloads_an_extension_the_user_now_loads_elsewhere()
             .count()
     };
     let waiting = |journal: &Mutex<Journal>| {
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(prev_of(&target)).unwrap();
         let mut journal = journal.lock();
         journal.record(owned("p", "companion", "B", &id)).unwrap();
         assert!(journal.reload_begin("B", &slot, &id));
-        assert!(journal.reload_defer("B", &slot));
+        journal.owe_rollback(&slot, vec![("B".to_owned(), id.clone())]);
     };
     let engine = FakeEngine::with_profiles(&["B"]);
     let mut loaded = engine
@@ -310,6 +357,105 @@ fn a_deferred_rollback_never_reloads_an_extension_the_user_now_loads_elsewhere()
     let ours = extensions::reload_settled(engine.as_ref(), &journal, "B", &slot);
     assert_eq!(ours.as_deref(), Some(extensions::ROLLED_BACK));
     assert_eq!(reloads_of(&engine), 1, "the plugin's own copy rolls back");
+}
+
+struct MovesAfterList {
+    engine: Arc<FakeEngine>,
+    elsewhere: String,
+    asked: Mutex<Vec<Value>>,
+}
+
+impl ExtensionHost for MovesAfterList {
+    fn profiles(&self) -> Vec<String> {
+        self.engine.profiles()
+    }
+
+    fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
+        if service == extensions::RELOAD {
+            self.asked.lock().push(args.clone());
+        }
+        let reply = self.engine.call(profile, service, args);
+        if service == extensions::LIST {
+            for loaded in self.engine.installed.lock().values_mut().flatten() {
+                loaded.1.clone_from(&self.elsewhere);
+            }
+        }
+        reply
+    }
+}
+
+#[test]
+fn a_rollback_reload_names_the_staged_folder_and_fails_once_the_id_loads_elsewhere() {
+    let data = tempfile::tempdir().unwrap();
+    let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::create_dir_all(prev_of(&target)).unwrap();
+    let slot = path_text(&target);
+    let id = fake_id("reinstalled");
+    let engine = FakeEngine::with_profiles(&["B"]);
+    engine
+        .installed
+        .lock()
+        .insert("B".into(), vec![(id.clone(), slot.clone())]);
+    let journal = Mutex::new(Journal::in_memory());
+    journal
+        .lock()
+        .record(owned("p", "companion", "B", &id))
+        .unwrap();
+    assert!(journal.lock().reload_begin("B", &slot, &id));
+    journal
+        .lock()
+        .owe_rollback(&slot, vec![("B".to_owned(), id.clone())]);
+    let host = MovesAfterList {
+        engine,
+        elsewhere: "/Users/me/my-extension".into(),
+        asked: Mutex::default(),
+    };
+    let said = extensions::reload_settled(&host, &journal, "B", &slot).unwrap();
+    assert!(said.contains(extensions::MOVED_FOLDER), "{said}");
+    assert_eq!(
+        *host.asked.lock(),
+        vec![json!({ "id": id, "path": slot })],
+        "the reload carries the folder the listing showed"
+    );
+    assert!(!journal.lock().flying("B", &slot));
+}
+
+#[cfg(unix)]
+#[test]
+fn confirm_moves_the_last_copy_aside_before_deleting_it_and_recovery_never_restores_that() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let data = tempfile::tempdir().unwrap();
+    let target = data.path().join("companion");
+    let dropped = data
+        .path()
+        .join(format!("companion{}", staging::DROP_SUFFIX));
+    let fill = |dir: &Path, text: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("c.js"), text).unwrap();
+    };
+    fill(&target, "new");
+    fill(&dropped, "half deleted");
+    staging::recover(&target).unwrap();
+    assert!(!dropped.exists(), "a leftover is only ever deleted");
+    assert_eq!(tree_text(&target), "new");
+
+    fill(&prev_of(&target), "old");
+    std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = staging::confirm(&target);
+    std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let problem = refused.expect_err("the rename is refused");
+    assert!(problem.contains(staging::CONFIRM_FAILED), "{problem}");
+    assert_eq!(
+        tree_text(&prev_of(&target)),
+        "old",
+        "the last copy is untouched"
+    );
+    assert!(!dropped.exists());
+
+    staging::confirm(&target).unwrap();
+    assert!(!prev_of(&target).exists() && !dropped.exists());
+    assert_eq!(tree_text(&target), "new");
 }
 
 #[cfg(unix)]

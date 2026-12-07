@@ -119,22 +119,16 @@ fn a_profile_that_reloaded_goes_back_when_another_profile_fails_or_times_out() {
         let keep = BTreeSet::new();
         let synced = extensions::sync(&host, &journal, data.path(), "p", &wanted, &keep);
         assert!(synced.reloaded.is_empty(), "{:?}", synced.problems);
-        assert_eq!(
-            read(&target.join("c.js")),
-            "old",
-            "the confirmed tree is back"
-        );
-        assert!(!prev_of(&target).exists());
-        assert_eq!(
-            host.loaded.lock().clone(),
-            vec![
-                ("A".to_owned(), "new".to_owned()),
-                ("A".to_owned(), "old".to_owned())
-            ],
-            "A reloads the candidate, then reloads the restored tree"
-        );
+        let loaded = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
+            rows.iter()
+                .map(|(who, disk)| ((*who).to_owned(), (*disk).to_owned()))
+                .collect()
+        };
         assert_eq!(reloads(&engine, "B"), 1);
         if timed_out {
+            assert_eq!(read(&target.join("c.js")), "new", "B may still read it");
+            assert_eq!(read(&prev_of(&target).join("c.js")), "old");
+            assert_eq!(host.loaded.lock().clone(), loaded(&[("A", "new")]));
             let slot = path_text(&target);
             assert!(journal.lock().flying("B", &slot), "B's rollback waits");
             assert!(extensions::reload_settled(&host, &journal, "B", &slot).is_some());
@@ -146,6 +140,17 @@ fn a_profile_that_reloaded_goes_back_when_another_profile_fails_or_times_out() {
             assert!(extensions::reload_settled(&host, &journal, "B", &slot).is_none());
             assert!(!journal.lock().flying("B", &slot));
         }
+        assert_eq!(
+            read(&target.join("c.js")),
+            "old",
+            "the confirmed tree is back"
+        );
+        assert!(!prev_of(&target).exists());
+        assert_eq!(
+            host.loaded.lock().clone(),
+            loaded(&[("A", "new"), ("A", "old")]),
+            "A reloads the candidate, then reloads the restored tree"
+        );
         for record in journal.lock().of("p") {
             assert_eq!(
                 record.digest, "old",

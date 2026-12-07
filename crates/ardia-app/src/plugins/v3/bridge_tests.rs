@@ -498,10 +498,18 @@ fn an_iframe_that_matches_only_after_a_same_document_navigation_joins_the_bridge
         .unwrap();
     assert!(!late.at_start);
     let register = bridge_register_js();
-    let guard_end = late.source.find("{\n").unwrap();
-    let registers_at = late.source.find(&register).expect("the script registers");
-    assert!(registers_at > guard_end, "only once its URL guard passes");
-    assert!(registers_at < late.source.find("late()").unwrap());
+    let at = |needle: &str| scripts.iter().position(|it| it.source.contains(needle));
+    let joins = at(&register).expect("the script registers");
+    assert_eq!(
+        Some(joins + 1),
+        at("late()"),
+        "right before the plugin's code"
+    );
+    assert!(!late.source.contains(&register), "in a script of its own");
+    let joins = &scripts[joins];
+    assert_eq!(joins.source.replace(&register, "late()"), late.source);
+    assert_eq!((joins.at_start, joins.all_frames), (false, true));
+    assert!(!joins.main_world && !joins.style);
     assert!(
         !set.webkit_tracking("plugin:p", None, true)
             .iter()

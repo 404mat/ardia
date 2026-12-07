@@ -16,6 +16,7 @@ pub const INSTALL_CRX: &str = "ac_extensions_install_crx";
 pub const RELOAD: &str = "ac_extensions_reload";
 pub const UNINSTALL: &str = "ac_extensions_uninstall";
 pub const NOT_INSTALLED: &str = "No such extension";
+pub const MOVED_FOLDER: &str = "The extension no longer loads from the expected folder";
 
 pub trait ExtensionHost: Send + Sync {
     fn profiles(&self) -> Vec<String>;
@@ -36,9 +37,13 @@ pub trait ExtensionHost: Send + Sync {
         self.install(profile, service, args)
     }
 
-    fn reload(&self, profile: &str, id: &str, _path: &str) -> Result<Value, String> {
-        self.call(profile, RELOAD, json!({ "id": id }))
+    fn reload(&self, profile: &str, id: &str, path: &str) -> Result<Value, String> {
+        self.call(profile, RELOAD, reload_args(id, path))
     }
+}
+
+pub fn reload_args(id: &str, path: &str) -> Value {
+    json!({ "id": id, "path": path })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,10 +129,23 @@ pub fn sync(
     sweep_attempts(&owned_root, journal);
     let profiles = host.profiles();
     let mut round = Round::new(host, journal, plugin, &owned_root);
-    for profile in &profiles {
-        round.profile(profile, wanted, keep);
+    let (owing, wanted): (Vec<Wanted>, Vec<Wanted>) = wanted.iter().cloned().partition(|item| {
+        let path = super::extensions_round::path_text(&item.path);
+        journal.lock().owes_rollback(&path)
+    });
+    let mut keep = keep.clone();
+    for item in &owing {
+        keep.insert(item.name.clone());
+        round.out.unsettled.insert(item.name.clone());
+        round
+            .out
+            .problems
+            .push(format!("{}: {ROLLBACK_WAITS}", item.name));
     }
-    round.finish(wanted);
+    for profile in &profiles {
+        round.profile(profile, &wanted, &keep);
+    }
+    round.finish(&wanted);
     round.out
 }
 
@@ -203,24 +221,59 @@ pub fn reload_settled(
     profile: &str,
     path: &str,
 ) -> Option<String> {
-    let id = journal.lock().reload_settled(profile, path)?;
-    let ours = journal.lock().owns(profile, &id)
+    let owed = {
+        let mut journal = journal.lock();
+        journal.reload_end(profile, path);
+        journal.rollback_due(path)?
+    };
+    if !staging::restore(Path::new(path)) {
+        return Some(UNRESTORED.to_owned());
+    }
+    let mut said: Vec<String> = owed
+        .iter()
+        .map(|(who, id)| roll_back(host, journal, who, id, path))
+        .collect();
+    Some(match said.len() {
+        0 => RESTORED.to_owned(),
+        1 => said.remove(0),
+        _ => owed
+            .iter()
+            .zip(said)
+            .map(|((who, _), told)| format!("{who}: {told}"))
+            .collect::<Vec<_>>()
+            .join("; "),
+    })
+}
+
+pub const RESTORED: &str = "the last confirmed copy is back";
+pub const UNRESTORED: &str = "the last confirmed copy was gone, so nothing rolled back";
+
+fn roll_back(
+    host: &dyn ExtensionHost,
+    journal: &Mutex<Journal>,
+    profile: &str,
+    id: &str,
+    path: &str,
+) -> String {
+    let ours = journal.lock().owns(profile, id)
         && listed(host, profile).is_ok_and(|list| {
             list.iter()
                 .any(|item| item.id == id && same_path(&item.path, Path::new(path)))
         });
     if !ours {
-        journal.lock().reload_end(profile, path);
-        return Some(ROLLBACK_SKIPPED.to_owned());
+        return ROLLBACK_SKIPPED.to_owned();
     }
-    let reply = host.reload(profile, &id, path);
+    if !journal.lock().reload_begin(profile, path, id) {
+        return format!("{ROLLED_BACK}, but {STILL_RELOADING}");
+    }
+    let reply = host.reload(profile, id, path);
     if !matches!(&reply, Err(problem) if timed_out(problem)) {
         journal.lock().reload_end(profile, path);
     }
-    Some(match reply {
+    match reply {
         Ok(_) => ROLLED_BACK.to_owned(),
         Err(error) => format!("{ROLLED_BACK}, but reloading it failed ({error})"),
-    })
+    }
 }
 
 impl Round<'_> {
@@ -234,14 +287,13 @@ impl Round<'_> {
                 .iter()
                 .filter(|commit| commit.owned.name == item.name);
             if broken {
-                if staging::restore(&item.path) {
-                    let loaded = mine
-                        .map(|commit| &commit.owned)
-                        .chain(unanswered.iter().filter(|owned| owned.name == item.name));
-                    for owned in loaded.filter(|owned| !owned.crx) {
-                        self.reload_back(owned, &item.path);
-                    }
-                }
+                let loaded: Vec<Owned> = mine
+                    .map(|commit| &commit.owned)
+                    .chain(unanswered.iter().filter(|owned| owned.name == item.name))
+                    .filter(|owned| !owned.crx)
+                    .cloned()
+                    .collect();
+                self.roll_back(&item.path, loaded);
                 continue;
             }
             if let Err(problem) = staging::confirm(&item.path) {
@@ -259,18 +311,30 @@ impl Round<'_> {
         }
     }
 
-    fn reload_back(&mut self, owned: &Owned, path: &Path) {
-        let path = super::extensions_round::path_text(path);
-        if self.journal.lock().reload_defer(&owned.profile, &path) {
+    fn roll_back(&mut self, target: &Path, loaded: Vec<Owned>) {
+        let path = super::extensions_round::path_text(target);
+        if self.journal.lock().reloading_anywhere(&path) {
+            let owed = loaded
+                .iter()
+                .map(|owned| (owned.profile.clone(), owned.id.clone()))
+                .collect();
+            self.journal.lock().owe_rollback(&path, owed);
             let waits = format!("{ROLLED_BACK}; {ROLLBACK_WAITS}");
-            return self.problem(&owned.profile, &owned.name, &waits);
+            for owned in &loaded {
+                self.problem(&owned.profile, &owned.name, &waits);
+            }
+            return;
         }
-        let reply = self.reload_call(&owned.profile, &owned.id, &path);
-        let problem = match reply {
-            Ok(_) => ROLLED_BACK.to_owned(),
-            Err(error) => format!("{ROLLED_BACK}, but reloading it failed ({error})"),
-        };
-        self.problem(&owned.profile, &owned.name, &problem);
+        if !staging::restore(target) {
+            return;
+        }
+        for owned in &loaded {
+            let problem = match self.reload_call(&owned.profile, &owned.id, &path) {
+                Ok(_) => ROLLED_BACK.to_owned(),
+                Err(error) => format!("{ROLLED_BACK}, but reloading it failed ({error})"),
+            };
+            self.problem(&owned.profile, &owned.name, &problem);
+        }
     }
 }
 

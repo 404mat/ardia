@@ -87,13 +87,18 @@ std::string ReloadIdProblem(const base::FilePath& load_path,
   return std::string();
 }
 
+constexpr char kMovedFolder[] =
+    "The extension no longer loads from the expected folder";
+
 struct ParsedReload {
   scoped_refptr<Extension> extension;
   base::DictValue ruleset_install_prefs;
+  base::FilePath expected_path;
   std::string error;
 };
 
 ParsedReload ParseForReload(const base::FilePath& load_path,
+                            const base::FilePath& requested_path,
                             const std::string& expected_id,
                             int flags) {
   ParsedReload parsed;
@@ -101,6 +106,13 @@ ParsedReload ParseForReload(const base::FilePath& load_path,
   if (resolved.empty() || resolved != load_path) {
     parsed.error = "The extension would reload from another folder";
     return parsed;
+  }
+  if (!requested_path.empty()) {
+    parsed.expected_path = base::MakeAbsoluteFilePath(requested_path);
+    if (parsed.expected_path.empty() || parsed.expected_path != load_path) {
+      parsed.error = kMovedFolder;
+      return parsed;
+    }
   }
   if (std::u16string refusal;
       g_ardia_unpacked_path_allowed &&
@@ -204,6 +216,7 @@ class ReloadInstall : public base::RefCounted<ReloadInstall> {
         previous_(std::move(previous)),
         parsed_(std::move(parsed.extension)),
         ruleset_install_prefs_(std::move(parsed.ruleset_install_prefs)),
+        expected_path_(std::move(parsed.expected_path)),
         scripts_install_(std::move(scripts_install)),
         reply_(std::move(reply)) {}
 
@@ -252,6 +265,10 @@ class ReloadInstall : public base::RefCounted<ReloadInstall> {
     if (registry->GetInstalledExtension(id) != previous_.get()) {
       return Finish("The extension changed while it was checked");
     }
+    if (!expected_path_.empty() && (previous_->path() != expected_path_ ||
+                                    parsed_->path() != expected_path_)) {
+      return Finish(kMovedFolder);
+    }
     if (const std::string problem = ImportProblem(profile_.get(), parsed_.get());
         !problem.empty()) {
       return Finish(problem);
@@ -284,6 +301,7 @@ class ReloadInstall : public base::RefCounted<ReloadInstall> {
   scoped_refptr<const Extension> previous_;
   scoped_refptr<Extension> parsed_;
   base::DictValue ruleset_install_prefs_;
+  base::FilePath expected_path_;
   base::ScopedClosureRunner scripts_install_;
   Reply reply_;
   std::unique_ptr<extensions::PolicyCheck> policy_check_;
@@ -303,6 +321,10 @@ void ReloadParsed(base::WeakPtr<Profile> profile,
   }
   if (Find(profile.get(), previous->id()) != previous.get()) {
     return reply.Error("The extension changed while it was checked");
+  }
+  if (!parsed.expected_path.empty() &&
+      previous->path() != parsed.expected_path) {
+    return reply.Error(kMovedFolder);
   }
   if (extensions::ExtensionsBrowserClient::Get()
           ->GetExtensionManagementClient(profile.get())
@@ -328,11 +350,18 @@ using ardia::Reply;
 AC_PROFILE_CALL(ac_extensions_reload) {
   Profile* profile = call.profile();
   const std::string id = call.String("id");
+  const base::FilePath requested_path =
+      base::FilePath::FromUTF8Unsafe(call.String("path"));
   const extensions::Extension* extension = ardia::Find(profile, id);
   if (!extension) {
     return call.TakeReply().Error("No such extension");
   }
-  if (!extensions::Manifest::IsUnpackedLocation(extension->location())) {
+  const bool unpacked =
+      extensions::Manifest::IsUnpackedLocation(extension->location());
+  if (!requested_path.empty() && (!unpacked || !requested_path.IsAbsolute())) {
+    return call.TakeReply().Error(ardia::kMovedFolder);
+  }
+  if (!unpacked) {
     extensions::ExtensionRegistrar::Get(profile)
         ->ReloadExtensionWithQuietFailure(id);
     return call.TakeReply().Ok();
@@ -340,8 +369,8 @@ AC_PROFILE_CALL(ac_extensions_reload) {
   scoped_refptr<const extensions::Extension> previous(extension);
   extensions::GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
       FROM_HERE,
-      base::BindOnce(&ardia::ParseForReload, extension->path(), id,
-                     ardia::ReloadFlags(profile, id)),
+      base::BindOnce(&ardia::ParseForReload, extension->path(),
+                     requested_path, id, ardia::ReloadFlags(profile, id)),
       base::BindOnce(&ardia::ReloadParsed, profile->GetWeakPtr(),
                      std::move(previous), call.TakeReply()));
 }

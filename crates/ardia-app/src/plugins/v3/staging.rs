@@ -16,6 +16,7 @@ pub const MAX_PROFILE_BYTES: usize = 512;
 pub const STAGING_SUFFIX: &str = ".staging";
 pub const NEXT_SUFFIX: &str = ".next";
 pub const PREV_SUFFIX: &str = ".prev";
+pub const DROP_SUFFIX: &str = ".drop";
 pub const MAX_PENDING_PATH: usize = 4096;
 pub const PENDING_TTL_MS: i64 = 10 * 60 * 1000;
 
@@ -149,6 +150,7 @@ pub const UNCONFIRMED_KEPT: &str =
 
 pub fn recover(target: &Path) -> Result<(), String> {
     remove_any(&sibling(target, NEXT_SUFFIX));
+    remove_any(&sibling(target, DROP_SUFFIX));
     let prev = sibling(target, PREV_SUFFIX);
     if std::fs::symlink_metadata(&prev).is_err() || restore(target) {
         return Ok(());
@@ -176,13 +178,16 @@ pub fn promote(next: &Path, target: &Path) -> Result<(), String> {
 
 pub fn confirm(target: &Path) -> Result<(), String> {
     let prev = sibling(target, PREV_SUFFIX);
-    let removed = match std::fs::symlink_metadata(&prev) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&prev),
-        Ok(_) => std::fs::remove_file(&prev),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    let dropped = sibling(target, DROP_SUFFIX);
+    remove_any(&dropped);
+    let moved = match std::fs::symlink_metadata(&prev) {
+        Ok(_) => std::fs::rename(&prev, &dropped),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => Err(error),
     };
-    removed.map_err(|error| format!("{CONFIRM_FAILED} ({error})"))
+    moved.map_err(|error| format!("{CONFIRM_FAILED} ({error})"))?;
+    remove_any(&dropped);
+    Ok(())
 }
 
 pub const CONFIRM_FAILED: &str = "the last copy couldn't be cleared, so the update isn't recorded";

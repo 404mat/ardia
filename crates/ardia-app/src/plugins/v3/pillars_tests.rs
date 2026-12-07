@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use super::bridge_shim::{self, BridgeConfig};
 use super::contributions::SCRIPTS_NAME;
 use super::extensions::{self, ExtensionHost, Wanted};
+use super::extensions_round::same_path;
 use super::scripts::{ScriptSet, parse_script, parse_style};
 use super::staging::{self, Journal, Owned};
 use super::style_shim;
@@ -81,11 +82,16 @@ impl FakeEngine {
                 }
                 Ok(json!({ "id": id }))
             }
-            extensions::RELOAD => list
-                .iter()
-                .any(|(id, _)| *id == text("id"))
-                .then(|| json!({}))
-                .ok_or_else(|| "No such extension".into()),
+            extensions::RELOAD => {
+                let (_, at) = list
+                    .iter()
+                    .find(|(id, _)| *id == text("id"))
+                    .ok_or_else(|| extensions::NOT_INSTALLED.to_owned())?;
+                let expected = text("path");
+                (expected.is_empty() || same_path(at, Path::new(&expected)))
+                    .then(|| json!({}))
+                    .ok_or_else(|| extensions::MOVED_FOLDER.into())
+            }
             extensions::UNINSTALL => {
                 let before = list.len();
                 list.retain(|(id, _)| *id != text("id"));

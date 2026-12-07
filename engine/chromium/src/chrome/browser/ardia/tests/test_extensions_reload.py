@@ -99,6 +99,26 @@ class ExtensionsReloadTests(unittest.TestCase):
             checked.index("OnExtensionInstalled(parsed_.get()"),
         )
 
+    def test_an_expected_folder_is_checked_before_the_reload_starts_and_before_registration(self):
+        call = body("AC_PROFILE_CALL(ac_extensions_reload)")
+        self.assertIn('call.String("path")', call)
+        refused = call.index("Error(ardia::kMovedFolder)")
+        self.assertLess(call.index("requested_path.IsAbsolute()"), refused)
+        self.assertLess(refused, call.index("ReloadExtensionWithQuietFailure"))
+        self.assertLess(refused, call.index("PostTaskAndReplyWithResult"))
+        self.assertIn("requested_path, id", call)
+        parse = body("ParsedReload ParseForReload(")
+        canonical = parse.index("base::MakeAbsoluteFilePath(requested_path)")
+        self.assertLess(canonical, parse.index("parsed.expected_path != load_path"))
+        self.assertLess(parse.index("parsed.expected_path != load_path"), parse.index("ReloadIdProblem("))
+        self.assertLess(parse.index("parsed.expected_path != load_path"), parse.index("file_util::LoadExtension("))
+        parsed = body("void ReloadParsed(")
+        self.assertLess(parsed.index("previous->path() != parsed.expected_path"), parsed.index("->Start()"))
+        checked = body("void Checked(")
+        guard = checked.index("previous_->path() != expected_path_")
+        self.assertLess(guard, checked.index("OnExtensionInstalled(parsed_.get()"))
+        self.assertLess(checked.index("parsed_->path() != expected_path_"), checked.index("OnExtensionInstalled(parsed_.get()"))
+
 
 if __name__ == "__main__":
     unittest.main()
