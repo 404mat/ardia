@@ -8043,6 +8043,20 @@ impl Window {
         if mouse_move.pressed_button != Some(MouseButton::Left) {
             return;
         }
+        self.offer_drag_to_platform_at(mouse_move.position, cx);
+    }
+
+    /// Offers the active drag to the platform again where the pointer is now, as a mouse move
+    /// there would. A drag registered with
+    /// [`crate::Interactivity::external_file_drag_payload`] whose files weren't ready when the
+    /// pointer left the window or reached a native view calls this once they are, so it is handed
+    /// over without waiting for the pointer to move.
+    pub fn offer_active_drag_to_platform(&mut self, cx: &mut App) {
+        let position = self.mouse_position();
+        self.offer_drag_to_platform_at(position, cx);
+    }
+
+    fn offer_drag_to_platform_at(&mut self, position: Point<Pixels>, cx: &mut App) {
         let Some(drag) = cx
             .active_drag
             .as_ref()
@@ -8054,13 +8068,12 @@ impl Window {
         if !self.platform_window.can_start_external_drag() {
             return;
         }
-        if Bounds::new(Point::default(), self.viewport_size).contains(&mouse_move.position)
-            && !(leaves_over_native_views
-                && self.hit_test_native_view(mouse_move.position).is_some())
+        if Bounds::new(Point::default(), self.viewport_size).contains(&position)
+            && !(leaves_over_native_views && self.hit_test_native_view(position).is_some())
         {
             return;
         }
-        let Some(payload_source) = cx
+        let Some(mut payload_source) = cx
             .active_drag
             .as_mut()
             .and_then(|drag| drag.external_payload_source.take())
@@ -8068,6 +8081,9 @@ impl Window {
             return;
         };
         let Some(payload) = payload_source(self, cx) else {
+            if leaves_over_native_views && let Some(drag) = cx.active_drag.as_mut() {
+                drag.external_payload_source = Some(payload_source);
+            }
             return;
         };
         if self.platform_window.start_external_drag(&payload)

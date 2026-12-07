@@ -2182,12 +2182,14 @@ mod tests {
         native_view: NativeView,
         payload: crate::ExternalDragPayload,
         resolved: Rc<Cell<usize>>,
+        ready: Rc<Cell<bool>>,
     }
 
     impl Render for DragOverNativeView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let payload = self.payload.clone();
             let resolved = self.resolved.clone();
+            let ready = self.ready.clone();
             div()
                 .size_full()
                 .child(
@@ -2202,7 +2204,7 @@ mod tests {
                             crate::ExternalDragPayload::Files(files) => source
                                 .external_file_drag_payload(move |_: &(), _, _| {
                                     resolved.set(resolved.get() + 1);
-                                    Some(files.clone())
+                                    ready.get().then(|| files.clone())
                                 }),
                             text => source.external_drag_payload(move |_: &(), _, _| {
                                 resolved.set(resolved.get() + 1);
@@ -2237,6 +2239,7 @@ mod tests {
                 native_view: new_native_view(window, cx),
                 payload,
                 resolved,
+                ready: Rc::new(Cell::new(true)),
             }
         });
         let platform_window = cx.test_window(window.into());
@@ -2309,6 +2312,39 @@ mod tests {
             .update(cx, |_, _, cx| {
                 assert!(!cx.has_active_drag(), "the platform owns the drag")
             })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_file_drag_whose_files_come_late_still_hands_off_over_the_native_view(
+        cx: &mut TestAppContext,
+    ) {
+        let path = std::path::PathBuf::from("/tmp/report.pdf");
+        let (window, platform_window, resolved) = drag_toward_native_view(
+            cx,
+            crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(path.clone(), false)])),
+        );
+        let ready = window.update(cx, |view, _, _| view.ready.clone()).unwrap();
+        ready.set(false);
+        drag_to(cx, window, point(px(150.), px(50.)));
+        drag_to(cx, window, point(px(160.), px(50.)));
+        assert_eq!(
+            resolved.get(),
+            2,
+            "the files are asked for again on each move"
+        );
+        assert!(platform_window.external_drag_files().is_empty());
+        ready.set(true);
+        window
+            .update(cx, |_, window, cx| window.offer_active_drag_to_platform(cx))
+            .unwrap();
+        assert_eq!(
+            platform_window.external_drag_files(),
+            vec![(path, false)],
+            "files that come ready while the pointer rests over the page still hand off"
+        );
+        window
+            .update(cx, |_, _, cx| assert!(!cx.has_active_drag()))
             .unwrap();
     }
 

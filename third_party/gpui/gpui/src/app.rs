@@ -3847,7 +3847,8 @@ pub struct AnyDrag {
     pub cursor_style: Option<CursorStyle>,
 
     /// Resolves the payload to offer the platform if the drag leaves the window.
-    /// Invoked at most once per drag gesture, at promotion time.
+    /// Invoked at most once per drag gesture, at promotion time, except that a file drag whose
+    /// resolver has no files yet is asked again on later moves.
     pub external_payload_source: Option<ExternalDragPayloadSource>,
 
     /// Whether the drag is handed to the platform as soon as the pointer is over a native view,
@@ -3858,7 +3859,7 @@ pub struct AnyDrag {
 /// Lazily resolves the payload handed to the platform when an internal drag is
 /// promoted to a native drag session.
 pub type ExternalDragPayloadSource =
-    Box<dyn FnOnce(&mut Window, &mut App) -> Option<ExternalDragPayload> + 'static>;
+    Box<dyn FnMut(&mut Window, &mut App) -> Option<ExternalDragPayload> + 'static>;
 
 /// Contains state associated with a tooltip. You'll only need this struct if you're implementing
 /// tooltip behavior on a custom element. Otherwise, use [Div::tooltip](crate::Interactivity::tooltip).

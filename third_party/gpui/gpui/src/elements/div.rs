@@ -685,8 +685,9 @@ impl Interactivity {
     /// Registers a callback resolving the files to offer the platform for a drag started by this
     /// element. Like [`Self::external_drag_payload`], but the drag is also handed to the platform
     /// as soon as the pointer is over a native view no GPUI content covers, so the native view
-    /// can take the files as it would a drag from another app. Must be called after
-    /// [`Self::on_drag`], with the same dragged value type `T`.
+    /// can take the files as it would a drag from another app, and a callback that has no files
+    /// yet is asked again on later moves and by [`Window::offer_active_drag_to_platform`]. Must be
+    /// called after [`Self::on_drag`], with the same dragged value type `T`.
     pub fn external_file_drag_payload<T>(
         &mut self,
         resolver: impl Fn(&T, &mut Window, &mut App) -> Option<FileDragPaths> + 'static,

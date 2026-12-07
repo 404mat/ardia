@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,8 +15,15 @@ use crate::scale::px;
 
 pub const FILE_DRAG_ICON: f32 = 32.0;
 
+struct Gesture {
+    serial: u64,
+    path: PathBuf,
+    checked: Option<Option<FileIdentity>>,
+}
+
 thread_local! {
-    static VERDICTS: RefCell<HashMap<PathBuf, Option<FileIdentity>>> = RefCell::new(HashMap::new());
+    static GESTURE: RefCell<Option<Gesture>> = const { RefCell::new(None) };
+    static REJECTED: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
     static DRAG_SERIAL: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -60,11 +67,7 @@ pub fn verified_file(path: &Path, recorded: Option<FileIdentity>) -> Option<File
     if !plain_path(path) {
         return None;
     }
-    let entry = std::fs::symlink_metadata(path).ok()?;
-    if !entry.file_type().is_file() {
-        return None;
-    }
-    let found = FileIdentity::without_following(path.to_str()?)?;
+    let found = FileIdentity::of_regular_file_without_following(path.to_str()?)?;
     match recorded {
         Some(recorded) => recorded.same_file(&found).then_some(found),
         None => (!symlinked_ancestor(path)).then_some(found),
@@ -83,23 +86,57 @@ pub fn dragged_file(path: &str) -> Option<ExternalPaths> {
 }
 
 pub fn rejected(path: &Path) -> bool {
-    VERDICTS.with(|verdicts| matches!(verdicts.borrow().get(path), Some(None)))
-}
-
-pub fn settle(path: &Path, found: Option<FileIdentity>) {
-    VERDICTS.with(|verdicts| verdicts.borrow_mut().insert(path.to_path_buf(), found));
+    REJECTED.with(|rejected| rejected.borrow().contains(path))
 }
 
 pub fn forget_verdicts() {
-    VERDICTS.with(|verdicts| verdicts.borrow_mut().clear());
+    REJECTED.with(|rejected| rejected.borrow_mut().clear());
 }
 
 pub fn forget_verdict(path: &Path) {
-    VERDICTS.with(|verdicts| verdicts.borrow_mut().remove(path));
+    REJECTED.with(|rejected| rejected.borrow_mut().remove(path));
+}
+
+pub fn begin_check(path: &Path) -> u64 {
+    let serial = DRAG_SERIAL.with(|serial| {
+        serial.set(serial.get() + 1);
+        serial.get()
+    });
+    GESTURE.with(|gesture| {
+        *gesture.borrow_mut() = Some(Gesture {
+            serial,
+            path: path.to_path_buf(),
+            checked: None,
+        })
+    });
+    serial
+}
+
+pub fn finish_check(serial: u64, found: Option<FileIdentity>) -> bool {
+    let rejected_path = GESTURE.with(|gesture| {
+        let mut gesture = gesture.borrow_mut();
+        let current = gesture
+            .as_mut()
+            .filter(|current| current.serial == serial)?;
+        current.checked = Some(found);
+        Some(found.is_none().then(|| current.path.clone()))
+    });
+    let Some(rejected_path) = rejected_path else {
+        return false;
+    };
+    if let Some(path) = rejected_path {
+        REJECTED.with(|rejected| rejected.borrow_mut().insert(path));
+    }
+    true
 }
 
 pub fn outbound(path: &Path) -> Option<FileDragPaths> {
-    let verified = VERDICTS.with(|verdicts| matches!(verdicts.borrow().get(path), Some(Some(_))));
+    let verified = GESTURE.with(|gesture| {
+        gesture
+            .borrow()
+            .as_ref()
+            .is_some_and(|current| current.path == path && matches!(current.checked, Some(Some(_))))
+    });
     if !verified {
         return None;
     }
@@ -113,24 +150,24 @@ fn verify_as_the_drag_starts<T: 'static>(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let serial = DRAG_SERIAL.with(|serial| {
-        serial.set(serial.get() + 1);
-        serial.get()
-    });
-    forget_verdict(&path);
+    let serial = begin_check(&path);
     window
         .spawn(cx, async move |cx| {
-            let checked = path.clone();
             let found = cx
                 .background_executor()
-                .spawn(async move { verified_file(&checked, recorded) })
+                .spawn(async move { verified_file(&path, recorded) })
                 .await;
             let _ = cx.update(|window, cx| {
-                settle(&path, found);
-                if found.is_none()
-                    && DRAG_SERIAL.with(Cell::get) == serial
-                    && cx.active_drag_value::<T>().is_some()
-                {
+                if !finish_check(serial, found) {
+                    return;
+                }
+                if cx.active_drag_value::<T>().is_none() {
+                    window.refresh();
+                    return;
+                }
+                if found.is_some() {
+                    window.offer_active_drag_to_platform(cx);
+                } else {
                     cx.stop_active_drag(window);
                 }
                 window.refresh();
@@ -210,24 +247,55 @@ mod tests {
         let dir = scratch("outbound");
         let file = dir.join("report.pdf");
         std::fs::write(&file, b"pdf").unwrap();
+        assert!(outbound(&file).is_none(), "nothing leaves before a drag");
+        let serial = begin_check(&file);
         assert!(
             outbound(&file).is_none(),
-            "nothing leaves before it is checked"
+            "nothing leaves while the check runs"
         );
-        settle(&file, verified_file(&file, None));
+        assert!(finish_check(serial, verified_file(&file, None)));
         assert_eq!(
             outbound(&file).map(|files| files.entries().to_vec()),
             Some(vec![(file.clone(), false)])
         );
         assert!(!rejected(&file));
-        forget_verdicts();
-        assert!(outbound(&file).is_none());
+        assert!(
+            outbound(&dir.join("other.pdf")).is_none(),
+            "a check only vouches for its own file"
+        );
         let gone = dir.join("gone.pdf");
-        settle(&gone, verified_file(&gone, None));
+        let serial = begin_check(&gone);
+        assert!(outbound(&file).is_none(), "a new drag drops the old check");
+        assert!(finish_check(serial, verified_file(&gone, None)));
         assert!(rejected(&gone));
         assert!(outbound(&gone).is_none());
         forget_verdict(&gone);
         assert!(!rejected(&gone));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_check_from_an_earlier_drag_never_vouches_for_a_later_one() {
+        let dir = scratch("stale");
+        let file = dir.join("report.pdf");
+        std::fs::write(&file, b"pdf").unwrap();
+        let earlier = begin_check(&file);
+        let later = begin_check(&file);
+        assert!(
+            !finish_check(earlier, verified_file(&file, None)),
+            "the earlier drag's answer is dropped"
+        );
+        assert!(
+            outbound(&file).is_none(),
+            "the later drag still waits for its own check"
+        );
+        assert!(!finish_check(earlier, None));
+        assert!(
+            !rejected(&file),
+            "a stale failure leaves nothing behind either"
+        );
+        assert!(finish_check(later, verified_file(&file, None)));
+        assert!(outbound(&file).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -332,6 +400,30 @@ mod tests {
         assert!(
             verified_file(&through_link, verified_file(&other, None)).is_some(),
             "the recorded file itself still drags from a symlinked Downloads folder"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_symlink_repointed_after_the_download_landed_is_refused() {
+        let dir = scratch("repointed");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join("report.pdf"), b"pdf").unwrap();
+        std::fs::write(second.join("report.pdf"), b"other").unwrap();
+        let downloads = dir.join("Downloads");
+        std::os::unix::fs::symlink(&first, &downloads).unwrap();
+        let path = downloads.join("report.pdf");
+        let recorded = verified_file(&first.join("report.pdf"), None);
+        assert!(verified_file(&path, recorded).is_some());
+        std::fs::remove_file(&downloads).unwrap();
+        std::os::unix::fs::symlink(&second, &downloads).unwrap();
+        assert!(
+            verified_file(&path, recorded).is_none(),
+            "the same path now reaching another file is refused"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
