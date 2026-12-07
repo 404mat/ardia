@@ -273,6 +273,7 @@ pub struct X11WindowState {
     /// outlive the window, which a display mode switch relies on.
     pub(crate) renderer: Option<WgpuRenderer>,
     pub(crate) fast_composition: crate::fast::composition::x11::Composition,
+    pub(crate) fast_window_move: crate::fast::x11_window_move::WindowMove,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
@@ -851,6 +852,7 @@ impl X11WindowState {
                     visual.depth,
                     visual.id,
                 ),
+                fast_window_move: Default::default(),
                 atoms: *atoms,
                 input_handler: None,
                 active: false,
@@ -2005,6 +2007,9 @@ impl PlatformWindow for X11Window {
     }
 
     fn start_window_move(&self) {
+        if crate::fast::x11_window_move::started(&self.0) {
+            return;
+        }
         const MOVERESIZE_MOVE: u32 = 8;
         self.send_moveresize(MOVERESIZE_MOVE).log_err();
     }
