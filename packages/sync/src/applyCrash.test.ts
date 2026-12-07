@@ -796,3 +796,35 @@ test("extending a repeated key's recovery deadline never extends an unrelated ke
   const keptKeys = (b.state.applying ?? []).filter((entry) => entry.l === "b-old").flatMap((entry) => Object.keys(entry.k));
   assert.deepEqual(keptKeys, ["b:t1"]);
 });
+
+test("equal-id fragments split to preserve a repeated key's deadline stay one atomic recovery hypothesis", async () => {
+  const { a, b } = await pairWith({ "b:x": "0", "b:y": "0", "b:z": "0" });
+  await remoteChange(a, b, () => {
+    a.memory.set("b:x", "1");
+    a.memory.set("b:y", "1");
+    a.memory.set("b:z", "1");
+  });
+  b.chromeSaves();
+  b.killed();
+  b.tick(UNSEEN_KEPT_MS);
+  const step: ApplyBatch["k"][string] = [JSON.stringify("0"), JSON.stringify("1")];
+  const olderAt = b.folder.now - UNSEEN_KEPT_MS + 60_000;
+  const newerAt = b.folder.now - 10_000;
+  b.state.applying = [
+    { id: 1, p: "b:", l: "b-old", at: olderAt, ok: 1, r: 1, k: { "b:x": step, "b:y": step, "b:z": step } },
+    { id: 2, p: "b:", l: "b-old", at: newerAt, ok: 1, r: 1, k: { "b:x": step } },
+  ];
+  b.mode = { ignores: (key) => key === "b:x" || key === "b:y" || key === "b:z" };
+  await b.sync();
+  assert.equal(b.state.applying?.filter((entry) => entry.l === "b-old" && entry.id === 1).length, 2);
+  b.memory.set("b:x", "0");
+  b.mode = { whole: true };
+  b.tick(1_000);
+  const { published } = await b.sync();
+  assert.equal(published, 1);
+  await settle([b, a], 3);
+  assert.equal(a.memory.get("b:x"), "0");
+  assert.equal(b.memory.get("b:x"), "0");
+  assert.equal(a.memory.get("b:y"), "1");
+  assert.equal(a.memory.get("b:z"), "1");
+});
