@@ -92,3 +92,31 @@ fn a_mixed_save_whose_extension_fails_to_sync_reports_the_failure() {
     assert!(manager.settle_extensions(WAIT));
     manager.shutdown();
 }
+
+#[test]
+fn a_mixed_save_reloads_its_extension_once_even_when_the_new_runtime_syncs_first() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    started(&manager, PLUGIN);
+    let hot = watching(&manager);
+    let reloads = engine.calls_to(extensions::RELOAD);
+    let (busy, release) = engine.hold(extensions::LIST);
+
+    let finished = mixed_edit(&manager, &hot, ("ext/bg.js", "3"));
+    busy.recv_timeout(WAIT)
+        .expect("the new runtime's own sync starts");
+    std::thread::sleep(Duration::from_millis(20));
+    release.send(()).unwrap();
+    let applied = finished.recv_timeout(WAIT).expect("the reload finishes");
+    assert_eq!(applied.outcome, Ok(()));
+    assert!(manager.settle_extensions(WAIT));
+    assert_eq!(
+        engine.calls_to(extensions::RELOAD),
+        reloads + 1,
+        "one save reloads the extension once"
+    );
+    manager.shutdown();
+}

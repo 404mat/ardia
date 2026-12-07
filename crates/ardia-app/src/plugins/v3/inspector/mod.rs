@@ -70,6 +70,7 @@ pub fn run(manager: &Arc<Manager>, action: InspectorAction) -> Result<(), String
             Ok(())
         }
         InspectorAction::ExitSafeMode => manager.exit_safe_mode().map(|_| ()),
+        InspectorAction::RetryPause => manager.retry_safe_pause(),
     }
 }
 
@@ -106,7 +107,9 @@ impl InspectorSource for ManagerSource {
                 self.request_safe_mode(action == InspectorAction::EnterSafeMode, cx);
                 return;
             }
-            InspectorAction::Reload(_) | InspectorAction::Disable(_) => {}
+            InspectorAction::Reload(_)
+            | InspectorAction::Disable(_)
+            | InspectorAction::RetryPause => {}
         }
         ardia_telemetry::counts::count("plugins_v3_inspector_actions");
         let spawned = crate::counted::thread_under(

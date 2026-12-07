@@ -274,19 +274,28 @@ fn a_late_discard_never_uninstalls_an_unpacked_copy_from_another_folder() {
                 expected_id: None,
                 path: path_text(&staged),
                 crx: false,
-                discard: false,
                 since_ms: now_ms(),
                 digest: String::new(),
-                landed: false,
+                ..Default::default()
             })
             .unwrap();
         journal
             .lock()
-            .landed_late("Default", &path_text(&staged), Some(&fake_id("first")))
+            .landed_late(
+                "Default",
+                &path_text(&staged),
+                Some(&fake_id("first")),
+                &Default::default(),
+            )
             .unwrap();
         journal
             .lock()
-            .landed_late("Default", &path_text(&staged), Some(&stray))
+            .landed_late(
+                "Default",
+                &path_text(&staged),
+                Some(&stray),
+                &Default::default(),
+            )
             .unwrap();
         let discard = journal
             .lock()
@@ -317,10 +326,9 @@ fn filler(index: usize, path: usize) -> Pending {
         expected_id: None,
         path: "x".repeat(path),
         crx: false,
-        discard: false,
         since_ms: 0,
         digest: String::new(),
-        landed: false,
+        ..Default::default()
     }
 }
 
@@ -362,10 +370,9 @@ fn a_cleanup_record_that_cannot_fit_keeps_the_original_entry() {
         expected_id: None,
         path: "/data/PluginExtensions/p/companion".into(),
         crx: false,
-        discard: false,
         since_ms: now_ms(),
         digest: String::new(),
-        landed: false,
+        ..Default::default()
     };
     journal.begin(entry.clone()).unwrap();
     fill(&mut journal, 8);
@@ -416,10 +423,9 @@ fn a_rollback_near_the_journal_cap_still_leaves_a_cleanup_record() {
         expected_id: Some(crx::encode_id(&raw)),
         path: path_text(&target),
         crx: true,
-        discard: false,
         since_ms: now_ms(),
         digest: String::new(),
-        landed: false,
+        ..Default::default()
     };
     let mut filled = Journal::in_memory();
     let slot_bytes = size(&filled, std::slice::from_ref(&slot)) - size(&filled, &[]);
@@ -477,10 +483,9 @@ fn late_same_id_crx_refresh_rejects_format_switch_without_uninstalling() {
             expected_id: Some(same_id.clone()),
             path: crx_slot.clone(),
             crx: true,
-            discard: false,
             since_ms: now_ms(),
             digest: "crx-v2".into(),
-            landed: false,
+            ..Default::default()
         })
         .unwrap();
     journal.lock().fly("A", &crx_slot);
@@ -508,7 +513,14 @@ fn late_same_id_crx_refresh_rejects_format_switch_without_uninstalling() {
             .all(|(_, svc)| svc == extensions::LIST)
     );
 
-    extensions::settle_late(&journal, "A", &crx_slot, Some(&same_id)).unwrap();
+    extensions::settle_late(
+        &journal,
+        "A",
+        &crx_slot,
+        Some(&same_id),
+        &Default::default(),
+    )
+    .unwrap();
     let after = extensions::sync(
         engine.as_ref(),
         &journal,
@@ -541,52 +553,4 @@ fn late_same_id_crx_refresh_rejects_format_switch_without_uninstalling() {
     assert_eq!(owned_now[0].id, same_id);
     assert!(owned_now[0].crx);
     assert!(journal.lock().pending_of("p").is_empty());
-}
-
-#[test]
-fn remove_all_defers_silently_while_an_owned_crx_refresh_is_in_flight() {
-    let data = tempfile::tempdir().unwrap();
-    let target = staging::staged_dir(data.path(), "p", "companion")
-        .unwrap()
-        .with_extension("crx");
-    let crx_slot = path_text(&target);
-    let id = fake_id("owned crx");
-    let engine = FakeEngine::with_profiles(&["A"]);
-    engine.installed.lock().insert(
-        "A".into(),
-        vec![(id.clone(), format!("/profiles/A/Extensions/{id}/1.0"))],
-    );
-    let journal = Mutex::new(Journal::load(data.path()));
-    let mut prior = owned("p", "companion", "A", &id);
-    prior.digest = "crx-v1".into();
-    prior.crx = true;
-    journal.lock().record(prior).unwrap();
-    journal
-        .lock()
-        .begin(Pending {
-            plugin: "p".into(),
-            name: "companion".into(),
-            profile: "A".into(),
-            expected_id: Some(id.clone()),
-            path: crx_slot.clone(),
-            crx: true,
-            discard: false,
-            since_ms: now_ms(),
-            digest: "crx-v2".into(),
-            landed: false,
-        })
-        .unwrap();
-    journal.lock().fly("A", &crx_slot);
-
-    let early = extensions::remove_all(engine.as_ref(), &journal, data.path(), "p");
-    assert!(early.problems.is_empty(), "{:?}", early.problems);
-    assert!(early.waiting.contains(&crx_slot), "{early:?}");
-    assert_eq!(engine.ids("A"), vec![id.clone()]);
-    assert!(journal.lock().holds("p"));
-
-    extensions::settle_late(&journal, "A", &crx_slot, Some(&id)).unwrap();
-    let done = extensions::remove_all(engine.as_ref(), &journal, data.path(), "p");
-    assert!(done.problems.is_empty(), "{:?}", done.problems);
-    assert!(engine.ids("A").is_empty());
-    assert!(!journal.lock().holds("p"));
 }

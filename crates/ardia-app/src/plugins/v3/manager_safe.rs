@@ -100,6 +100,22 @@ impl Manager {
         }
     }
 
+    pub fn safe_mode_unpaused(&self) -> Vec<String> {
+        if self.refuses_in_safe_mode() {
+            self.pillar_shared.unpaused()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn retry_safe_pause(&self) -> Result<(), String> {
+        if !self.refuses_in_safe_mode() {
+            return Err("Safe Mode is off, so there's nothing to pause".into());
+        }
+        self.pillar_shared.retry_suspension();
+        Ok(())
+    }
+
     pub fn safe_mode_stamp(&self) -> u64 {
         self.safe_mode_requests.stamp()
     }

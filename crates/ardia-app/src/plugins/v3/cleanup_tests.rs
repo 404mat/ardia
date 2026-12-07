@@ -75,6 +75,7 @@ pub fn owned(plugin: &str, name: &str, profile: &str, id: &str) -> Owned {
         digest: "old".into(),
         crx: false,
         version: String::new(),
+        ..Default::default()
     }
 }
 

@@ -103,6 +103,14 @@ pub fn plan(manifest: &ManifestV3, changed: &[String]) -> Plan {
     plan
 }
 
+pub fn restart(plan: &mut Plan, parsed: bool) {
+    if parsed {
+        plan.runtime = true;
+    } else {
+        plan.manifest = true;
+    }
+}
+
 pub fn unparsed(changed: &[String]) -> Plan {
     let mut plan = Plan::default();
     for relative in changed {

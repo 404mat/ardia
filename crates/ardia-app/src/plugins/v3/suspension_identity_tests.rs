@@ -118,19 +118,23 @@ fn a_resume_for_a_copy_that_is_already_on_or_gone_only_drops_the_record() {
 fn ours_at(data: &Path, version: &str) -> (Arc<FakeEngine>, Mutex<Journal>, String) {
     let engine = FakeEngine::with_profiles(&[PROFILE]);
     let id = fake_id("packed companion");
-    let record = Owned {
-        crx: true,
-        version: version.to_owned(),
-        ..owned("p", "companion", PROFILE, &id)
-    };
     std::fs::create_dir_all(staging::plugin_dir(data, "p").unwrap()).unwrap();
     replace(&engine, &id, "UNKNOWN", version);
+    let laid = engine
+        .lay_copy(PROFILE, &id, &json!({ "version": version }))
+        .unwrap();
+    let record = Owned {
+        crx: true,
+        version: laid.version,
+        manifest: laid.manifest,
+        ..owned("p", "companion", PROFILE, &id)
+    };
     let journal = Mutex::new(Journal::in_memory());
     journal.lock().record(record).unwrap();
     (engine, journal, id)
 }
 
-fn replace(engine: &FakeEngine, id: &str, location: &str, version: &str) {
+pub(super) fn replace(engine: &FakeEngine, id: &str, location: &str, version: &str) {
     let path = format!("/Profile/Extensions/{id}/{version}_0");
     engine
         .installed
@@ -140,6 +144,17 @@ fn replace(engine: &FakeEngine, id: &str, location: &str, version: &str) {
         .locations
         .lock()
         .insert(id.to_owned(), location.to_owned());
+    let kept = engine
+        .extension_store(PROFILE)
+        .and_then(|store| super::provenance::installed(&store, id))
+        .is_some_and(|found| found.version == version);
+    if !kept {
+        engine.lay_copy(
+            PROFILE,
+            id,
+            &json!({ "version": version, "name": "theirs" }),
+        );
+    }
     engine
         .versions
         .lock()

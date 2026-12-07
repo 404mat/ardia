@@ -100,10 +100,10 @@ impl Staged {
             expected_id: None,
             path: self.slot.clone(),
             crx: false,
-            discard: false,
             since_ms: now_ms(),
             digest: staging::digest(&self.target),
             landed,
+            ..Default::default()
         }
     }
 
@@ -527,10 +527,9 @@ fn switching_from_crx_to_unpacked_waits_for_same_profile_crx_install() {
             expected_id: Some(crx_id.clone()),
             path: crx_slot.clone(),
             crx: true,
-            discard: false,
             since_ms: now_ms(),
             digest: "crx-digest".into(),
-            landed: false,
+            ..Default::default()
         })
         .unwrap();
     journal.lock().fly("A", &crx_slot);
@@ -558,7 +557,7 @@ fn switching_from_crx_to_unpacked_waits_for_same_profile_crx_install() {
         .installed
         .lock()
         .insert("A".into(), vec![(crx_id.clone(), loaded_at)]);
-    extensions::settle_late(&journal, "A", &crx_slot, Some(&crx_id)).unwrap();
+    extensions::settle_late(&journal, "A", &crx_slot, Some(&crx_id), &Default::default()).unwrap();
     let after = sync();
     assert!(after.problems.iter().any(|p| p.contains(FORMAT_CHANGED)));
     assert_eq!(after.failed, vec!["companion".to_owned()]);

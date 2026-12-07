@@ -17,6 +17,7 @@ use crate::chrome_slots::{self, Composition, Contribution, SlotContext, SlotHand
 struct Fake {
     actions: RefCell<Vec<InspectorAction>>,
     paused: RefCell<bool>,
+    unpaused: RefCell<Vec<String>>,
     stamps: std::cell::Cell<u64>,
 }
 
@@ -34,6 +35,7 @@ impl InspectorSource for Fake {
                 .paused
                 .borrow()
                 .then(|| "Every plugin is paused.".to_owned()),
+            unpaused: self.unpaused.borrow().clone(),
             plugins: vec![PluginReport {
                 id: "a".into(),
                 owner: "plugin:a".into(),
@@ -89,6 +91,9 @@ impl InspectorSource for Fake {
     fn act(&self, action: InspectorAction, _cx: &mut App) {
         if action == InspectorAction::ExitSafeMode {
             *self.paused.borrow_mut() = false;
+        }
+        if action == InspectorAction::RetryPause {
+            self.unpaused.borrow_mut().clear();
         }
         self.actions.borrow_mut().push(action);
     }
@@ -287,5 +292,37 @@ fn the_inspector_window_closes_without_leaving_a_highlight_behind(cx: &mut TestA
     cx.update(|_| {});
     cx.run_until_parked();
     assert_eq!(cx.read(|_| chrome_slots::highlighted()), None);
+    cx.update(|cx| assert!(handle.dispose(cx)));
+}
+
+#[gpui::test]
+fn a_safe_mode_that_left_extensions_running_warns_and_offers_a_retry(cx: &mut TestAppContext) {
+    let (fake, view, mut visual, handle) = open(cx);
+    *fake.paused.borrow_mut() = true;
+    view.update(&mut visual, |view, cx| view.refresh(cx));
+    visual.run_until_parked();
+    bounds(&mut visual, "inspector-safe-mode-banner");
+    assert!(
+        visual.debug_bounds("inspector-unpaused-warning").is_none(),
+        "a clean pause shows no warning"
+    );
+
+    *fake.unpaused.borrow_mut() = vec!["companion in Default: busy".into()];
+    view.update(&mut visual, |view, cx| view.refresh(cx));
+    visual.run_until_parked();
+    let warning = view.read_with(&visual, |view, _| view.snapshot().unpaused_warning());
+    assert!(
+        warning
+            .as_deref()
+            .is_some_and(|text| text.contains("companion in Default: busy")),
+        "{warning:?}"
+    );
+    bounds(&mut visual, "inspector-unpaused-warning");
+    click(&mut visual, "inspector-retry-pause");
+    assert_eq!(*fake.actions.borrow(), vec![InspectorAction::RetryPause]);
+    assert!(
+        visual.debug_bounds("inspector-unpaused-warning").is_none(),
+        "the warning clears once the retry pauses everything"
+    );
     cx.update(|cx| assert!(handle.dispose(cx)));
 }

@@ -135,6 +135,7 @@ pub fn report(manager: &Manager, meter: &mut CpuMeter, now: Instant) -> AppRepor
     meter.forget_except(&live);
     AppReport {
         safe_mode: manager.safe_mode().map(|reason| reason.banner().to_owned()),
+        unpaused: manager.safe_mode_unpaused(),
         plugins,
     }
 }

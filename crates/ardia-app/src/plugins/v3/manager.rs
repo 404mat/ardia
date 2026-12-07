@@ -27,6 +27,8 @@ pub const STALE_REVIEW: &str =
 pub const MAX_INSTALL_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_INSTALL_FILES: usize = 4096;
 
+pub type PillarsHook = Box<dyn FnOnce(&Arc<Pillars>) + Send>;
+
 #[path = "manager_ops.rs"]
 mod ops;
 #[path = "manager_park.rs"]
@@ -137,6 +139,7 @@ impl Manager {
     pub fn start(self: &Arc<Self>) {
         let started = Instant::now();
         self.discover();
+        self.recover_parked();
         telemetry::took(Timing::Discovery, started.elapsed());
         let keep: BTreeSet<String> = self
             .ids()
@@ -177,6 +180,7 @@ impl Manager {
         let listed: BTreeSet<String> = found.iter().map(|found| found.id.clone()).collect();
         let mut fresh = Vec::new();
         let mut stale = Vec::new();
+        let mut dropped = Vec::new();
         {
             let book = self.book.lock();
             let mut plugins = self.plugins.lock();
@@ -186,7 +190,13 @@ impl Manager {
                     .filter(|(id, entry)| entry.running.is_some() && !listed.contains(*id))
                     .map(|(id, _)| id.clone()),
             );
-            plugins.retain(|id, entry| entry.running.is_some() || listed.contains(id));
+            plugins.retain(|id, entry| {
+                let kept = entry.running.is_some() || listed.contains(id);
+                if !kept {
+                    dropped.push(id.clone());
+                }
+                kept
+            });
             for found in found {
                 let problems = found.manifest.as_ref().err().cloned().unwrap_or_default();
                 if !problems.is_empty() {
@@ -227,6 +237,9 @@ impl Manager {
                     }
                 }
             }
+        }
+        for id in &dropped {
+            self.retire_leftovers(id);
         }
         for id in &stale {
             self.stop_stale(id);
@@ -287,14 +300,18 @@ impl Manager {
     }
 
     fn enable_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let started = self.start_locked(id);
+        self.enable_with(id, None)
+    }
+
+    fn enable_with(self: &Arc<Self>, id: &str, hook: Option<PillarsHook>) -> Result<(), String> {
+        let started = self.start_locked(id, hook);
         if started.is_err() && !self.closing() {
             self.refresh_hot();
         }
         started
     }
 
-    fn start_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
+    fn start_locked(self: &Arc<Self>, id: &str, hook: Option<PillarsHook>) -> Result<(), String> {
         if self.closing() {
             return Err(CLOSING.into());
         }
@@ -348,6 +365,9 @@ impl Manager {
                     pillars.prime();
                     let parked = Arc::clone(&pillars);
                     ctx.teardown.on_close(Box::new(move || parked.park()));
+                    if let Some(hook) = hook {
+                        hook(&pillars);
+                    }
                     Some(pillars)
                 }
                 Err(problem) => {
@@ -485,6 +505,14 @@ impl Manager {
     }
 
     pub fn reload(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        self.reload_with(id, None)
+    }
+
+    pub fn reload_with(
+        self: &Arc<Self>,
+        id: &str,
+        hook: Option<PillarsHook>,
+    ) -> Result<(), String> {
         let _serial = self.lifecycle.lock();
         if self.refuses_in_safe_mode() {
             return Err(super::safe_mode::SAFE_MODE_ON.into());
@@ -492,7 +520,7 @@ impl Manager {
         self.stop_locked(id, false);
         self.discover_locked();
         telemetry::note(Event::Reloaded);
-        self.start_or_retire(id)
+        self.start_or_retire_with(id, hook)
     }
 
     pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {

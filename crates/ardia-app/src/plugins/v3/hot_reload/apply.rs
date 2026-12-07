@@ -1,9 +1,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::super::manager::Manager;
-use super::super::pillars::Pillars;
+use parking_lot::Mutex;
+
+use super::super::manager::{Manager, PillarsHook};
+use super::super::pillars::{Pillars, SyncDone};
 use super::plan::Plan;
 use super::{BUDGET, NOT_RUNNING};
 
@@ -28,17 +31,7 @@ enum Step {
 
 fn begin(manager: &Arc<Manager>, id: &str, plan: &Plan) -> Step {
     if plan.restarts_runtime() {
-        if let Err(problem) = manager.reload(id) {
-            return Step::Done(Err(problem));
-        }
-        return match manager.pillars(id).filter(|_| !plan.extensions.is_empty()) {
-            Some(pillars) => Step::Extensions {
-                pillars,
-                names: plan.extensions.clone(),
-                assets: Ok(()),
-            },
-            None => Step::Done(Ok(())),
-        };
+        return Step::Done(manager.reload(id));
     }
     let Some(pillars) = manager.pillars(id) else {
         return Step::Done(if plan.is_empty() {
@@ -93,6 +86,9 @@ pub fn apply_then(manager: &Arc<Manager>, id: &str, plan: &Plan, done: AppliedDo
             outcome,
         });
     };
+    if plan.restarts_runtime() && !plan.extensions.is_empty() {
+        return restart_then(manager, id, plan.extensions.clone(), Box::new(finish));
+    }
     match begin(manager, id, plan) {
         Step::Done(outcome) => finish(outcome),
         Step::Extensions {
@@ -103,5 +99,28 @@ pub fn apply_then(manager: &Arc<Manager>, id: &str, plan: &Plan, done: AppliedDo
             names,
             Box::new(move |reloaded| finish(assets.and(reloaded))),
         ),
+    }
+}
+
+fn restart_then(manager: &Arc<Manager>, id: &str, names: BTreeSet<String>, finish: SyncDone) {
+    let slot = Arc::new(Mutex::new(Some(finish)));
+    let hooked = Arc::new(AtomicBool::new(false));
+    let (synced, flag) = (Arc::clone(&slot), Arc::clone(&hooked));
+    let hook: PillarsHook = Box::new(move |pillars: &Arc<Pillars>| {
+        flag.store(true, Ordering::Release);
+        pillars.expect_reload(
+            names,
+            Box::new(move |outcome| {
+                if let Some(finish) = synced.lock().take() {
+                    finish(outcome);
+                }
+            }),
+        );
+    });
+    let reloaded = manager.reload_with(id, Some(hook));
+    if (reloaded.is_err() || !hooked.load(Ordering::Acquire))
+        && let Some(finish) = slot.lock().take()
+    {
+        finish(reloaded);
     }
 }

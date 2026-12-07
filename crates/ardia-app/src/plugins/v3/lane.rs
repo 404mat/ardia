@@ -248,6 +248,15 @@ impl ExtensionHost for EnvHost {
         let args = super::extensions::reload_args(id, path);
         self.ask(profile, super::extensions::RELOAD, args, late)
     }
+
+    fn extension_store(&self, profile: &str) -> Option<std::path::PathBuf> {
+        if !super::staging::clean_profile(profile) {
+            return None;
+        }
+        self.env
+            .profile_dir(profile)
+            .map(|dir| super::provenance::store_of(&dir))
+    }
 }
 
 pub fn owned_json(owned: &[super::staging::Owned]) -> Value {

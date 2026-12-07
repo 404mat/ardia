@@ -184,7 +184,7 @@ fn a_style_edit_that_spends_the_read_budget_never_restarts_unchanged_code() {
     manager.shutdown();
 }
 
-fn saved_during_the_baseline(auto: bool) {
+fn saved_during_the_baseline(auto: bool, before_read: bool) {
     let data = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     plugin(data.path(), json!({}));
@@ -200,20 +200,19 @@ fn saved_during_the_baseline(auto: bool) {
         &manager,
         auto,
         Arc::new(move |dir: &Path| {
-            let prints = Fingerprint::scan(dir);
+            let early = (!before_read).then(|| Fingerprint::scan(dir));
             if std::mem::take(&mut *first.lock()) {
                 let _ = scanned.send(());
                 let _ = resumed.lock().recv_timeout(WAIT);
             }
-            prints
+            early.unwrap_or_else(|| Fingerprint::scan(dir))
         }),
     );
     manager.install_hot(Arc::clone(&hot));
     let dir = before.dir.clone();
 
     hot.track(vec![tracked(&manager, PLUGIN)]);
-    read.recv_timeout(WAIT)
-        .expect("the baseline scan read the folder");
+    read.recv_timeout(WAIT).expect("the baseline scan started");
     std::fs::write(dir.join("main.ts"), "export const saved = 1;\n").unwrap();
     hot.noticed(&[shown(&dir)], Instant::now());
     resume.send(()).unwrap();
@@ -231,10 +230,16 @@ fn saved_during_the_baseline(auto: bool) {
 
 #[test]
 fn an_edit_saved_while_the_baseline_is_scanned_is_reloaded_once_the_scan_ends() {
-    saved_during_the_baseline(true);
+    saved_during_the_baseline(true, false);
+}
+
+#[test]
+fn an_edit_the_baseline_scan_already_read_still_reloads_the_old_runtime() {
+    saved_during_the_baseline(true, true);
+    saved_during_the_baseline(false, true);
 }
 
 #[test]
 fn a_baseline_that_saw_an_edit_land_mid_scan_rescans_without_waiting_for_another_save() {
-    saved_during_the_baseline(false);
+    saved_during_the_baseline(false, false);
 }

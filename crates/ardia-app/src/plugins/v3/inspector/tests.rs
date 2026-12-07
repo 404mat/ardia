@@ -293,3 +293,41 @@ fn a_stale_safe_mode_enter_never_overrides_a_newer_exit() {
     assert!(manager.is_running(PLUGIN));
     manager.shutdown();
 }
+
+#[test]
+fn a_safe_mode_that_could_not_pause_an_extension_says_so_until_a_retry_pauses_it() {
+    use super::super::suspension::SET_ENABLED;
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let (engine, manager) = running(data.path(), config.path());
+    assert!(manager.settle_extensions(WAIT));
+    let id = engine.ids("Default")[0].clone();
+    engine.refused.lock().insert(SET_ENABLED.to_owned());
+
+    assert!(manager.enter_safe_mode(SafeModeReason::Inspector));
+    assert!(manager.settle_extensions(WAIT));
+    assert!(
+        engine.enabled("Default", &id),
+        "the engine refused the pause"
+    );
+    let shown = report::report(&manager, &mut CpuMeter::default(), Instant::now());
+    assert!(shown.safe_mode.is_some());
+    assert_eq!(shown.unpaused.len(), 1, "{:?}", shown.unpaused);
+    assert!(shown.unpaused[0].contains(&id), "{:?}", shown.unpaused);
+
+    engine.refused.lock().clear();
+    run(&manager, InspectorAction::RetryPause).unwrap();
+    assert!(manager.settle_extensions(WAIT));
+    assert!(!engine.enabled("Default", &id), "the retry paused it");
+    let shown = report::report(&manager, &mut CpuMeter::default(), Instant::now());
+    assert!(shown.unpaused.is_empty(), "{:?}", shown.unpaused);
+
+    assert!(manager.exit_safe_mode().is_ok());
+    assert!(manager.settle_extensions(WAIT));
+    assert!(engine.enabled("Default", &id));
+    assert!(
+        run(&manager, InspectorAction::RetryPause).is_err(),
+        "there's nothing to retry outside Safe Mode"
+    );
+    manager.shutdown();
+}

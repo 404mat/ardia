@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::extensions::{ExtensionHost, Listed, NOT_INSTALLED, listed};
-use super::extensions_round::taken_over;
+use super::extensions_identity::{Claim, may_touch};
 use super::staging::{Journal, Owned, plugin_dir, root, valid_extension_id, write_atomic};
 
 pub const SET_ENABLED: &str = "ac_extensions_set_enabled";
@@ -106,13 +106,19 @@ impl Suspensions {
     }
 }
 
-fn still_ours(data_dir: &Path, owned: &[Owned], profile: &str, item: &Listed) -> bool {
+fn still_ours(
+    host: &dyn ExtensionHost,
+    data_dir: &Path,
+    owned: &[Owned],
+    profile: &str,
+    item: &Listed,
+) -> bool {
     owned
         .iter()
         .filter(|owner| owner.profile == profile && owner.id == item.id)
         .any(|owner| {
             plugin_dir(data_dir, &owner.plugin).is_some_and(|owned_root| {
-                !taken_over(&owned_root, owner.crx, &owner.name, &owner.version, item)
+                may_touch(host, profile, &owned_root, &Claim::owned(owner), item)
             })
         })
 }
@@ -136,7 +142,8 @@ fn owners(journal: &Mutex<Journal>) -> Vec<Owned> {
                 id: entry.expected_id.clone()?,
                 digest: entry.digest.clone(),
                 crx: entry.crx,
-                version: String::new(),
+                version: entry.version.clone(),
+                manifest: entry.manifest.clone(),
             })
         });
     journal.all().iter().cloned().chain(landed).collect()
@@ -172,7 +179,7 @@ pub fn suspend(
                 profile: profile.clone(),
                 id: item.id.clone(),
             };
-            if !still_ours(data_dir, &owned, &profile, item) {
+            if !still_ours(host, data_dir, &owned, &profile, item) {
                 if let Err(problem) = book.lock().change(entry, false) {
                     problems.push(problem);
                 }
@@ -228,7 +235,7 @@ pub fn resume(
             let item = list
                 .iter()
                 .find(|item| item.id == entry.id)
-                .filter(|item| still_ours(data_dir, &owned, &profile, item));
+                .filter(|item| still_ours(host, data_dir, &owned, &profile, item));
             if let Some(item) = item.filter(|item| !item.enabled) {
                 let args = json!({ "id": entry.id, "enabled": true });
                 match host.call(&profile, SET_ENABLED, args) {

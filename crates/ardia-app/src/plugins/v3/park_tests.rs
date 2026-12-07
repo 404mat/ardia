@@ -126,3 +126,97 @@ fn turning_off_a_parked_plugin_still_removes_its_extension() {
     assert!(Journal::load(data.path()).of(PLUGIN).is_empty());
     manager.shutdown();
 }
+
+fn gone(data: &Path, engine: &FakeEngine, case: &str) {
+    assert_eq!(engine.calls_to(extensions::UNINSTALL), 1, "{case}");
+    assert_eq!(engine.total(), 0, "{case} removes what it installed");
+    assert!(Journal::load(data).of(PLUGIN).is_empty(), "{case}");
+}
+
+type Removal = (&'static str, fn(&Path));
+
+#[test]
+fn deleting_or_downgrading_a_parked_plugin_removes_its_extension() {
+    let removals: [Removal; 2] = [
+        ("deleted", |dir| std::fs::remove_dir_all(dir).unwrap()),
+        ("manifest 2", |dir| {
+            std::fs::write(
+                dir.join("plugin.json"),
+                r#"{"manifest":2,"name":"ext-only","title":"Ext"}"#,
+            )
+            .unwrap()
+        }),
+    ];
+    for (case, remove) in removals {
+        let data = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let engine = FakeEngine::with_profiles(&["Default"]);
+        let (manager, id) = running(data.path(), config.path(), &engine);
+        let dir = data.path().join("Plugins").join(PLUGIN);
+        std::fs::write(dir.join("plugin.json"), "{}").unwrap();
+        manager.discover();
+        assert!(manager.settle_extensions(WAIT));
+        kept(data.path(), &engine, &id, case);
+
+        remove(&dir);
+        manager.discover();
+        assert!(manager.settle_extensions(WAIT));
+        assert!(!manager.ids().contains(&PLUGIN.to_owned()), "{case}");
+        gone(data.path(), &engine, case);
+        manager.shutdown();
+    }
+}
+
+#[test]
+fn a_restart_with_a_broken_plugin_json_keeps_its_extension_until_it_is_fixed() {
+    for broken in BROKEN {
+        let data = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let engine = FakeEngine::with_profiles(&["Default"]);
+        let (first, id) = running(data.path(), config.path(), &engine);
+        let file = data.path().join("Plugins").join(PLUGIN).join("plugin.json");
+        let good = std::fs::read_to_string(&file).unwrap();
+        first.shutdown();
+        std::fs::write(&file, broken).unwrap();
+
+        let next = manager(data.path(), config.path(), &engine, true);
+        next.start();
+        assert!(next.settle_extensions(WAIT));
+        assert!(!next.is_running(PLUGIN), "{broken}");
+        kept(data.path(), &engine, &id, broken);
+
+        fixed(&next, data.path(), &engine, &id, &good);
+        next.shutdown();
+    }
+}
+
+#[test]
+fn a_restart_still_removes_the_extension_of_a_deleted_or_turned_off_plugin() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let (first, _) = running(data.path(), config.path(), &engine);
+    let dir = data.path().join("Plugins").join(PLUGIN);
+    std::fs::write(dir.join("plugin.json"), "{}").unwrap();
+    assert_eq!(
+        first.set_grant(PLUGIN, AccessToggle::Enabled, false),
+        Ok(true)
+    );
+    first.shutdown();
+    let next = manager(data.path(), config.path(), &engine, true);
+    next.start();
+    assert!(next.settle_extensions(WAIT));
+    gone(data.path(), &engine, "turned off");
+    next.shutdown();
+
+    let data = tempfile::tempdir().unwrap();
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let (first, _) = running(data.path(), config.path(), &engine);
+    first.shutdown();
+    std::fs::remove_dir_all(data.path().join("Plugins").join(PLUGIN)).unwrap();
+    let next = manager(data.path(), config.path(), &engine, true);
+    next.start();
+    assert!(next.settle_extensions(WAIT));
+    gone(data.path(), &engine, "deleted");
+    next.shutdown();
+}

@@ -53,6 +53,7 @@ struct Watched {
     epoch: u64,
     scanning: bool,
     dirty: bool,
+    suspect: bool,
 }
 
 struct State {
@@ -171,6 +172,7 @@ impl HotReloader {
                             epoch: state.epochs,
                             scanning: false,
                             dirty: false,
+                            suspect: false,
                         }
                     }
                 };
@@ -291,10 +293,13 @@ impl HotReloader {
         }
         let older = watched.prints.replace(fresh)?;
         let changed = watched.prints.as_ref()?.changed_since(&older);
-        let plan = match &watched.manifest {
+        let mut plan = match &watched.manifest {
             Some(manifest) => plan::plan(manifest, &changed),
             None => plan::unparsed(&changed),
         };
+        if std::mem::take(&mut watched.suspect) {
+            plan::restart(&mut plan, watched.manifest.is_some());
+        }
         (!plan.is_empty()).then_some(plan)
     }
 
@@ -325,6 +330,7 @@ impl HotReloader {
         watched.prints = Some(prints);
         watched.scanning = false;
         if std::mem::take(&mut watched.dirty) && !self.stopped() {
+            watched.suspect = true;
             state.queue.insert(id.to_owned());
         }
     }

@@ -22,6 +22,7 @@ pub mod manager;
 pub mod manifest;
 pub mod pillars;
 pub mod pillars_shared;
+pub mod provenance;
 pub mod safe_mode;
 pub mod scripts;
 pub mod staging;
@@ -56,6 +57,8 @@ mod page_assets_tests;
 mod park_tests;
 #[cfg(test)]
 mod pillars_tests;
+#[cfg(test)]
+mod provenance_tests;
 #[cfg(test)]
 mod reply_tests;
 #[cfg(test)]

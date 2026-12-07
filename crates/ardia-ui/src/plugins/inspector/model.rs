@@ -74,6 +74,7 @@ pub struct PluginReport {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppReport {
     pub safe_mode: Option<String>,
+    pub unpaused: Vec<String>,
     pub plugins: Vec<PluginReport>,
 }
 
@@ -96,6 +97,7 @@ pub struct PluginSection {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InspectorSnapshot {
     pub safe_mode: Option<String>,
+    pub unpaused: Vec<String>,
     pub latched: bool,
     pub plugins: Vec<PluginSection>,
 }
@@ -103,6 +105,15 @@ pub struct InspectorSnapshot {
 impl InspectorSnapshot {
     pub fn plugin(&self, id: &str) -> Option<&PluginSection> {
         self.plugins.iter().find(|section| section.report.id == id)
+    }
+
+    pub fn unpaused_warning(&self) -> Option<String> {
+        let first = self.unpaused.first().filter(|_| self.safe_mode.is_some())?;
+        let count = self.unpaused.len();
+        let noun = if count == 1 { "problem" } else { "problems" };
+        Some(format!(
+            "Safe Mode couldn't pause every plugin extension, so some may still be running ({count} {noun}: {first})"
+        ))
     }
 
     pub fn slot_count(&self) -> usize {
@@ -183,6 +194,7 @@ pub fn assemble(
     });
     InspectorSnapshot {
         safe_mode: report.safe_mode,
+        unpaused: report.unpaused,
         latched,
         plugins,
     }
@@ -215,6 +227,7 @@ pub enum InspectorAction {
     },
     EnterSafeMode,
     ExitSafeMode,
+    RetryPause,
 }
 
 pub trait InspectorSource {
@@ -313,6 +326,7 @@ mod tests {
         let snapshot = assemble(
             AppReport {
                 safe_mode: Some("paused".into()),
+                unpaused: Vec::new(),
                 plugins: vec![report("b", false), report("a", true)],
             },
             &contributions,

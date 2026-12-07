@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
+use super::super::discovery::{self, Found};
+use super::super::manifest::valid_id;
 use super::super::pillars;
-use super::Manager;
+use super::{Entry, Manager, PillarsHook};
 
 impl Manager {
     pub(super) fn parks(&self, id: &str) -> bool {
@@ -16,6 +18,49 @@ impl Manager {
                 .lock()
                 .get(id)
                 .is_some_and(|grants| grants.enabled)
+    }
+
+    pub(super) fn recover_parked(&self) {
+        let _serial = self.lifecycle.lock();
+        let owners = self.pillar_shared.journal.lock().plugins();
+        let roots = self.roots();
+        let mut recovered = Vec::new();
+        {
+            let book = self.book.lock();
+            let mut plugins = self.plugins.lock();
+            for id in owners {
+                let approved = book.get(&id).is_some_and(|grants| grants.enabled);
+                if !approved || !valid_id(&id) || plugins.contains_key(&id) {
+                    continue;
+                }
+                let Some(found) = roots.iter().find_map(|(root, source)| {
+                    let dir = root.join(&id);
+                    discovery::broken(&dir).map(|problems| Found {
+                        id: id.clone(),
+                        dir,
+                        source: *source,
+                        manifest: Err(problems),
+                    })
+                }) else {
+                    continue;
+                };
+                let problems = found.manifest.clone().err().unwrap_or_default();
+                plugins.insert(
+                    id.clone(),
+                    Entry {
+                        found,
+                        running: None,
+                        problems,
+                        announced: false,
+                    },
+                );
+                recovered.push(id);
+            }
+        }
+        for id in recovered {
+            self.pillar_shared.claim(&id);
+            log::warn!(target: "ardia_app::plugins::v3", "{id} stays paused: its plugin.json doesn't parse, so it waits for a fix");
+        }
     }
 
     pub(super) fn stop_stale(&self, id: &str) {
@@ -44,7 +89,15 @@ impl Manager {
     }
 
     pub(super) fn start_or_retire(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let started = self.enable_locked(id);
+        self.start_or_retire_with(id, None)
+    }
+
+    pub(super) fn start_or_retire_with(
+        self: &Arc<Self>,
+        id: &str,
+        hook: Option<PillarsHook>,
+    ) -> Result<(), String> {
+        let started = self.enable_with(id, hook);
         if (started.is_err() || !self.is_running(id)) && !self.parks(id) {
             self.retire_leftovers(id);
         }

@@ -121,7 +121,7 @@ fn a_timed_out_crx_reads_its_own_attempt_file_and_the_late_reply_commits_what_lo
     );
 
     let loaded = staging::digest(&opened);
-    extensions::settle_late(&journal, "Default", &slot, Some(&id)).unwrap();
+    extensions::settle_late(&journal, "Default", &slot, Some(&id), &Default::default()).unwrap();
     assert!(!opened.exists(), "a settled attempt is removed");
     staging::stage_prepared(plugin.path(), "tool.crx", &target, ok).unwrap();
     let adopted = extensions::sync(
@@ -460,10 +460,9 @@ fn late_first_install_survives_when_replacement_staging_fails() {
             expected_id: Some(crx_id.clone()),
             path: crx_slot.clone(),
             crx: true,
-            discard: false,
             since_ms: now_ms(),
             digest: "crx-v1".into(),
-            landed: false,
+            ..Default::default()
         })
         .unwrap();
     journal.lock().fly("A", &crx_slot);
@@ -474,7 +473,7 @@ fn late_first_install_survives_when_replacement_staging_fails() {
             format!("/profiles/A/Extensions/{crx_id}/1.0"),
         )],
     );
-    extensions::settle_late(&journal, "A", &crx_slot, Some(&crx_id)).unwrap();
+    extensions::settle_late(&journal, "A", &crx_slot, Some(&crx_id), &Default::default()).unwrap();
 
     let keep = BTreeSet::from(["companion".to_owned()]);
     let synced = extensions::sync(engine.as_ref(), &journal, data.path(), "p", &[], &keep);

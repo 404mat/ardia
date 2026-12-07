@@ -8,8 +8,10 @@ use super::extensions::{
     ExtensionHost, Listed, NOT_INSTALLED, ROLLBACK_SKIPPED, ROLLED_BACK, STILL_RELOADING,
     UNINSTALL, Wanted, listed, timed_out,
 };
-use super::extensions_round::{Round, path_text, same_path};
-use super::staging::{self, Journal, Owned};
+use super::extensions_identity::pending_claim;
+use super::extensions_round::{Claim, Round, path_text, same_path};
+use super::provenance::Installed;
+use super::staging::{self, Journal, Owned, Pending};
 
 pub const RESTORED: &str = "the last confirmed copy is back";
 pub const UNRESTORED: &str = "the last confirmed copy was gone, so nothing rolled back";
@@ -95,9 +97,49 @@ fn roll_back(
 }
 
 impl Round<'_> {
+    pub fn keep_update(&mut self, wanted: &Wanted, owned: &Owned, proof: &Installed) {
+        let updated = Owned {
+            digest: wanted.digest.clone(),
+            crx: wanted.crx,
+            version: proof.version.clone(),
+            manifest: proof.manifest.clone(),
+            ..owned.clone()
+        };
+        if let Err(problem) = self.journal.lock().record(updated) {
+            self.out.problems.push(problem);
+        }
+    }
+
+    pub fn reprove(&mut self, entry: &Pending) {
+        let proof = pending_claim(entry);
+        if !entry.landed || !proof.is_proven() {
+            return;
+        }
+        let known = self
+            .journal
+            .lock()
+            .find(self.plugin, &entry.name, &entry.profile)
+            .cloned();
+        if let Some(owned) = known.filter(|owned| owned.crx) {
+            let updated = Owned {
+                version: proof.version,
+                manifest: proof.manifest,
+                ..owned
+            };
+            if let Err(problem) = self.journal.lock().record(updated) {
+                self.out.problems.push(problem);
+            }
+        }
+    }
+
     pub fn remove(&mut self, owned: &Owned, list: &[Listed]) {
         let item = list.iter().find(|item| item.id == owned.id);
-        if item.is_some_and(|item| self.taken_over(owned.crx, &owned.name, &owned.version, item)) {
+        let claim = Claim::owned(owned);
+        let foreign = item.is_some_and(|item| {
+            self.taken_over(&owned.profile, &claim, item)
+                || !self.may_touch(&owned.profile, &claim, item)
+        });
+        if foreign {
             if let Err(problem) = self.journal.lock().forget(|known| known != owned) {
                 self.out.problems.push(problem);
             }

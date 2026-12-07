@@ -2,8 +2,9 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::extensions::Listed;
-use super::staging::{Pending, valid_extension_id};
+use super::extensions::{ExtensionHost, Listed};
+use super::provenance::{Installed, matches};
+use super::staging::{Owned, Pending, valid_extension_id};
 
 pub const OFF_STORE_PACKED: &str = "UNKNOWN";
 
@@ -37,29 +38,83 @@ pub fn in_crx_store(loaded: &str, id: &str) -> bool {
         .any(|pair| pair[0] == "Extensions" && pair[1] == id)
 }
 
-pub fn installed_like_ours(location: &str) -> bool {
-    location.is_empty() || location.eq_ignore_ascii_case(OFF_STORE_PACKED)
-}
-
-pub fn taken_over(owned_root: &Path, crx: bool, name: &str, version: &str, item: &Listed) -> bool {
-    if crx {
-        let stray_path = !item.path.is_empty()
-            && !in_crx_store(&item.path, &item.id)
-            && !under(owned_root, &item.path);
-        let other_version =
-            !version.is_empty() && !item.version.is_empty() && item.version != version;
-        !installed_like_ours(&item.location) || stray_path || other_version
-    } else {
-        !same_path(&item.path, &owned_root.join(name))
+pub fn claim_of(owned: &Owned) -> Installed {
+    Installed {
+        version: owned.version.clone(),
+        manifest: owned.manifest.clone(),
     }
 }
 
-pub fn landed_version(entry: &Pending, item: &Listed) -> String {
+pub fn pending_claim(entry: &Pending) -> Installed {
     if entry.crx {
-        item.version.clone()
+        Installed {
+            version: entry.version.clone(),
+            manifest: entry.manifest.clone(),
+        }
     } else {
-        String::new()
+        Installed::default()
     }
+}
+
+pub struct Claim<'a> {
+    pub crx: bool,
+    pub name: &'a str,
+    pub proof: Installed,
+}
+
+impl Claim<'_> {
+    pub fn owned(owned: &Owned) -> Claim<'_> {
+        Claim {
+            crx: owned.crx,
+            name: &owned.name,
+            proof: claim_of(owned),
+        }
+    }
+
+    pub fn pending(entry: &Pending) -> Claim<'_> {
+        Claim {
+            crx: entry.crx,
+            name: &entry.name,
+            proof: pending_claim(entry),
+        }
+    }
+}
+
+fn stray_path(owned_root: &Path, item: &Listed) -> bool {
+    !item.path.is_empty() && !in_crx_store(&item.path, &item.id) && !under(owned_root, &item.path)
+}
+
+pub fn taken_over(
+    host: &dyn ExtensionHost,
+    profile: &str,
+    owned_root: &Path,
+    claim: &Claim<'_>,
+    item: &Listed,
+) -> bool {
+    if !claim.crx {
+        return !same_path(&item.path, &owned_root.join(claim.name));
+    }
+    let located = item.location.is_empty() || item.location.eq_ignore_ascii_case(OFF_STORE_PACKED);
+    let replaced = claim.proof.is_proven()
+        && host
+            .extension_store(profile)
+            .is_some_and(|store| !matches(Some(store), &item.id, &claim.proof));
+    !located || stray_path(owned_root, item) || replaced
+}
+
+pub fn may_touch(
+    host: &dyn ExtensionHost,
+    profile: &str,
+    owned_root: &Path,
+    claim: &Claim<'_>,
+    item: &Listed,
+) -> bool {
+    if !claim.crx {
+        return same_path(&item.path, &owned_root.join(claim.name));
+    }
+    item.location.eq_ignore_ascii_case(OFF_STORE_PACKED)
+        && !stray_path(owned_root, item)
+        && matches(host.extension_store(profile), &item.id, &claim.proof)
 }
 
 pub fn installed_id(reply: &Value) -> Result<String, String> {

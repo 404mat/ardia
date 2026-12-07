@@ -101,22 +101,18 @@ fn normalized(version: &str) -> Option<String> {
     parts.map(|parts| parts.join("."))
 }
 
-pub fn shown_version(manifest: &Value) -> Option<String> {
-    let named = manifest
-        .get("version_name")
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned);
-    let shown = match named {
-        Some(named) => named,
-        None => normalized(manifest.get("version").and_then(Value::as_str)?)?,
-    };
-    (shown.len() <= MAX_VERSION_BYTES).then_some(shown)
+pub fn package_version(manifest: &Value) -> Option<String> {
+    let version = normalized(manifest.get("version").and_then(Value::as_str)?)?;
+    (!version.is_empty() && version.len() <= MAX_VERSION_BYTES).then_some(version)
+}
+
+pub fn manifest_from_bytes(package: &[u8]) -> Option<Vec<u8>> {
+    manifest_bytes(archive(package)?)
 }
 
 pub fn version_from_bytes(package: &[u8]) -> Option<String> {
-    let text = manifest_bytes(archive(package)?)?;
-    shown_version(&serde_json::from_slice(&text).ok()?)
+    let text = manifest_from_bytes(package)?;
+    package_version(&serde_json::from_slice(&text).ok()?)
 }
 
 pub fn version_from_file(path: &Path) -> Option<String> {
@@ -181,14 +177,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_shown_version_is_read_from_a_stored_or_deflated_package_manifest() {
+    fn the_package_version_is_read_from_a_stored_or_deflated_package_manifest() {
         for deflated in [false, true] {
             let plain = zipped(br#"{"manifest_version":3,"version":"1.02.0"}"#, deflated);
             let package = crx::package(&[3; 16], &plain);
             assert_eq!(version_from_bytes(&package).as_deref(), Some("1.2.0"));
             let named = zipped(br#"{"version":"1.2","version_name":"1.2 beta"}"#, deflated);
             let package = crx::package(&[3; 16], &named);
-            assert_eq!(version_from_bytes(&package).as_deref(), Some("1.2 beta"));
+            assert_eq!(
+                version_from_bytes(&package).as_deref(),
+                Some("1.2"),
+                "Chromium checks the package version, never the display name"
+            );
         }
     }
 

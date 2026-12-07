@@ -38,9 +38,19 @@ pub(super) fn setup(
         .installed
         .lock()
         .insert(PROFILE.into(), vec![(id.clone(), path)]);
-    if crx {
+    let record = if crx {
         engine.locations.lock().insert(id.clone(), "UNKNOWN".into());
-    }
+        let laid = engine
+            .lay_copy(PROFILE, &id, &serde_json::json!({ "version": "1.0" }))
+            .unwrap();
+        Owned {
+            version: laid.version,
+            manifest: laid.manifest,
+            ..record
+        }
+    } else {
+        record
+    };
     let journal = Mutex::new(Journal::in_memory());
     journal.lock().record(record).unwrap();
     (engine, journal, id)

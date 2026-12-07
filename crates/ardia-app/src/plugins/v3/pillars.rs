@@ -309,6 +309,11 @@ impl Pillars {
         self.schedule_sync();
     }
 
+    pub fn expect_reload(&self, names: BTreeSet<String>, done: SyncDone) {
+        self.forced.lock().extend(names);
+        self.waiting.lock().push(done);
+    }
+
     pub fn reread_page_assets(self: &Arc<Self>) -> Result<(), String> {
         let fresh = ScriptSet::from_contributions(&self.dir, &self.manifest.contributions)
             .map_err(|problems| problems.join("; "))?;

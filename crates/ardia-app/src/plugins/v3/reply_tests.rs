@@ -205,7 +205,7 @@ fn a_crx_refresh_that_answers_late_is_tracked_and_adopted() {
             .and_then(|reply| reply.get("id").and_then(Value::as_str).map(str::to_owned));
         landing
             .lock()
-            .landed_late(profile, path, landed.as_deref())
+            .landed_late(profile, path, landed.as_deref(), &Default::default())
             .unwrap();
     });
     let host = EnvHost {
