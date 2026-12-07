@@ -462,7 +462,12 @@ impl LittleArdiaWindowView {
                             .active_tab(self.window_id.as_str())
                             .map(|t| t.id.clone())
                         {
-                            self.host.execute_extension_action(tab, id);
+                            self.host.extension_command(
+                                crate::host::ExtensionCommand::ExecuteAction {
+                                    tab,
+                                    extension_id: id,
+                                },
+                            );
                         }
                     }
                     ardia_state::omnibox::providers::ExtensionOpen::Options => {

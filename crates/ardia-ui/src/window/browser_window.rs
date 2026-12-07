@@ -2974,7 +2974,10 @@ impl BrowserWindowView {
             return;
         }
         if self.host.extension_popup(&self.window_id).is_some() {
-            self.host.close_extension_popup(self.window_id.clone());
+            self.host
+                .extension_command(crate::host::ExtensionCommand::ClosePopup(
+                    self.window_id.clone(),
+                ));
             cx.notify();
             return;
         }

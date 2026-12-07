@@ -410,7 +410,12 @@ impl BrowserWindowView {
                 match open {
                     ardia_state::omnibox::providers::ExtensionOpen::Action => {
                         if let Some(tab) = self.active_tab() {
-                            self.host.execute_extension_action(tab.id.clone(), id);
+                            self.host.extension_command(
+                                crate::host::ExtensionCommand::ExecuteAction {
+                                    tab: tab.id.clone(),
+                                    extension_id: id,
+                                },
+                            );
                         }
                     }
                     ardia_state::omnibox::providers::ExtensionOpen::Options => {

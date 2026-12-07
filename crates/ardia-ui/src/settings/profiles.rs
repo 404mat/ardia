@@ -349,7 +349,10 @@ pub fn sync_toggle(view: &SettingsWindowView) -> AnyElement {
         on,
         link.is_none(),
         move |on| {
-            host.set_profile_synced(emit_profile.clone(), on);
+            host.sync_command(crate::host::SyncCommand::SetProfile {
+                profile: emit_profile.clone(),
+                on,
+            });
             Vec::new()
         },
     )
@@ -383,7 +386,10 @@ pub fn sync_tab_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
         on,
         !tabs_type,
         move |on| {
-            host.set_profile_tabs_synced(target.clone(), on);
+            host.sync_command(crate::host::SyncCommand::SetProfileTabs {
+                profile: target.clone(),
+                on,
+            });
             Vec::new()
         },
     );

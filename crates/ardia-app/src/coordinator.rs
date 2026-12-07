@@ -4910,8 +4910,54 @@ impl UiHost for AppCoordinator {
         }
     }
 
-    fn execute_extension_action(&self, tab: TabId, extension_id: String) {
-        self.run_extension_action(&tab, &extension_id);
+    fn extension_command(&self, command: ardia_ui::host::ExtensionCommand) {
+        use ardia_ui::host::ExtensionCommand;
+        match command {
+            ExtensionCommand::ExecuteAction { tab, extension_id } => {
+                self.run_extension_action(&tab, &extension_id);
+            }
+            ExtensionCommand::SetPinned {
+                window,
+                extension_id,
+                pinned,
+            } => self.pin_extension(&window, &extension_id, pinned),
+            ExtensionCommand::ClosePopup(window) => self.close_popup(&window),
+            ExtensionCommand::Remove {
+                window,
+                extension_id,
+            } => self.uninstall_extension(&window, &extension_id),
+            ExtensionCommand::Move {
+                window,
+                extension_id,
+                to,
+            } => self.reorder_extension(&window, &extension_id, to),
+            ExtensionCommand::ToggleSidePanel {
+                window,
+                extension_id,
+            } => self.flip_side_panel(&window, &extension_id),
+            ExtensionCommand::CloseSidePanel(window) => self.close_side_panel_on_tab(&window),
+            ExtensionCommand::ResolveInstall {
+                request_id,
+                accepted,
+            } => self.answer_install(&request_id, accepted),
+            ExtensionCommand::SetPinDialog { window, open } => {
+                let changed = {
+                    let mut bridge = self.bridge.lock();
+                    if open {
+                        bridge.pin_dialogs.insert(window)
+                    } else {
+                        bridge.pin_dialogs.remove(&window)
+                    }
+                };
+                if changed {
+                    self.signal
+                        .emit(ardia_ui::host_data::HostTopics::EXTENSIONS);
+                }
+            }
+            ExtensionCommand::InstallCrx { window, path } => {
+                self.install_dropped_crx(&window, &path);
+            }
+        }
     }
 
     fn open_little_ardia_in_main(&self, window_id: WindowId) {
@@ -5521,12 +5567,28 @@ impl UiHost for AppCoordinator {
         self.display_request_for(tab_id)
     }
 
-    fn answer_display_request(&self, tab_id: TabId, source: Option<String>, audio: bool) {
-        AppCoordinator::answer_display_request(self, &tab_id, source, audio);
-    }
-
-    fn share_tab_with(&self, tab_id: TabId, shared: TabId, audio: bool) {
-        AppCoordinator::share_tab_with(self, &tab_id, &shared, audio);
+    fn screen_share_command(&self, command: ardia_ui::host::ScreenShareCommand) {
+        use ardia_ui::host::ScreenShareCommand;
+        match command {
+            ScreenShareCommand::AnswerRequest { tab, source, audio } => {
+                AppCoordinator::answer_display_request(self, &tab, source, audio);
+            }
+            ScreenShareCommand::ShareTabWith { tab, shared, audio } => {
+                AppCoordinator::share_tab_with(self, &tab, &shared, audio);
+            }
+            ScreenShareCommand::RequestRecording => {
+                crate::screen_capture::request_screen_recording();
+            }
+            ScreenShareCommand::StopSharing(capturer) => {
+                AppCoordinator::stop_sharing(self, &capturer);
+            }
+            ScreenShareCommand::ShareInstead { capturer, tab } => {
+                AppCoordinator::share_instead(self, &capturer, &tab);
+            }
+            ScreenShareCommand::DismissBar { capturer, tab } => {
+                AppCoordinator::dismiss_share_bar(self, &capturer, &tab);
+            }
+        }
     }
 
     fn display_sources(&self) -> Vec<ardia_ui::media::share::DisplaySource> {
@@ -5540,10 +5602,6 @@ impl UiHost for AppCoordinator {
 
     fn screen_recording_allowed(&self) -> bool {
         crate::screen_capture::screen_recording_allowed()
-    }
-
-    fn request_screen_recording(&self) {
-        crate::screen_capture::request_screen_recording();
     }
 
     fn display_thumbnails(
@@ -5567,18 +5625,6 @@ impl UiHost for AppCoordinator {
 
     fn share_bar(&self, tab_id: &TabId) -> Option<(TabId, ardia_ui::media::share::TabShare)> {
         self.share_bar_for(tab_id)
-    }
-
-    fn stop_sharing(&self, capturer: TabId) {
-        AppCoordinator::stop_sharing(self, &capturer);
-    }
-
-    fn share_instead(&self, capturer: TabId, tab_id: TabId) {
-        AppCoordinator::share_instead(self, &capturer, &tab_id);
-    }
-
-    fn dismiss_share_bar(&self, capturer: TabId, tab_id: TabId) {
-        AppCoordinator::dismiss_share_bar(self, &capturer, &tab_id);
     }
 
     fn media_access(&self, tab_id: &TabId) -> ardia_ui::host_data::MediaCapture {
@@ -5878,8 +5924,16 @@ impl UiHost for AppCoordinator {
         self.start_capture_in(window_id, tab_id)
     }
 
-    fn end_capture(&self, window_id: &WindowId) {
-        self.end_capture_in(window_id);
+    fn capture_command(&self, command: ardia_ui::host::CaptureCommand) {
+        use ardia_ui::host::CaptureCommand;
+        match command {
+            CaptureCommand::End(window) => self.end_capture_in(&window),
+            CaptureCommand::Scrolled(window) => self.capture_scrolled_in(&window),
+            CaptureCommand::Refresh(window) => self.refresh_capture_in(&window),
+            CaptureCommand::Lookup { window, ask, point } => {
+                self.capture_lookup_in(&window, ask, point);
+            }
+        }
     }
 
     fn capture_area(
@@ -5889,18 +5943,6 @@ impl UiHost for AppCoordinator {
         area: ardia_ui::window::capture::CaptureRect,
     ) -> bool {
         self.copy_shown_capture_in(window_id, frame, area, crate::capture::OF_AREAS)
-    }
-
-    fn capture_scrolled(&self, window_id: &WindowId) {
-        self.capture_scrolled_in(window_id);
-    }
-
-    fn refresh_capture(&self, window_id: &WindowId) {
-        self.refresh_capture_in(window_id);
-    }
-
-    fn capture_lookup(&self, window_id: &WindowId, ask: u64, point: (f32, f32)) {
-        self.capture_lookup_in(window_id, ask, point);
     }
 
     fn capture_block(
@@ -6115,20 +6157,8 @@ impl UiHost for AppCoordinator {
         self.open_home_window_now(profile);
     }
 
-    fn set_extension_pinned(&self, window_id: WindowId, extension_id: String, pinned: bool) {
-        self.pin_extension(&window_id, &extension_id, pinned);
-    }
-
     fn extension_popup(&self, window_id: &WindowId) -> Option<ExtensionPopupView> {
         self.popup_view(window_id)
-    }
-
-    fn close_extension_popup(&self, window_id: WindowId) {
-        self.close_popup(&window_id);
-    }
-
-    fn remove_extension(&self, window_id: WindowId, extension_id: String) {
-        self.uninstall_extension(&window_id, &extension_id);
     }
 
     fn cast_panel(&self, tab_id: &TabId) -> Option<CastPanel> {
@@ -6174,20 +6204,8 @@ impl UiHost for AppCoordinator {
             .collect()
     }
 
-    fn move_extension(&self, window_id: WindowId, extension_id: String, to: usize) {
-        self.reorder_extension(&window_id, &extension_id, to);
-    }
-
     fn side_panel(&self, window_id: &WindowId) -> Option<ardia_ui::host_data::SidePanelView> {
         self.side_panel_view(window_id)
-    }
-
-    fn toggle_side_panel(&self, window_id: WindowId, extension_id: String) {
-        self.flip_side_panel(&window_id, &extension_id);
-    }
-
-    fn close_side_panel(&self, window_id: WindowId) {
-        self.close_side_panel_on_tab(&window_id);
     }
 
     fn side_panel_wanted(&self, window_id: &WindowId) -> bool {
@@ -6201,14 +6219,6 @@ impl UiHost for AppCoordinator {
         self.install_prompt_for(window_id)
     }
 
-    fn resolve_extension_install(&self, request_id: String, accepted: bool) {
-        self.answer_install(&request_id, accepted);
-    }
-
-    fn install_crx(&self, window_id: WindowId, path: String) {
-        self.install_dropped_crx(&window_id, &path);
-    }
-
     fn tab_capture(&self, tab_id: &TabId) -> Option<ardia_ui::host_data::CaptureBadge> {
         if self.shared_tab(tab_id) {
             return Some(ardia_ui::host_data::CaptureBadge::Screen);
@@ -6219,21 +6229,6 @@ impl UiHost for AppCoordinator {
 
     fn pin_dialog_open(&self, window_id: &WindowId) -> bool {
         self.bridge.lock().pin_dialogs.contains(window_id)
-    }
-
-    fn set_pin_dialog(&self, window_id: WindowId, open: bool) {
-        let changed = {
-            let mut bridge = self.bridge.lock();
-            if open {
-                bridge.pin_dialogs.insert(window_id)
-            } else {
-                bridge.pin_dialogs.remove(&window_id)
-            }
-        };
-        if changed {
-            self.signal
-                .emit(ardia_ui::host_data::HostTopics::EXTENSIONS);
-        }
     }
 
     fn import_progress(&self) -> Option<ImportProgress> {
@@ -6298,34 +6293,29 @@ impl UiHost for AppCoordinator {
         crate::sync_engine::ui_bridge::status(self)
     }
 
-    fn refresh_sync_status(&self) {
-        if crate::sync_engine::ui_bridge::running(self).is_none() {
-            self.post(|coordinator| {
-                crate::sync_engine::ui_bridge::engine(coordinator);
-            });
+    fn sync_command(&self, command: ardia_ui::host::SyncCommand) {
+        use ardia_ui::host::SyncCommand;
+        match command {
+            SyncCommand::Refresh => {
+                if crate::sync_engine::ui_bridge::running(self).is_none() {
+                    self.post(|coordinator| {
+                        crate::sync_engine::ui_bridge::engine(coordinator);
+                    });
+                }
+                self.bridge.lock().sync_folder_probe.mark_stale();
+                self.refresh_sync();
+            }
+            SyncCommand::SetType { data_type, on } => self.write_sync_type(&data_type, on),
+            SyncCommand::SetOpenTabs(on) => self.write_open_tabs_synced(on),
+            SyncCommand::SetProfile { profile, on } => self.write_profile_synced(profile, on),
+            SyncCommand::SetProfileTabs { profile, on } => {
+                self.write_profile_tabs_synced(profile, on);
+            }
         }
-        self.bridge.lock().sync_folder_probe.mark_stale();
-        self.refresh_sync();
     }
 
     fn sync_action(&self, action: ardia_ui::sync_api::SyncAction) -> ardia_ui::sync_api::SyncReply {
         crate::sync_engine::ui_bridge::action(self, action)
-    }
-
-    fn set_sync_type(&self, data_type: String, on: bool) {
-        self.write_sync_type(&data_type, on);
-    }
-
-    fn set_open_tabs_synced(&self, on: bool) {
-        self.write_open_tabs_synced(on);
-    }
-
-    fn set_profile_synced(&self, profile: ProfileId, on: bool) {
-        self.write_profile_synced(profile, on);
-    }
-
-    fn set_profile_tabs_synced(&self, profile: ProfileId, on: bool) {
-        self.write_profile_tabs_synced(profile, on);
     }
 
     fn haptic_alignment(&self) {

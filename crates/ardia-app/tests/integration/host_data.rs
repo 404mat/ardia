@@ -359,7 +359,11 @@ fn extensions_list_icons_pin_settings_and_snapshot_caching() {
     assert!(!h.service_calls("ac_extensions_watch_actions").is_empty());
 
     h.app
-        .set_extension_pinned(window.clone(), "bravo".into(), true);
+        .extension_command(ardia_ui::host::ExtensionCommand::SetPinned {
+            window: window.clone(),
+            extension_id: "bravo".into(),
+            pinned: true,
+        });
     h.app.pump();
     assert_eq!(
         h.service_calls("ac_extensions_configure").last().unwrap()["id"],
@@ -467,7 +471,11 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
         .snapshot()
         .view_tabs(window.as_str(), None)
         .len();
-    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab: tab.clone(),
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     let popup = h.app.extension_popup(&window).expect("popup opens");
     assert_eq!(
@@ -482,7 +490,11 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
             .len(),
         tabs_before
     );
-    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab: tab.clone(),
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     assert!(h.app.extension_popup(&window).is_none());
     assert!(
@@ -491,7 +503,11 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
             .iter()
             .any(|call| matches!(call, MockCall::Tab(_, TabCommand::CloseNow)))
     );
-    h.app.execute_extension_action(tab.clone(), "bravo".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab: tab.clone(),
+            extension_id: "bravo".into(),
+        });
     h.app.pump();
     assert!(h.app.extension_popup(&window).is_none());
     h.engine.emit(EngineEvent::ExtensionActionShortcut {
@@ -521,21 +537,34 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
     });
     let window = h.window();
     assert!(h.loaded_extensions(&window).find("a").unwrap().side_panel);
-    h.app.move_extension(window.clone(), "a".into(), 2);
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::Move {
+            window: window.clone(),
+            extension_id: "a".into(),
+            to: 2,
+        });
     h.app.pump();
     assert_eq!(h.toolbar_ids(&window), ["b", "c", "a"]);
     assert_eq!(
         h.service_calls("ac_extensions_configure").last().unwrap()["options"]["pinnedIndex"],
         2
     );
-    h.app.toggle_side_panel(window.clone(), "a".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ToggleSidePanel {
+            window: window.clone(),
+            extension_id: "a".into(),
+        });
     h.app.pump();
     let panel = h.app.side_panel(&window).expect("side panel opens");
     assert_eq!(
         (panel.extension_id.as_str(), panel.title.as_str()),
         ("a", "A")
     );
-    h.app.toggle_side_panel(window.clone(), "a".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ToggleSidePanel {
+            window: window.clone(),
+            extension_id: "a".into(),
+        });
     h.app.pump();
     assert!(h.app.side_panel(&window).is_none());
 }
@@ -557,7 +586,11 @@ fn a_toolbar_click_whose_popup_the_engine_cannot_host_leaves_the_clicked_page_ac
         .snapshot()
         .view_tabs(window.as_str(), None)
         .len();
-    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab: tab.clone(),
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     assert!(h.app.extension_popup(&window).is_none());
     let state = h.app.store().snapshot();
@@ -586,7 +619,11 @@ fn a_toolbar_click_toggles_the_side_panel_of_an_extension_that_opens_it_on_actio
     let tab = h.active();
     h.loaded_extensions(&window);
 
-    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab: tab.clone(),
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     let panel = h
         .app
@@ -598,7 +635,11 @@ fn a_toolbar_click_toggles_the_side_panel_of_an_extension_that_opens_it_on_actio
     );
     assert!(h.app.extension_popup(&window).is_none());
 
-    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab: tab.clone(),
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     assert!(
         h.app.side_panel(&window).is_none(),
@@ -627,7 +668,10 @@ fn the_side_panel_shortcut_reopens_a_panel_closed_on_this_tab_before_the_panel_r
     let first = h.active();
     h.loaded_extensions(&window);
     h.app
-        .execute_extension_action(first.clone(), "alpha".into());
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab: first.clone(),
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     let second = h.new_tab(NewTab {
         url: Some("https://second.example/".into()),
@@ -636,7 +680,10 @@ fn the_side_panel_shortcut_reopens_a_panel_closed_on_this_tab_before_the_panel_r
     let _ = h.app.side_panel(&window);
     h.app.pump();
     h.app
-        .execute_extension_action(second.clone(), "alpha".into());
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab: second.clone(),
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     assert!(
         h.app.side_panel(&window).is_none(),
@@ -681,7 +728,11 @@ fn two_toolbar_clicks_under_a_peek_with_its_own_side_panel_open_it_then_keep_it_
         h.app.side_panel(&window).map(|panel| panel.extension_id)
     };
 
-    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab: tab.clone(),
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     assert_eq!(
         render(),
@@ -689,7 +740,11 @@ fn two_toolbar_clicks_under_a_peek_with_its_own_side_panel_open_it_then_keep_it_
         "the first click opens it"
     );
 
-    h.app.execute_extension_action(tab, "alpha".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab,
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     assert_eq!(render(), None, "the second click closes it");
     assert_eq!(render(), None, "and it stays closed");
@@ -708,7 +763,11 @@ fn a_toolbar_click_under_a_peek_opens_the_side_panel_of_the_tab_it_ran_on() {
     h.engine
         .set_tab_has_side_panels(h.app.engine_tab(&peek).expect("live peek"), false);
 
-    h.app.execute_extension_action(tab, "alpha".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab,
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     assert!(
         h.app.side_panel_wanted(&window),
@@ -1222,7 +1281,7 @@ fn sync_status_probing_and_checklist_persistence() {
     let h = Harness::with_data_dir(data.path());
     let (hits, _sub) = h.counter(HostTopics::SYNC);
     assert!(!h.app.sync_status().loaded);
-    h.app.refresh_sync_status();
+    h.app.sync_command(ardia_ui::host::SyncCommand::Refresh);
     h.pump_until(|app| app.sync_status().loaded);
     let status = h.app.sync_status();
     assert!(status.enabled && status.folder_state == SyncFolderState::Missing);
@@ -1231,7 +1290,7 @@ fn sync_status_probing_and_checklist_persistence() {
     h.app.begin_shutdown();
 
     let unset = Harness::plain();
-    unset.app.refresh_sync_status();
+    unset.app.sync_command(ardia_ui::host::SyncCommand::Refresh);
     assert!(unset.app.sync_status().loaded && !unset.app.sync_status().enabled);
 
     let data = tempfile::tempdir().unwrap();
@@ -1243,7 +1302,7 @@ fn sync_status_probing_and_checklist_persistence() {
     );
     let h = Harness::with_data_dir(data.path());
     let expected = folder.to_str();
-    h.app.refresh_sync_status();
+    h.app.sync_command(ardia_ui::host::SyncCommand::Refresh);
     h.pump_until(|app| {
         let status = app.sync_status();
         status.loaded
@@ -1256,7 +1315,7 @@ fn sync_status_probing_and_checklist_persistence() {
     assert!(ardia_app::sync_status::folder_probe_settled(
         &h.app, expected
     ));
-    h.app.refresh_sync_status();
+    h.app.sync_command(ardia_ui::host::SyncCommand::Refresh);
     h.pump_until(|app| {
         !app.sync_status().folder_exists
             && ardia_app::sync_status::folder_probe_settled(app, expected)
@@ -1269,7 +1328,10 @@ fn sync_status_probing_and_checklist_persistence() {
         json!({"v": 1, "enabled": true, "folder": data.path(), "deviceId": "dev"}),
     );
     let h = Harness::with_data_dir(data.path());
-    h.app.set_sync_type("history".into(), false);
+    h.app.sync_command(ardia_ui::host::SyncCommand::SetType {
+        data_type: "history".into(),
+        on: false,
+    });
     h.pump_until(|app| app.sync_status().data_types.get("history") == Some(&false));
     let doc = data.path().join("sync.json");
     let read_saved = || -> Value {
@@ -1284,7 +1346,10 @@ fn sync_status_probing_and_checklist_persistence() {
         (&saved["types"]["history"], &saved["deviceId"]),
         (&json!(false), &json!("dev"))
     );
-    h.app.set_sync_type("not-a-type".into(), false);
+    h.app.sync_command(ardia_ui::host::SyncCommand::SetType {
+        data_type: "not-a-type".into(),
+        on: false,
+    });
     assert!(h.app.sync_status().folder_exists);
     h.app.begin_shutdown();
 }

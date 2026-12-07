@@ -2889,7 +2889,11 @@ fn popups_window_focus_and_extension_install_prompts() {
     );
     assert_eq!(view.permissions, vec!["Read and change all your data"]);
     assert!(theirs.is_none());
-    h.app.resolve_extension_install("install1".into(), true);
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ResolveInstall {
+            request_id: "install1".into(),
+            accepted: true,
+        });
     assert!(h.app.extension_install(&window).is_none() && h.has_resolved_install("install1", true));
 
     h.app
@@ -2912,7 +2916,11 @@ fn popups_window_focus_and_extension_install_prompts() {
         ("install2", "Dropped Extension")
     );
     assert!(h.app.extension_install(&window).is_none());
-    h.app.resolve_extension_install("install2".into(), false);
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ResolveInstall {
+            request_id: "install2".into(),
+            accepted: false,
+        });
     assert!(h.app.extension_install(&other).is_none());
 
     for (req, close_kind) in [
