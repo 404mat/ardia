@@ -27,7 +27,7 @@
  namespace extensions {
  
  namespace {
-@@ -140,6 +148,12 @@
+@@ -144,6 +152,12 @@
                          const Extension& extension,
                          std::string* error,
                          ShowPopupCallback callback) {

@@ -135,10 +135,11 @@ The bullets below that name the React Native app describe what it did, for an up
   quitting, only the unload step runs. The closed tab gives up its key when `tab.close` answers: nothing it does
   during its deadlines reaches the app, and the app may open a new tab under the same key at once.
 - The `ac_*` calls of `engine/chromium` build on Windows from the same sources: `series_win.py` makes the Windows
-  build file from the Mac one, applies `ardia-layer-win.patch` (paths from UTF-8, a Mac-only string, and Windows absolute paths, a drive letter
-  or UNC, accepted where the Mac asks for a leading `/`: extension installs, bookmark and password exports) and swaps in
-  Windows stand-ins for the two POSIX-only files (the `ardia` command's control file and the user scripts policy, both
-  off). `engineCall` loads the profile the app names and calls the export by name. `engine/` is not touched.
+  build file from the Mac one and swaps in Windows stand-ins for the POSIX-only files (the `ardia` command's control
+  calls and control file, and the user scripts policy, all off). The shared sources build as they are: paths go through
+  `ardia::PathFromUTF8` (UTF-8 on Windows, the native bytes elsewhere) and `IsAbsolute`, so a drive letter or UNC path is accepted where the Mac asks for a
+  leading `/` (extension installs, bookmark and password exports), and the card prompt string and the password
+  store's partial reads differ behind `#if BUILDFLAG(IS_WIN)`. `engineCall` loads the profile the app names and calls the export by name. `engine/` is not touched.
 - In the app (`packages/expo-windows/src/engine`): `ArdiaWebView` is a view in TypeScript. It opens its tab on mount,
   measures itself and shows the page there, turns the engine's events into page events and parks or closes the tab on
   unmount as `ArdiaTabs` asks. The domain modules (`domains/`) answer `call` as the Mac's Swift tables do, on top of
@@ -457,16 +458,6 @@ The bullets below that name the React Native app describe what it did, for an up
 - A tab opened with no address shows a committed `about:blank` until its first load, which replaces that entry, so
   the first real page reports `canGoBack: false` and Back never leads to a blank page (the Mac's "ahead blank" rule).
   `downloadNavigation`'s `committedUrl` is the tab's last committed page, empty while it has only that opening page.
-- `//ardia/win:probe` is a library that stands in for the app: a plain window that opens tabs, switches, navigates
-  and asks the engine for history, bookmarks and the downloads folder, logging every reply and event. It also loads
-  a page into a tab opened blank and goes Back, exports bookmarks to a Windows path, installs extensions from
-  drive-letter and UNC paths that don't exist (the error must not be "an absolute path required"), asks for
-  extension load health and a search suggestion, and with
-  `ARDIA_PROBE_DOWNLOAD_URL` loads a download into a blank tab and a tab with a page. With `ARDIA_PROBE_COOKIE_URL`
-  (a page that sets a cookie on `?set` and shows its cookies in its title) it sets a cookie in a normal and a private
-  tab, opens a second private tab while the first is open, releases both and reads the cookie from a new private tab
-  and a normal one; with `ARDIA_PROBE_SLOW_DOWNLOAD_URL` it ends a private session while a download in it is running.
-  It proves an engine build with no app.
 - Private windows work as on the Mac. Each private window has its own name (`incognito:<window>@<profile>`); every
   private window of a profile that is open at the same time shares that profile's one off-the-record profile, so
   they share cookies and sign-ins. `profiles.release` (the host verb `profile.release`, sent when a private window
@@ -597,9 +588,9 @@ The Mac's numbers are the targets for Windows, measured from the first engine bu
 
 ## The Linux patches Windows takes (#4107)
 
-`series.py` still refuses a platform set (`linux,win`), and teaching it one moves every key, the Mac's included, so
-`series-win` names each patch with a `take` line instead: Windows applies that `linux` line at its own place in the
-shared series, as a `linux,win` line will. A `take` line changes nothing for the Mac or Linux. The Linux engine key
+Each of these patches' lines in `engine/patches/series` is `linux,win`: Windows applies it at its own place in the
+shared series (`series-win` named them with `take` lines until `series.py` read platform sets, 2026-12-07). A
+`linux,win` line changes nothing for the Mac. The Linux engine key
 does move, for the launch-config split, the widened and gated patches and the changed Linux layer sources
 (`c6e339147f82` on main, `eb14e4729781` here), so Linux needs a new engine; the macOS key is byte for byte
 `origin/main`'s. On the Windows tree (MSI, 2026-11-24) all 24 apply with `git apply`, no

@@ -208,15 +208,3 @@ source_set("launch_switches") {
     "//content/public/common",
   ]
 }
-
-shared_library("probe") {
-  output_name = "ArdiaProbe"
-  sources = [
-    "probe/probe.cc",
-    "public/EngineApi.h",
-  ]
-  libs = [
-    "gdi32.lib",
-    "user32.lib",
-  ]
-}

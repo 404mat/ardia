@@ -291,6 +291,51 @@ cp "$here/../external.h" "$src/shared/external.h"
         (self.tree / 'value').write_text('drift\n')
         self.run_command('check', success=False)
 
+    def test_a_relative_materialize_dir_gets_the_layers_too(self):
+        self.run_command('capture-base')
+        work = self.root / 'work'
+        work.mkdir()
+        result = subprocess.run([sys.executable, str(self.here / 'series.py'), 'materialize', '--platform', 'linux',
+                                 '--cpu', 'x64', '--until', 'engine/linux', 'relative'],
+                                env=self.env, cwd=work, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((work / 'relative/shared/external.h').read_text(), 'replacement header\n')
+        self.assertEqual((work / 'relative/owned/name').read_text(), 'linux')
+        self.assertFalse((self.repo / 'relative').exists())
+
+    def test_a_materialize_dir_through_a_symlink_and_dot_dot_is_where_the_filesystem_puts_it(self):
+        self.run_command('capture-base')
+        (self.root / 'a').mkdir()
+        (self.root / 'b/subdir').mkdir(parents=True)
+        (self.root / 'a/link').symlink_to(self.root / 'b/subdir')
+        self.run_command('materialize', '--until', 'engine/linux', f'{self.root}/a/link/../out')
+        self.assertEqual((self.root / 'b/out/value').read_text(), 'linux\n')
+        self.assertEqual((self.root / 'b/out/shared/external.h').read_text(), 'replacement header\n')
+        self.assertEqual((self.root / 'b/out/owned/name').read_text(), 'linux')
+        self.assertFalse((self.root / 'a/out').exists())
+        (self.root / 'c').mkdir()
+        (self.root / 'c/link').symlink_to(self.tree / 'shared')
+        refused = self.run_command('materialize', '--until', 'engine/linux', f'{self.root}/c/link/../fresh', success=False)
+        self.assertIn('overlaps', refused.stderr)
+        self.assertFalse((self.tree / 'fresh').exists())
+        self.assertFalse((self.root / 'c/fresh').exists())
+
+    def test_a_platform_set_selects_each_platform_it_names(self):
+        (self.here / 'both.patch').write_text('--- a/other\n+++ b/other\n@@ -1 +1 @@\n-base\n+both\n')
+        (self.here / 'win.patch').write_text('--- a/third\n+++ b/third\n@@ -1 +1 @@\n-base\n+win\n')
+        (self.here / 'series').write_text('chromium mac.patch mac\nchromium linux.patch linux\nchromium both.patch mac,linux\n'
+                                          'chromium win.patch linux,win\nlayer engine/mac mac\nlayer engine/linux linux\n')
+        linux = self.run_command('files', platform='linux').stdout
+        mac = self.run_command('files', platform='mac').stdout
+        self.assertIn('chromium both.patch:', linux)
+        self.assertIn('chromium win.patch:', linux)
+        self.assertIn('chromium both.patch:', mac)
+        self.assertNotIn('chromium win.patch:', mac)
+        for selector in ('windows', 'mac,', 'all,linux', 'linux,linux'):
+            (self.here / 'series').write_text(f'chromium mac.patch mac\nchromium linux.patch linux\nchromium both.patch {selector}\n'
+                                              'chromium win.patch win\n')
+            self.assertIn('unknown platform', self.run_command('files', success=False).stderr, selector)
+
     def test_a_patch_added_after_others_that_edit_the_same_file_applies_to_a_tree_holding_them(self):
         (self.tree / 'value').write_text('a\nb\nc\nd\ne\nf\ng\n')
         for unused in ('mac.patch', 'linux.patch'):

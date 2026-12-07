@@ -341,7 +341,7 @@ AC_PROFILE_CALL(ac_extensions_list) {
 
 AC_PROFILE_CALL(ac_extensions_install) {
   const std::string path = call.String("path");
-  if (path.empty() || path[0] != '/') {
+  if (!ardia::PathFromUTF8(path).IsAbsolute()) {
     return call.TakeReply().Error("an absolute path required");
   }
   Profile* profile = call.profile();
@@ -350,7 +350,7 @@ AC_PROFILE_CALL(ac_extensions_install) {
     return call.TakeReply().Error(
         "Extension installation is blocked by policy.");
   }
-  base::FilePath load_path(path);
+  base::FilePath load_path = ardia::PathFromUTF8(path);
   const bool scripts = ardia::NamesScriptsFolder(load_path);
   base::ScopedClosureRunner scripts_install;
   if (scripts) {

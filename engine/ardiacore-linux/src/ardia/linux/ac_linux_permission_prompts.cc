@@ -37,7 +37,7 @@ extern bool (*g_ardia_file_system_restore_prompt)(
     base::OnceCallback<void(permissions::PermissionAction)>& callback,
     content::WebContents* web_contents);
 
-extern int (*g_ardia_linux_permission_tab_shown)(content::WebContents*);
+extern int (*g_ardia_permission_tab_shown)(content::WebContents*);
 
 namespace ardiacore::linux_page_prompts {
 namespace {
@@ -415,7 +415,7 @@ bool AskHostToRestoreFiles(const FileSystemAccessPermissionRequestManager::Reque
 void InstallPermissionPrompts() {
   g_ardia_create_permission_prompt = &CreatePrompt;
   g_ardia_file_system_restore_prompt = &AskHostToRestoreFiles;
-  g_ardia_linux_permission_tab_shown = [](content::WebContents* contents) {
+  g_ardia_permission_tab_shown = [](content::WebContents* contents) {
     const LinuxPromptTab tab = contents ? TabFor(contents) : LinuxPromptTab();
     return tab.window ? tab.shown : -1;
   };
