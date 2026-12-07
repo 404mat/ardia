@@ -84,6 +84,7 @@ def run_with_stub_engine(script, package, root, repo=False):
     if repo:
         (root / package / 'objects').mkdir(parents=True)
         (root / package / 'refs/heads/app/dev.ardia.Ardia/x86_64').mkdir(parents=True)
+        (root / package / 'refs/heads/app/dev.ardia.Ardia/x86_64/stable').write_text('0' * 64 + '\n')
         (root / package / 'config').write_text('[core]\nmode=archive-z2\n')
     else:
         (root / package).write_bytes(b'stand-in')
@@ -127,13 +128,19 @@ class InstallTestScriptTests(unittest.TestCase):
                 self.assertIn(guest, mounts)
                 self.assertNotIn(absent, mounts)
 
-    def test_the_flatpak_test_refuses_a_folder_that_is_not_a_repo(self):
+    def test_the_flatpak_test_refuses_a_folder_without_the_stable_app_ref(self):
         with tempfile.TemporaryDirectory() as scratch:
             empty = pathlib.Path(scratch) / 'empty'
             empty.mkdir()
-            result = subprocess.run(['bash', str(HERE / 'flatpak-install-test.sh'), str(empty)], capture_output=True, text=True, timeout=60)
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn('is not an OSTree repository', result.stderr)
+            no_stable = pathlib.Path(scratch) / 'no-stable'
+            (no_stable / 'objects').mkdir(parents=True)
+            (no_stable / 'refs/heads/app/dev.ardia.Ardia/x86_64').mkdir(parents=True)
+            (no_stable / 'config').write_text('[core]\nmode=archive-z2\n')
+            for folder in (empty, no_stable):
+                with self.subTest(folder.name):
+                    result = subprocess.run(['bash', str(HERE / 'flatpak-install-test.sh'), str(folder)], capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn('is not an OSTree repository with app/dev.ardia.Ardia/x86_64/stable', result.stderr)
 
     def test_the_stub_engine_rejects_a_stray_brace_in_a_container_script(self):
         for name, (package, _) in SCRIPTS.items():

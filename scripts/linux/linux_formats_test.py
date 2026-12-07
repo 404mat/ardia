@@ -58,17 +58,24 @@ class CompressionTest(unittest.TestCase):
 
 
 class FlatpakExportTest(unittest.TestCase):
-    def build(self, scratch, bundle):
-        destination = pathlib.Path(scratch) / ('ardia.flatpak' if bundle else 'repo')
+    def build(self, scratch, bundle, builder_fails=False):
+        destination = pathlib.Path(scratch) / ('ardia.flatpak' if bundle else 'out/repo')
+
+        def flatpak_builder(command):
+            repo = pathlib.Path(next(arg for arg in command if arg.startswith('--repo='))[len('--repo='):])
+            (repo / 'objects').mkdir(parents=True)
+            if builder_fails:
+                raise linux_formats.subprocess.CalledProcessError(1, command)
+
         with mock.patch.dict(linux_formats.os.environ, {'ARDIA_FLATPAK_STATE_DIR': str(pathlib.Path(scratch) / 'state'), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/bus'}), \
                 mock.patch.object(linux_formats.shutil, 'which', return_value='/usr/bin/tool'), \
                 mock.patch.object(linux_formats, 'write_flatpak_manifest', return_value=pathlib.Path(scratch) / 'manifest.json'), \
-                mock.patch.object(linux_formats, 'run_flatpak_builder') as builder, \
+                mock.patch.object(linux_formats, 'run_flatpak_builder', side_effect=flatpak_builder) as builder, \
                 mock.patch.object(linux_formats.subprocess, 'run') as run:
             if bundle:
                 linux_formats.build_flatpak_from_dir(scratch, destination, '0.3.0', work=scratch)
             else:
-                linux_formats.export_flatpak_repo_from_dir(scratch, destination, '0.3.0', work=scratch)
+                linux_formats.export_flatpak_repo_from_dir(scratch, destination, '0.3.0')
         commands = [call.args[0] for call in run.call_args_list]
         return destination, builder.call_args.args[0], commands
 
@@ -82,8 +89,18 @@ class FlatpakExportTest(unittest.TestCase):
     def test_the_ci_repo_export_skips_the_bundle_compression(self):
         with tempfile.TemporaryDirectory() as scratch:
             destination, builder, commands = self.build(scratch, bundle=False)
-            self.assertIn(f'--repo={destination}', builder)
+            repo = pathlib.Path(next(arg for arg in builder if arg.startswith('--repo='))[len('--repo='):])
+            self.assertEqual(repo.parent.parent, destination.parent)
+            self.assertTrue((destination / 'objects').is_dir())
+            self.assertEqual(sorted(path.name for path in destination.parent.iterdir()), ['repo'])
             self.assertFalse([command for command in commands if 'build-bundle' in command])
+
+    def test_a_failed_repo_export_leaves_no_partial_repo(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            with self.assertRaises(linux_formats.subprocess.CalledProcessError):
+                self.build(scratch, bundle=False, builder_fails=True)
+            out = pathlib.Path(scratch) / 'out'
+            self.assertEqual(list(out.iterdir()), [])
 
 
 if __name__ == '__main__':

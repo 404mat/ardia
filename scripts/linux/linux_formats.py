@@ -894,7 +894,7 @@ def build_flatpak_from_source(source, destination, version, work=None, screensho
     bus = [] if os.environ.get('DBUS_SESSION_BUS_ADDRESS') or shutil.which('dbus-run-session') is None else ['dbus-run-session', '--']
     with tempfile.TemporaryDirectory(prefix='ardia-flatpak-', dir=work) as scratch:
         folder = pathlib.Path(scratch)
-        repo = folder / 'repo' if bundle else pathlib.Path(destination)
+        repo = folder / 'repo'
         state_env = os.environ.get('ARDIA_FLATPAK_STATE_DIR')
         state_dir = pathlib.Path(state_env).absolute() if state_env else folder / 'state'
         state_dir.mkdir(parents=True, exist_ok=True)
@@ -910,6 +910,8 @@ def build_flatpak_from_source(source, destination, version, work=None, screensho
             subprocess.run(['flatpak', 'build-bundle', f'--runtime-repo={FLATHUB}', str(repo), str(destination), FLATPAK_ID, 'stable'],
                            check=True, stdout=subprocess.DEVNULL)
             print(f'flatpak build-bundle: done in {time.monotonic() - started:.1f}s', file=sys.stderr)
+        else:
+            os.rename(repo, destination)
     return destination
 
 
@@ -924,9 +926,11 @@ def build_flatpak_from_dir(root, destination, version, work=None, screenshots_re
     return build_flatpak_from_source({'dir': str(root)}, destination, version, work=work, screenshots_ref=screenshots_ref)
 
 
-def export_flatpak_repo_from_dir(root, repo, version, work=None):
+def export_flatpak_repo_from_dir(root, repo, version):
     root = pathlib.Path(root).resolve()
-    return build_flatpak_from_source({'dir': str(root)}, repo, version, work=work, bundle=False)
+    repo = pathlib.Path(repo).absolute()
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    return build_flatpak_from_source({'dir': str(root)}, repo, version, work=repo.parent, bundle=False)
 
 
 def appimage_tools(cache=None):

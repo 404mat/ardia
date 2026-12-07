@@ -548,6 +548,7 @@ jobs:
         timeout-minutes: 40
         env:
           TARBALL_DRM: ${{ steps.drm.outcome }}
+          HAS_LOADER: ${{ steps.build.outputs.has_loader }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/linux"
@@ -560,9 +561,18 @@ jobs:
             timeout -k 1m 25m scripts/linux/rpm-install-test.sh "$out/Ardia-$VERSION-linux-x64.rpm" >"$logs/rpm.log" 2>&1 &
             rpm_pid=$!
           fi
-          flatpak_package="$out/Ardia-$VERSION-linux-x64.flatpak"
-          [ "$RELEASE_MODE" = true ] || flatpak_package="$out/flatpak-repo"
-          if [ -e "$flatpak_package" ]; then
+          flatpak_package="" flatpak_missing=0
+          if [ "$RELEASE_MODE" = true ]; then
+            [ ! -f "$out/Ardia-$VERSION-linux-x64.flatpak" ] || flatpak_package="$out/Ardia-$VERSION-linux-x64.flatpak"
+          elif [ "$HAS_LOADER" = true ]; then
+            if [ -d "$out/flatpak-repo" ]; then
+              flatpak_package="$out/flatpak-repo"
+            else
+              flatpak_missing=1
+              echo "::error::package.py --flatpak-repo left no Flatpak repository at $out/flatpak-repo, so the Flatpak can't be install-tested"
+            fi
+          fi
+          if [ -n "$flatpak_package" ]; then
             flatpak_args=("$flatpak_package")
             flatpak_limit=15m
             if [ "$DRM_CHECK" = true ] && [ "$TARBALL_DRM" = success ]; then
@@ -586,7 +596,7 @@ jobs:
               echo "::endgroup::"
             fi
           done
-          failed=0
+          failed=$flatpak_missing
           if [ "$deb_rc" != 0 ]; then
             if [ "$RELEASE_MODE" = true ]; then
               rm -f "$out/Ardia-$VERSION-linux-x64.deb" "$out/Ardia-$VERSION-linux-x64.deb.sha256"

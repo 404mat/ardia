@@ -39,7 +39,7 @@ page=$(realpath "$(dirname "${BASH_SOURCE[0]}")/widevine-check.html")
 package=$(realpath "$1")
 shift
 if [ -d "$package" ]; then
-  [ -f "$package/config" ] && [ -d "$package/objects" ] && [ -d "$package/refs/heads/app/dev.ardia.Ardia" ] || { echo "flatpak-install-test.sh: $package is not an OSTree repository with dev.ardia.Ardia" >&2; exit 1; }
+  [ -f "$package/config" ] && [ -d "$package/objects" ] && [ -f "$package/refs/heads/app/dev.ardia.Ardia/x86_64/stable" ] || { echo "flatpak-install-test.sh: $package is not an OSTree repository with app/dev.ardia.Ardia/x86_64/stable" >&2; exit 1; }
   package_mount="$package:/pkg/ardia-repo:ro"
 elif [ -f "$package" ]; then
   package_mount="$package:/pkg/ardia.flatpak:ro"
