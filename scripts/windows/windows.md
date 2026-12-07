@@ -457,16 +457,6 @@ The bullets below that name the React Native app describe what it did, for an up
 - A tab opened with no address shows a committed `about:blank` until its first load, which replaces that entry, so
   the first real page reports `canGoBack: false` and Back never leads to a blank page (the Mac's "ahead blank" rule).
   `downloadNavigation`'s `committedUrl` is the tab's last committed page, empty while it has only that opening page.
-- `//ardia/win:probe` is a library that stands in for the app: a plain window that opens tabs, switches, navigates
-  and asks the engine for history, bookmarks and the downloads folder, logging every reply and event. It also loads
-  a page into a tab opened blank and goes Back, exports bookmarks to a Windows path, installs extensions from
-  drive-letter and UNC paths that don't exist (the error must not be "an absolute path required"), asks for
-  extension load health and a search suggestion, and with
-  `ARDIA_PROBE_DOWNLOAD_URL` loads a download into a blank tab and a tab with a page. With `ARDIA_PROBE_COOKIE_URL`
-  (a page that sets a cookie on `?set` and shows its cookies in its title) it sets a cookie in a normal and a private
-  tab, opens a second private tab while the first is open, releases both and reads the cookie from a new private tab
-  and a normal one; with `ARDIA_PROBE_SLOW_DOWNLOAD_URL` it ends a private session while a download in it is running.
-  It proves an engine build with no app.
 - Private windows work as on the Mac. Each private window has its own name (`incognito:<window>@<profile>`); every
   private window of a profile that is open at the same time shares that profile's one off-the-record profile, so
   they share cookies and sign-ins. `profiles.release` (the host verb `profile.release`, sent when a private window
