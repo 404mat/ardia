@@ -224,7 +224,16 @@ mod platform {
     unsafe impl Send for FolderWatcher {}
     unsafe impl Sync for FolderWatcher {}
 
-    type Job = Box<dyn FnOnce(&Inner) + Send>;
+    #[derive(Clone, Copy)]
+    struct Info(*const Inner);
+
+    impl Info {
+        fn inner<'a>(self) -> &'a Inner {
+            unsafe { &*self.0 }
+        }
+    }
+
+    type Job = Box<dyn FnOnce(Info) + Send>;
 
     struct Posted {
         inner: *const Inner,
@@ -244,8 +253,8 @@ mod platform {
 
     extern "C" fn run_posted(context: *mut c_void) {
         let posted = unsafe { Box::from_raw(context as *mut Posted) };
-        let inner = unsafe { &*posted.inner };
-        on_queue(|| (posted.job)(inner));
+        let info = Info(posted.inner);
+        on_queue(|| (posted.job)(info));
     }
 
     extern "C" fn release_inner(context: *mut c_void) {
@@ -272,7 +281,8 @@ mod platform {
         if info.is_null() || paths.is_null() {
             return;
         }
-        let inner = unsafe { &*(info as *const Inner) };
+        let info = Info(info as *const Inner);
+        let inner = info.inner();
         let paths = paths as *const *const c_char;
         let changed: Vec<_> = (0..count)
             .filter_map(|i| {
@@ -315,7 +325,7 @@ mod platform {
                     .map(|r| (&r.real, &r.stream))
                     .eq(state.roots.iter().map(|r| (&r.real, &r.stream)));
                 let asked_at = unsafe { FSEventsGetCurrentEventId() };
-                if !same && restart(inner, &mut state, &next, asked_at) {
+                if !same && restart(info, &mut state, &next, asked_at) {
                     state.roots = next;
                 }
             }
@@ -366,7 +376,8 @@ mod platform {
         stop_stream(state);
     }
 
-    fn restart(inner: &Inner, state: &mut State, roots: &[Root], asked_at: u64) -> bool {
+    fn restart(info: Info, state: &mut State, roots: &[Root], asked_at: u64) -> bool {
+        let inner = info.inner();
         if state.closed {
             return false;
         }
@@ -397,7 +408,7 @@ mod platform {
         let array = NSArray::from_retained_slice(&names);
         let mut context = Context {
             version: 0,
-            info: inner as *const Inner as *mut c_void,
+            info: info.0 as *mut c_void,
             retain: Some(retain_info),
             release: Some(release_info),
             copy_description: std::ptr::null(),
@@ -455,7 +466,7 @@ mod platform {
             }
         }
 
-        fn post(&self, wait: bool, job: impl FnOnce(&Inner) + Send + 'static) {
+        fn post(&self, wait: bool, job: impl FnOnce(Info) + Send + 'static) {
             let inner = unsafe { &*self.inner };
             if inner.queue == 0 {
                 return;
@@ -495,15 +506,15 @@ mod platform {
 
         pub fn watch(&self, paths: Vec<String>) {
             let asked_at = unsafe { FSEventsGetCurrentEventId() };
-            self.post(false, move |inner| {
+            self.post(false, move |info| {
                 let next: Vec<Root> = paths.into_iter().map(Root::new).collect();
-                let mut state = inner.state.lock();
+                let mut state = info.inner().state.lock();
                 let same = next
                     .iter()
                     .map(|r| (&r.real, &r.stream))
                     .eq(state.roots.iter().map(|r| (&r.real, &r.stream)));
                 let missing = state.stream == 0 && !next.is_empty();
-                if (same && !missing) || restart(inner, &mut state, &next, asked_at) {
+                if (same && !missing) || restart(info, &mut state, &next, asked_at) {
                     state.roots = next;
                 }
             });
@@ -511,8 +522,8 @@ mod platform {
 
         pub fn rearm(&self) {
             let asked_at = unsafe { FSEventsGetCurrentEventId() };
-            self.post(false, move |inner| {
-                let mut state = inner.state.lock();
+            self.post(false, move |info| {
+                let mut state = info.inner().state.lock();
                 if state.roots.is_empty() {
                     return;
                 }
@@ -521,7 +532,7 @@ mod platform {
                     .iter()
                     .map(|r| Root::new(r.watched.clone()))
                     .collect();
-                if restart(inner, &mut state, &next, asked_at) {
+                if restart(info, &mut state, &next, asked_at) {
                     state.roots = next;
                 } else {
                     stop_stream(&mut state);
@@ -530,8 +541,8 @@ mod platform {
         }
 
         pub fn stop(&self) {
-            self.post(true, |inner| {
-                let mut state = inner.state.lock();
+            self.post(true, |info| {
+                let mut state = info.inner().state.lock();
                 state.roots.clear();
                 stop_stream(&mut state);
             });
@@ -544,9 +555,9 @@ mod platform {
         pub fn watching(&self) -> bool {
             let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let out = seen.clone();
-            self.post(true, move |inner| {
+            self.post(true, move |info| {
                 out.store(
-                    inner.state.lock().stream != 0,
+                    info.inner().state.lock().stream != 0,
                     std::sync::atomic::Ordering::Release,
                 )
             });
@@ -572,7 +583,7 @@ mod platform {
                     )
                 };
             } else {
-                self.post(true, |inner| close(&mut inner.state.lock()));
+                self.post(true, |info| close(&mut info.inner().state.lock()));
                 drop(unsafe { Arc::from_raw(self.inner) });
             }
             unsafe { dispatch_release(queue as *mut c_void) };
@@ -1436,13 +1447,15 @@ mod tests {
                 }
             }
         });
-        let mut counters = Vec::new();
+        let mut torn_down = Vec::new();
         for round in 0..64u32 {
-            let (watcher, _rx, _) = channel_watcher(&folder);
+            let (watcher, rx, _) = channel_watcher(&folder);
             let watcher = Arc::new(watcher);
-            counters.push(watcher.live_streams());
+            let streams = watcher.live_streams();
             watcher.watch(vec![watched.clone()]);
+            assert!(watcher.watching(), "round {round} never started a stream");
             if round.is_multiple_of(2) {
+                let release = watcher.hold_queue();
                 let last = Arc::clone(&watcher);
                 let again = watched.clone();
                 watcher.on_its_queue(move || {
@@ -1450,19 +1463,34 @@ mod tests {
                     last.rearm();
                     drop(last);
                 });
+                drop(watcher);
+                release.send(()).unwrap();
             } else {
                 watcher.rearm();
+                drop(watcher);
             }
-            drop(watcher);
+            torn_down.push((round, rx, streams));
         }
-        std::thread::sleep(Duration::from_secs(1));
+        for (round, rx, streams) in torn_down {
+            let deadline = std::time::Instant::now() + EVENT_CEILING;
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                match rx.recv_timeout(left) {
+                    Ok(_) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        panic!("round {round}'s change handler outlived its watcher")
+                    }
+                }
+            }
+            assert_eq!(
+                streams.load(std::sync::atomic::Ordering::Acquire),
+                0,
+                "round {round}'s stream outlived its watcher"
+            );
+        }
         writer_stop.store(true, std::sync::atomic::Ordering::Release);
         writer.join().unwrap();
-        let live: usize = counters
-            .iter()
-            .map(|c| c.load(std::sync::atomic::Ordering::Acquire))
-            .sum();
-        assert_eq!(live, 0, "streams outlived their watchers");
     }
 
     #[cfg(not(target_os = "macos"))]
