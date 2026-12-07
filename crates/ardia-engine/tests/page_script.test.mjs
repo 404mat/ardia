@@ -1293,27 +1293,75 @@ test("a focused text field that turns into a password field still gets the revea
   assert.equal(eye.host.style.display, "block");
 });
 
-test("a page replacing addEventListener can't keep a revealed password from being hidden again on submit or pagehide", () => {
+const PAGE_LISTENER_OVERRIDES = {
+  "window's own methods": "addEventListener = function () {}; removeEventListener = function () {};",
+  "Window.prototype": `
+    class Window extends EventTarget {}
+    globalThis.Window = Window;
+    Object.setPrototypeOf(globalThis, Window.prototype);
+    delete globalThis.addEventListener;
+    delete globalThis.removeEventListener;
+    Window.prototype.addEventListener = function () {};
+    Window.prototype.removeEventListener = function () {};
+  `,
+};
+
+for (const [style, windowOverride] of Object.entries(PAGE_LISTENER_OVERRIDES))
+  test(`a page replacing addEventListener on Document.prototype and ${style} can't keep a revealed password from being hidden again`, () => {
+    const env = loadPageScript();
+    const eye = vm.runInContext(EYE_PAGE, env.context);
+    vm.runInContext(`Document.prototype.addEventListener = function () {}; Document.prototype.removeEventListener = function () {}; ${windowOverride}`, env.context);
+    assert.equal(typeof vm.runInContext("window.addEventListener", env.context), "function");
+    const input = vm.runInContext("new HTMLInputElement()", env.context);
+    input.type = "password";
+    env.document.activeElement = input;
+    env.document.dispatchEvent(new env.sandbox.Event("focusin", { target: input }));
+    typeIntoFocused(env, input, "hunter2");
+    eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
+    assert.equal(input.type, "text", "the eye revealed the password");
+    const form = new env.sandbox.HTMLElement({ localName: "form" });
+    env.dispatchAlong([env.sandbox, env.document, form], new env.sandbox.Event("submit", { target: form }));
+    assert.equal(input.type, "password", "submitting hides it again");
+    eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
+    assert.equal(input.type, "text", "the eye revealed the password again");
+    env.sandbox.dispatchEvent(new env.sandbox.Event("pagehide", { target: env.sandbox }));
+    assert.equal(input.type, "password", "leaving the page hides it again");
+    eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
+    env.document.activeElement = null;
+    env.document.dispatchEvent(new env.sandbox.Event("focusout", { target: input }));
+    env.flushTimers();
+    assert.equal(input.type, "password", "focus leaving the field hides it again");
+  });
+
+test("an eye shown for a field the page swapped back to a password while focus moved still hides on focus loss", () => {
   const env = loadPageScript();
   const eye = vm.runInContext(EYE_PAGE, env.context);
-  vm.runInContext(
-    "Document.prototype.addEventListener = function () {}; Document.prototype.removeEventListener = function () {}; addEventListener = function () {}; removeEventListener = function () {};",
-    env.context,
-  );
-  const input = vm.runInContext("new HTMLInputElement()", env.context);
-  input.type = "password";
-  env.document.activeElement = input;
-  env.document.dispatchEvent(new env.sandbox.Event("focusin", { target: input }));
-  typeIntoFocused(env, input, "hunter2");
+  const p = vm.runInContext("new HTMLInputElement()", env.context);
+  const q = vm.runInContext("new HTMLInputElement()", env.context);
+  p.type = "password";
+  q.type = "password";
+  const focus = (el) => {
+    env.document.activeElement = el;
+    env.document.dispatchEvent(new env.sandbox.Event("focusin", { target: el }));
+  };
+  const blur = (el) => env.document.dispatchEvent(new env.sandbox.Event("focusout", { target: el }));
+  focus(p);
+  typeIntoFocused(env, p, "secret");
+  blur(p);
+  focus(q);
+  env.flushTimers();
+  p.type = "text";
+  blur(q);
+  focus(p);
+  p.type = "password";
+  env.flushTimers();
+  assert.equal(eye.host.style.display, "block", "the eye shows for the field");
   eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
-  assert.equal(input.type, "text", "the eye revealed the password");
-  const form = new env.sandbox.HTMLElement({ localName: "form" });
-  env.dispatchAlong([env.sandbox, env.document, form], new env.sandbox.Event("submit", { target: form }));
-  assert.equal(input.type, "password", "submitting hides it again");
-  eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
-  assert.equal(input.type, "text", "the eye revealed the password again");
-  env.sandbox.dispatchEvent(new env.sandbox.Event("pagehide", { target: env.sandbox }));
-  assert.equal(input.type, "password", "leaving the page hides it again");
+  assert.equal(p.type, "text", "the eye revealed the password");
+  env.document.activeElement = null;
+  blur(p);
+  env.flushTimers();
+  assert.equal(p.type, "password", "focus leaving the field hides it again");
 });
 
 test("a link clicked through a borrowed HTMLElement.prototype.click still reports the tab it opens", () => {

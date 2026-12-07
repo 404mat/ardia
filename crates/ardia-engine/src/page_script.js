@@ -1226,6 +1226,7 @@
       return;
     }
     if (eyeField !== el && hasOwnToggle(el)) return hideEye();
+    setEyeListeners(true);
     ensureEye();
     eyeField = el;
     eyeHost.style.display = "block";
