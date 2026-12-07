@@ -426,3 +426,223 @@ test("hasLoginFormScript counts displayed disabled password inputs on both Andro
     assert.equal(run({ disabled: true, visibility: "collapse" }), false, `${label}: visibility collapse disabled password input`);
   }
 });
+
+function iosTrackerEnv({ protocol = "https:", origin = "https://shop.example", action = null } = {}) {
+  const reports = [];
+  const timeouts = [];
+  const docListeners = {};
+  const winListeners = {};
+  class Node {}
+  class Element extends Node {
+    constructor() {
+      super();
+      this.parentElement = null;
+      this.hidden = false;
+      this.inert = false;
+      this._attrs = {};
+    }
+    getAttribute(name) {
+      return this._attrs[name] ?? null;
+    }
+  }
+  class HTMLIFrameElement extends Element {}
+  class HTMLFormElement extends Element {
+    constructor(formAction) {
+      super();
+      if (formAction !== null) this._attrs.action = formAction;
+      this._elements = [];
+    }
+  }
+  const values = new WeakMap();
+  class HTMLInputElement extends Element {
+    constructor(type, { form = null, autocomplete = "" } = {}) {
+      super();
+      this.type = type;
+      this.form = form;
+      this.disabled = false;
+      this.readOnly = false;
+      this._connected = true;
+      this._ownerDocument = null;
+      this._autocomplete = autocomplete;
+      values.set(this, "");
+      if (form) form._elements.push(this);
+    }
+    get autocomplete() {
+      return this._autocomplete;
+    }
+    get isConnected() {
+      return this._connected;
+    }
+    get ownerDocument() {
+      return this._ownerDocument;
+    }
+    getRootNode() {
+      return this._ownerDocument;
+    }
+    matches() {
+      return false;
+    }
+    getBoundingClientRect() {
+      return { width: 120, height: 32 };
+    }
+    getClientRects() {
+      return [{}];
+    }
+    cloneNode() {
+      const copy = new HTMLInputElement(this.type);
+      copy._ownerDocument = this._ownerDocument;
+      return copy;
+    }
+  }
+  Object.defineProperty(Node.prototype, "isConnected", {
+    get() {
+      return this._connected;
+    },
+    configurable: true,
+  });
+  Object.defineProperty(Node.prototype, "ownerDocument", {
+    get() {
+      return this._ownerDocument;
+    },
+    configurable: true,
+  });
+  Object.defineProperty(HTMLInputElement.prototype, "value", {
+    get() {
+      return values.get(this);
+    },
+    set(v) {
+      values.set(this, v);
+    },
+    configurable: true,
+  });
+  Object.defineProperty(HTMLFormElement.prototype, "elements", {
+    get() {
+      return this._elements;
+    },
+    configurable: true,
+  });
+  const form = new HTMLFormElement(action);
+  const username = new HTMLInputElement("email", { form });
+  const password = new HTMLInputElement("password", { form });
+  const search = new HTMLInputElement("text");
+  const allInputs = [username, password, search];
+  const document = {
+    body: new Element(),
+    documentElement: new Element(),
+    activeElement: null,
+    baseURI: `${origin}/login`,
+    querySelectorAll: (selector) => {
+      if (selector === "input") return allInputs;
+      if (selector === "button[formaction], input[formaction]") return [];
+      if (selector.includes("password")) return [password];
+      return [];
+    },
+    addEventListener: (type, fn) => {
+      (docListeners[type] ??= []).push(fn);
+    },
+  };
+  document.activeElement = document.body;
+  form._ownerDocument = document;
+  form._connected = true;
+  for (const input of allInputs) input._ownerDocument = document;
+  const window = {
+    addEventListener: (type, fn) => {
+      (winListeners[type] ??= []).push(fn);
+    },
+    document,
+    location: { protocol, origin, href: `${origin}/login` },
+    origin,
+    Node,
+    Element,
+    HTMLIFrameElement,
+    HTMLInputElement,
+    HTMLFormElement,
+    TextEncoder,
+    Uint8Array,
+    Array,
+    Object,
+    JSON,
+    URL,
+    Event: class Event {
+      constructor(type, opts = {}) {
+        this.type = type;
+        Object.assign(this, opts);
+      }
+    },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    performance: { now: () => 0 },
+    crypto: { getRandomValues: (a) => a },
+    setTimeout: (fn) => {
+      timeouts.push(fn);
+      return timeouts.length;
+    },
+    webkit: {
+      messageHandlers: {
+        ardiaLoginReport: {
+          postMessage: (msg) => reports.push({ ...msg }),
+        },
+      },
+    },
+  };
+  window.window = window;
+  window.top = window;
+  const context = vm.createContext(window);
+  vm.runInContext(iosTrackerScript, context);
+  const fireDoc = (type, event) => {
+    for (const fn of docListeners[type] ?? []) fn(event);
+  };
+  const fireWin = (type, event) => {
+    for (const fn of winListeners[type] ?? []) fn(event);
+  };
+  const flushTimeouts = () => {
+    while (timeouts.length > 0) timeouts.shift()();
+  };
+  return { reports, document, username, password, search, HTMLIFrameElement, fireDoc, fireWin, flushTimeouts };
+}
+
+test("ios tracker reports focus and blur only for trusted HTTPS fillable login fields", () => {
+  const env = iosTrackerEnv();
+  env.document.activeElement = env.username;
+  env.fireDoc("focusin", { target: env.username, isTrusted: false });
+  assert.deepEqual(env.reports, []);
+
+  env.fireDoc("focusin", { target: env.username, isTrusted: true });
+  assert.deepEqual(env.reports, [{ kind: "focus" }]);
+
+  env.document.activeElement = env.password;
+  env.fireDoc("focusout", { target: env.username, isTrusted: true });
+  env.flushTimeouts();
+  assert.deepEqual(env.reports, [{ kind: "focus" }]);
+
+  env.document.activeElement = env.search;
+  env.fireDoc("focusin", { target: env.search, isTrusted: true });
+  assert.deepEqual(env.reports, [{ kind: "focus" }, { kind: "blur" }]);
+
+  env.document.activeElement = env.password;
+  env.fireDoc("focusin", { target: env.password, isTrusted: true });
+  env.document.activeElement = env.document.body;
+  env.fireDoc("focusout", { target: env.password, isTrusted: true });
+  env.flushTimeouts();
+  assert.deepEqual(env.reports, [{ kind: "focus" }, { kind: "blur" }, { kind: "focus" }, { kind: "blur" }]);
+
+  env.document.activeElement = env.username;
+  env.fireDoc("focusin", { target: env.username, isTrusted: true });
+  env.document.activeElement = new env.HTMLIFrameElement();
+  env.fireWin("blur", {});
+  assert.deepEqual(env.reports.slice(-2), [{ kind: "focus" }, { kind: "blur" }]);
+
+  env.document.activeElement = env.username;
+  env.fireDoc("focusin", { target: env.username, isTrusted: true });
+  env.fireWin("pagehide", {});
+  assert.deepEqual(env.reports.slice(-2), [{ kind: "focus" }, { kind: "blur" }]);
+
+  const httpEnv = iosTrackerEnv({ protocol: "http:", origin: "http://shop.example" });
+  httpEnv.document.activeElement = httpEnv.username;
+  httpEnv.fireDoc("focusin", { target: httpEnv.username, isTrusted: true });
+  assert.deepEqual(httpEnv.reports, []);
+
+  const crossOriginForm = iosTrackerEnv({ action: "https://evil.example/login" });
+  crossOriginForm.document.activeElement = crossOriginForm.username;
+  crossOriginForm.fireDoc("focusin", { target: crossOriginForm.username, isTrusted: true });
+  assert.deepEqual(crossOriginForm.reports, []);
+});

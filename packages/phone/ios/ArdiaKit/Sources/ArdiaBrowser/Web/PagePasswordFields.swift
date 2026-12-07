@@ -6,6 +6,7 @@ public enum PagePasswordFields {
   public static let world = WKContentWorld.world(name: "ArdiaPasswordFields")
   public static let reportHandler = "ardiaLoginReport"
   public static var onReport: (@MainActor (_ webView: WKWebView, _ sender: String, _ body: Any) -> Void)?
+  public static var onFocusReport: (@MainActor (_ webView: WKWebView, _ sender: String, _ body: Any) -> Void)?
   private static let reporting = NSHashTable<WKUserContentController>.weakObjects()
 
   public static func install(on controller: WKUserContentController) {
@@ -90,7 +91,12 @@ public enum PagePasswordFields {
   (() => {
     if (window.top !== window || Object.getOwnPropertyDescriptor(globalThis, "__ardiaPasswordFields")) return;
     const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    const postReport = globalThis.webkit?.messageHandlers?.ardiaLoginReport;
+    const report = message => {
+      try { postReport?.postMessage(message); } catch {}
+    };
     let focused = null;
+    let offered = null;
     let pending = null;
     const autocomplete = node => node.autocomplete.toLowerCase().split(/\s+/);
     const editable = node => {
@@ -140,14 +146,46 @@ public enum PagePasswordFields {
       if (usernames.length !== 1 || passwords.length !== 1 || node !== usernames[0] && node !== passwords[0]) return null;
       return { username: usernames[0], password: passwords[0], form: node.form };
     };
+    const reportFocus = fields => {
+      const hasOffer = fields !== null;
+      const hadOffer = offered !== null;
+      offered = fields;
+      if (hasOffer) {
+        report({ kind: "focus" });
+      } else if (hadOffer) {
+        report({ kind: "blur" });
+      }
+    };
     document.addEventListener("focusin", event => {
       if (!event.isTrusted) return;
       focused = field(event.target) ? event.target : null;
+      if (!focused || location.protocol !== "https:") return reportFocus(null);
+      const fields = pair(focused);
+      if (!fields || destination(fields.form, location.origin) === null) return reportFocus(null);
+      reportFocus(fields);
+    }, true);
+    document.addEventListener("focusout", event => {
+      if (!event.isTrusted || !offered) return;
+      const current = offered;
+      if (event.target !== current.username && event.target !== current.password) return;
+      setTimeout(() => {
+        if (offered !== current) return;
+        const active = document.activeElement;
+        if (active === current.username || active === current.password) return;
+        reportFocus(null);
+      }, 0);
     }, true);
     window.addEventListener("blur", () => {
-      if (document.activeElement instanceof HTMLIFrameElement) focused = null;
+      if (document.activeElement instanceof HTMLIFrameElement) {
+        focused = null;
+        reportFocus(null);
+      }
     }, true);
-    window.addEventListener("pagehide", () => { pending = null; focused = null; }, true);
+    window.addEventListener("pagehide", () => {
+      pending = null;
+      focused = null;
+      reportFocus(null);
+    }, true);
     const prepare = (origin, nonce) => {
       pending = null;
       if (!safeOrigin(origin) || typeof nonce !== "string" || nonce.length !== 36) return false;
@@ -179,6 +217,7 @@ public enum PagePasswordFields {
         input.dispatchEvent(new Event("input", { bubbles: true }));
         input.dispatchEvent(new Event("change", { bubbles: true }));
       }
+      offered = null;
       return saved.username.isConnected && saved.password.isConnected && value.get.call(saved.username) === username && value.get.call(saved.password) === password;
     };
     const clear = nonce => { if (pending?.nonce === nonce) pending = null; };
@@ -186,7 +225,6 @@ public enum PagePasswordFields {
     const ownerDocument = Object.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get;
     const formControls = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get;
     const encoder = new TextEncoder();
-    const postReport = globalThis.webkit?.messageHandlers?.ardiaLoginReport;
     let armed = null;
     let reported = null;
     let watching = null;
@@ -203,9 +241,6 @@ public enum PagePasswordFields {
       return bytes;
     };
     const refusedInUsername = /(?!\u200d)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}\p{Cn}]/u;
-    const report = message => {
-      try { postReport?.postMessage(message); } catch {}
-    };
     const controlsOf = form => {
       if (form === null) {
         const inputs = document.querySelectorAll("input");
@@ -274,7 +309,12 @@ final class PageLoginReports: NSObject, WKScriptMessageHandler {
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     let sender = message.frameInfo.securityOrigin
     guard message.frameInfo.isMainFrame, message.world.name == PagePasswordFields.world.name, let webView = message.webView, sender.protocol == "https" else { return }
-    PagePasswordFields.onReport?(webView, "https://\(sender.host)\(sender.port == 0 ? "" : ":\(sender.port)")", message.body)
+    let origin = "https://\(sender.host)\(sender.port == 0 ? "" : ":\(sender.port)")"
+    if let fields = message.body as? [String: Any], let kind = fields["kind"] as? String, kind == "focus" || kind == "blur" {
+      PagePasswordFields.onFocusReport?(webView, origin, message.body)
+      return
+    }
+    PagePasswordFields.onReport?(webView, origin, message.body)
   }
 }
 

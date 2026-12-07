@@ -7098,11 +7098,12 @@ active and resigns. Keys, the phrase's entropy and sealed bytes stay in Swift; o
 #### Passwords on iPhone
 
 The iPhone fills synced Mac passwords only inside Ardia (#5700). Turn on **Fill Passwords from Your Mac** in
-Settings › Passwords, focus a username or current-password field, and choose **Fill Password** in the page menu.
-Ardia lists the logins for that exact HTTPS origin and asks for Face ID or the passcode before opening the chosen
-password. Normal and Incognito tabs use the same native path with their existing separate WebView data stores.
-There is no credential-provider extension or system AutoFill setting to enable. After you sign in, Ardia offers to
-save a new password or update a changed one, and the saved login syncs to the Mac (#5702, below).
+Settings › Passwords and focus a username or current-password field on a matching HTTPS site. Ardia surfaces a
+compact Liquid Glass password pill right above the keyboard inside the tab (or you can choose **Fill Password** in
+the page menu), lists only logins for that exact HTTPS origin, and asks for Face ID or the passcode before opening
+the chosen password. Normal and Incognito tabs use the same native path with their existing separate WebView data
+stores. There is no credential-provider extension or system AutoFill setting to enable. After you sign in, Ardia
+offers to save a new password or update a changed one, and the saved login syncs to the Mac (#5702, below).
 
 - **Storage.** The existing sealed mirror and sync lifecycle remain. `LoginFiles.shared` uses the app's private
   `Application Support/Ardia/InAppLogins` directory for `index`, `off`, `enabled` and `vault.lock`.
@@ -7153,6 +7154,18 @@ save a new password or update a changed one, and the saved login syncs to the Ma
   ambiguous forms and downgraded or cross-origin form destinations are refused. Documents with more than 2,000
   inputs or form-destination overrides are refused. `pagehide` clears the binding.
   The script writes through the native input setter, sends input/change events and never submits the form.
+- **Keyboard suggestion pill.** Inside the `ArdiaPasswordFields` isolated world, trusted `focusin` on an unambiguous
+  editable username/password pair with a safe same-origin HTTPS form destination posts `{kind:"focus"}` to
+  `ardiaLoginReport`; moving focus elsewhere, blurring into an iframe, or `pagehide` posts `{kind:"blur"}`. Native
+  (`PageLoginOffers`) verifies the main frame, isolated world, HTTPS sender origin matching the committed URL, live
+  `PhoneLoginSession`, foreground active scene and page binding, and rate-limits focus reports to 20 per 10 s per tab
+  and document (`LoginFocusBudget`). When exact-origin logins exist, `PageView` pins a native `PageLoginOfferButton`
+  capsule directly above the keyboard (`KeyboardVisibilityRules.offerPillFrame`): a single match shows the username
+  for one-tap fill (`fillsSuggestion`), while multiple matches show a compact `UIMenu` (`fillsList`, up to 8 rows
+  with an "All Passwords…" escape hatch into the searchable `PageLoginPicker`). Every tap still runs the full
+  `PagePasswordAttempt` preflight, Face ID/passcode authentication and `LoginsFill.complete` verification before
+  committing. Keyboard hide, navigation, tab switch, parking, pinch, backgrounding or a session change clears the
+  pill immediately.
 - **Authentication and handoff.** A native picker uses `LoginPicker.rows` for the exact origin, including its
   nondefault port, with at most 500 rows and a search capped at 200 characters. One attempt-scoped `LAContext`
   evaluates `.deviceOwnerAuthentication`; the same authenticated
