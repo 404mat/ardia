@@ -28,7 +28,7 @@ def agreed_times(receipts):
     for path, first in receipts[0].items():
         entries = [receipt.get(path) for receipt in receipts]
         if all(entry and entry[0] == first[0] for entry in entries):
-            agreed[path] = [first[0], min(entry[1] for entry in entries)]
+            agreed[path] = [first[0], max(entry[1] for entry in entries)]
     return agreed
 
 

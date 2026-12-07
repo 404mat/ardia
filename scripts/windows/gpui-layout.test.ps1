@@ -68,6 +68,15 @@ try {
   Remove-Item -LiteralPath (Join-Path $good "ArdiaApp.dll") -Force
   Check "missing ArdiaApp.dll fails layout check" 1 (Get-GpuiLayoutProblems $good).Count
 
+  $testCopy = New-GpuiTestCopy $good (Join-Path $scratch "test-copy")
+  Check "a test copy carries the test-build marker" $true (Test-Path -LiteralPath (Join-Path $testCopy $GpuiLayout.TestMarker) -PathType Leaf)
+  Check "the shippable source stays unmarked" 0 (Find-TestMarkers $good).Count
+  Check "a test copy holds every file of the source" "stub" ([System.IO.File]::ReadAllText((Join-Path $testCopy "Ardia.exe")))
+  Check "a test copy keeps nested folders" "{}" ([System.IO.File]::ReadAllText((Join-Path $testCopy "Resources\Extensions\ublock\manifest.json")))
+  Check "a test copy passes the test-build layout check" 0 (Get-GpuiLayoutProblems $testCopy -AllowTestBuild).Count
+  Check "a test copy fails the shippable layout check" 1 (Get-GpuiLayoutProblems $testCopy).Count
+  Check-Throws "a test copy never reuses an existing folder" "already exists" { New-GpuiTestCopy $good $testCopy }
+
   $missingExe = Join-Path $scratch "no-exe"
   New-Item -ItemType Directory -Force -Path $missingExe | Out-Null
   Check-Throws "make-installer refuses folder without Ardia.exe" "no Ardia\.exe" {

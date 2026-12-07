@@ -788,9 +788,19 @@ class CacheTimeAgreementTest(unittest.TestCase):
     def test_a_source_keeps_a_cached_time_only_when_every_target_dir_built_the_same_blob(self):
         pr_target = {"a.rs": ["pr blob", 300], "b.rs": ["same", 500], "c.rs": ["same", 100]}
         main_clippy = {"a.rs": ["main blob", 900], "b.rs": ["same", 200], "d.rs": ["only here", 50]}
-        self.assertEqual(self.cache.agreed_times([pr_target, main_clippy]), {"b.rs": ["same", 200]})
+        self.assertEqual(self.cache.agreed_times([pr_target, main_clippy]), {"b.rs": ["same", 500]})
         self.assertEqual(self.cache.agreed_times([pr_target]), pr_target)
         self.assertEqual(self.cache.agreed_times([]), {})
+
+    def test_a_crate_one_scoped_build_skipped_is_rebuilt_not_reused(self):
+        stale_clippy_artifact = 400
+        pr_target = {"crates/ui/src/lib.rs": ["blob", 300]}
+        clippy_target = {"crates/ui/src/lib.rs": ["blob", 450]}
+        stamped = self.cache.agreed_times([pr_target, clippy_target])["crates/ui/src/lib.rs"][1]
+        cargo_reuses = stamped <= stale_clippy_artifact
+        self.assertFalse(cargo_reuses, "the clippy target kept an artifact older than the source it recorded, so Cargo must rebuild it")
+        for receipt in (pr_target, clippy_target):
+            self.assertGreaterEqual(stamped, receipt["crates/ui/src/lib.rs"][1], "no target dir sees a source older than its own receipt says")
 
     def test_a_missing_receipt_restores_nothing(self):
         with tempfile.TemporaryDirectory() as directory:

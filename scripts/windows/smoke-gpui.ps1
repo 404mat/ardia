@@ -16,6 +16,11 @@ if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $exe) "ardia-plu
 
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $outRoot = (Resolve-Path -LiteralPath $Out).Path
+if (-not $NoFeatures) {
+  . (Join-Path $PSScriptRoot "gpui-layout.ps1")
+  $testCopy = New-GpuiTestCopy (Split-Path -Parent $exe) (Join-Path $outRoot "test-build")
+  $exe = Join-Path $testCopy "Ardia.exe"
+}
 $dataDir = Join-Path $outRoot "scratch-data"
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 

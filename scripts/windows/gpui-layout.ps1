@@ -162,6 +162,26 @@ function Find-TestMarkers([string]$root) {
   return @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -Filter $GpuiLayout.TestMarker -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 }
 
+function New-GpuiTestCopy([string]$Source, [string]$Destination) {
+  $sourceRoot = (Resolve-Path -LiteralPath $Source).Path.TrimEnd('\', '/')
+  if (Test-Path -LiteralPath $Destination) { throw "'$Destination' already exists, so it can't become a fresh test copy" }
+  New-Item -ItemType Directory -Path $Destination | Out-Null
+  $copyRoot = (Resolve-Path -LiteralPath $Destination).Path.TrimEnd('\', '/')
+  foreach ($folder in Get-ChildItem -LiteralPath $sourceRoot -Recurse -Directory -Force) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $copyRoot $folder.FullName.Substring($sourceRoot.Length).TrimStart('\', '/')) | Out-Null
+  }
+  foreach ($file in Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Force) {
+    $target = Join-Path $copyRoot $file.FullName.Substring($sourceRoot.Length).TrimStart('\', '/')
+    try {
+      New-Item -ItemType HardLink -Path $target -Target $file.FullName -ErrorAction Stop | Out-Null
+    } catch {
+      Copy-Item -LiteralPath $file.FullName -Destination $target
+    }
+  }
+  [System.IO.File]::WriteAllText((Join-Path $copyRoot $GpuiLayout.TestMarker), "")
+  return $copyRoot
+}
+
 function Get-GpuiInstalledFiles {
   return @(
     $GpuiLayout.Launcher,

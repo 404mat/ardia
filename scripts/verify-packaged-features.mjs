@@ -253,9 +253,9 @@ export function judgeExtensionsList(list, targets = []) {
 
 export function judgeExtensionsPage(probe) {
   if (!probe) return unanswered("chrome://extensions never answered DevTools");
-  const state = `url ${probe.url}, readyState ${probe.readyState}, title ${JSON.stringify(probe.title)}, extensions-manager ${probe.manager ? "present" : "missing"}, ${probe.items} items, ${probe.textLength} characters`;
+  const state = `url ${probe.url}, readyState ${probe.readyState}, title ${JSON.stringify(probe.title)}, extensions-manager ${probe.manager ? "present" : "missing"}, toolbar ${probe.toolbar ? "present" : "missing"}, ${probe.items} items, ${probe.textLength} characters through its shadow roots`;
   if (probe.readyState !== "complete" && !probe.errorPage) return { ok: false, symptom: null, detail: `chrome://extensions never finished loading (${state})` };
-  const ok = /^chrome:\/\/extensions\/?/.test(probe.url) && probe.manager && probe.textLength > 0 && !probe.errorPage;
+  const ok = /^chrome:\/\/extensions\/?/.test(probe.url) && probe.manager && probe.toolbar && probe.textLength > 0 && !probe.errorPage;
   return { ok: Boolean(ok), symptom: ok ? null : "not-rendered", detail: ok ? state : `chrome://extensions didn't render (${state}${probe.errorPage ? ", an error page" : ""})` };
 }
 
@@ -443,7 +443,14 @@ const left = (deadline, cap = Infinity) => Math.max(1, Math.min(cap, deadline - 
 
 async function cdpJson(cdpPort, path, deadline) {
   const response = await fetch(`http://127.0.0.1:${cdpPort}${path}`, { signal: AbortSignal.timeout(left(deadline, 5000)) });
+  if (!response.ok) throw new Error(`DevTools ${path} answered HTTP ${response.status}`);
   return response.json();
+}
+
+export async function cdpTargets(cdpPort, deadline) {
+  const targets = await cdpJson(cdpPort, "/json/list", deadline);
+  if (!Array.isArray(targets)) throw new Error(`DevTools /json/list answered ${JSON.stringify(targets)?.slice(0, 120)}, not a list of targets`);
+  return targets;
 }
 
 export async function devtoolsReach(cdpPort, deadline) {
@@ -467,7 +474,7 @@ export async function openPage(cdpPort, deadline) {
   const closeTarget = () => (targetId ? browser.send("Target.closeTarget", { targetId }, { timeout: left(deadline, 3000) }).catch(() => {}) : null);
   try {
     ({ targetId } = await browser.send("Target.createTarget", { url: "about:blank", background: true }, { timeout: left(deadline, 10_000) }));
-    const found = await pollUntil(async () => (await cdpJson(cdpPort, "/json/list", deadline)).find((target) => target.id === targetId), { timeoutMs: left(deadline, 10_000), everyMs: 150 });
+    const found = await pollUntil(async () => (await cdpTargets(cdpPort, deadline)).find((target) => target.id === targetId), { timeoutMs: left(deadline, 10_000), everyMs: 150 });
     if (!found.settled) throw new Error("the DevTools page target never appeared");
     const session = await devtools(found.value, { connectTimeout: left(deadline, 10_000) });
     await session.send("Page.enable", {}, { timeout: left(deadline, 10_000) });
@@ -533,7 +540,7 @@ async function checkBlocking({ cdpPort, fixture, out, deadline }) {
     ready = await uboReady(cdpPort, { seconds: left(until) / 1000, until });
   } catch (error) {
     const reach = await devtoolsReach(cdpPort, deadline);
-    const targets = reach.ok ? await cdpJson(cdpPort, "/json/list", deadline).catch((problem) => ({ error: problem.cause?.code ?? problem.message })) : null;
+    const targets = reach.ok ? await cdpTargets(cdpPort, deadline).catch((problem) => ({ error: problem.cause?.code ?? problem.message })) : null;
     return judgeUboMissing(reach, targets, error.message);
   }
   return attempt(deadline, 1000, async () => {
@@ -563,19 +570,30 @@ async function checkBlocking({ cdpPort, fixture, out, deadline }) {
   });
 }
 
-const EXTENSIONS_PROBE = `(() => {
+export const EXTENSIONS_PROBE = `(() => {
+  const seen = { text: 0, items: 0, toolbar: false };
+  const walk = (node) => {
+    if (node.shadowRoot) walk(node.shadowRoot);
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) {
+        if (!["STYLE", "SCRIPT"].includes(child.parentNode && child.parentNode.nodeName)) seen.text += child.textContent.trim().length;
+      } else if (child.nodeType === 1) {
+        if (child.localName === "extensions-item") seen.items += 1;
+        if (child.localName === "extensions-toolbar") seen.toolbar = true;
+        walk(child);
+      }
+    }
+  };
   const manager = document.querySelector("extensions-manager");
-  const root = manager && manager.shadowRoot;
-  const list = root && root.querySelector("extensions-item-list");
-  const items = list && list.shadowRoot ? list.shadowRoot.querySelectorAll("extensions-item").length : 0;
-  const text = ((root && root.textContent) || (document.body && document.body.innerText) || "").trim();
+  if (manager) walk(manager);
   return {
     url: location.href,
     title: document.title,
     readyState: document.readyState,
     manager: Boolean(manager),
-    items,
-    textLength: text.length,
+    toolbar: seen.toolbar,
+    items: seen.items,
+    textLength: seen.text,
     errorPage: Boolean(document.querySelector("#main-frame-error, .neterror")) || /^chrome-error:/.test(location.href),
   };
 })()`;
@@ -604,7 +622,7 @@ export async function checkExtensionsPage({ cdpPort, out, deadline, open = openP
 async function checkExtensionsListed({ control, cdpPort, deadline }) {
   const seen = await pollUntil(async () => {
     const list = await control.call("extensions.list", {}, left(deadline, 30_000));
-    const targets = await cdpJson(cdpPort, "/json/list", deadline).catch(() => null);
+    const targets = await cdpTargets(cdpPort, deadline).catch(() => null);
     return { list, targets };
   }, { timeoutMs: left(deadline), everyMs: 1000, settled: (value) => judgeExtensionsList(value.list, value.targets ?? []).ok });
   if (!seen.value) return unanswered(`extensions.list didn't answer: ${seen.error?.message ?? "no reply"}`);
