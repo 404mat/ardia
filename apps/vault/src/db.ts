@@ -18,7 +18,7 @@ export type SqlPool = {
 export const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
 const MIGRATION_LOCK = 7_494_001;
 
-export function createPool(connectionString: string | undefined, max = 10): SqlPool {
+export function createPool(connectionString: string | undefined, max = 10): pg.Pool {
   const pool = new pg.Pool({
     connectionString,
     max,
@@ -28,7 +28,7 @@ export function createPool(connectionString: string | undefined, max = 10): SqlP
     application_name: "ardia-vault",
   });
   pool.on("error", () => {});
-  return pool as unknown as SqlPool;
+  return pool;
 }
 
 export async function transaction<T>(pool: SqlPool, work: (client: SqlClient) => Promise<T>): Promise<T> {

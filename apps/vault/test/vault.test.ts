@@ -230,11 +230,11 @@ for (const store of STORES) {
     h.clock.now += 61_000;
     assert.equal((await call(h, "GET", "/api/v1/vault/items", undefined, token)).status, 200);
     const tight = await harness(store, { perIpPerMinute: 2 });
-    const headers = { "x-forwarded-for": "203.0.113.9" };
-    assert.equal((await call(tight, "GET", "/healthz", undefined, undefined, headers)).status, 200);
-    assert.equal((await call(tight, "GET", "/healthz", undefined, undefined, headers)).status, 200);
-    assert.equal((await call(tight, "GET", "/healthz", undefined, undefined, headers)).status, 429);
-    assert.equal((await call(tight, "GET", "/healthz", undefined, undefined, { "x-forwarded-for": "203.0.113.10" })).status, 200);
+    const prelogin = "/api/v1/prelogin?email=l%40example.com";
+    assert.equal((await call(tight, "GET", prelogin, undefined, undefined, {}, "203.0.113.9")).status, 200);
+    assert.equal((await call(tight, "GET", prelogin, undefined, undefined, {}, "203.0.113.9")).status, 200);
+    assert.equal((await call(tight, "GET", prelogin, undefined, undefined, {}, "203.0.113.9")).status, 429);
+    assert.equal((await call(tight, "GET", prelogin, undefined, undefined, {}, "203.0.113.10")).status, 200);
     await h.close();
     await tight.close();
   });

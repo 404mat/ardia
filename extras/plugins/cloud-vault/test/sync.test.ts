@@ -8,7 +8,7 @@ import type { Login } from "../src/items.ts";
 import { syncNow } from "../src/sync.ts";
 import { RollbackError, STATE_KEY } from "../src/vault.ts";
 import { PASSWORD, SERVER, device, login } from "./devices.ts";
-import { FakeServer } from "./fakeServer.ts";
+import { FakeServer, SERVER_MAX_RESPONSE } from "./fakeServer.ts";
 import { backend, clock, fromFetch } from "./helpers.ts";
 
 test("two devices converge through delta pulls, and the server only ever holds ciphertext", async () => {
@@ -25,6 +25,27 @@ test("two devices converge through delta pulls, and the server only ever holds c
   assert.equal(b.vault.list().length, 2);
   const wire = JSON.stringify(server.seen) + JSON.stringify([...server.user("a@example.com").items.values()]);
   for (const secret of ["s3cret-pass", "router-pass-123", "GitHub", "Wi-Fi", PASSWORD]) assert.ok(!wire.includes(secret), secret);
+});
+
+test("a vault larger than one response pulls across byte-capped pages without skipping or repeating an item", async () => {
+  const server = new FakeServer();
+  const a = await device(server, "big@example.com", true);
+  const body = "x".repeat(32 * 1024);
+  const saved = new Set<string>();
+  for (let n = 0; n < 80; n++) saved.add((await a.vault.save("note", { title: `Note ${n}`, body })).id);
+  assert.equal((await syncNow(a.vault, a.api)).pushed, 80);
+  assert.equal(new Set(server.pulledIds).size, server.pulledIds.length);
+  server.pulledIds.length = 0;
+  server.pageBytes.length = 0;
+  const b = await device(server, "big@example.com", false);
+  const report = await syncNow(b.vault, b.api);
+  assert.equal(report.pulled, 80);
+  assert.ok(server.pageBytes.length >= 2, `expected several pages, got ${server.pageBytes.length}`);
+  for (const bytes of server.pageBytes) assert.ok(bytes < SERVER_MAX_RESPONSE, `a page of ${bytes} bytes broke the budget`);
+  assert.equal(server.pulledIds.length, 80);
+  assert.deepEqual(new Set(server.pulledIds), saved);
+  assert.deepEqual(new Set(b.vault.list().map((item) => item.id)), saved);
+  assert.equal(b.vault.state.cursor, Math.max(...[...server.user("big@example.com").items.values()].map((item) => item.revision)));
 });
 
 test("edits made offline wait in the queue and push when the server is back", async () => {

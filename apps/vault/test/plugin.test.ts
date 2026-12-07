@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Controller } from "../../../extras/plugins/cloud-vault/src/controller.ts";
 import type { Login } from "../../../extras/plugins/cloud-vault/src/items.ts";
 import { backend, clock, fromFetch, memoryClipboard, memorySecrets, memoryStorage } from "../../../extras/plugins/cloud-vault/test/helpers.ts";
+import { MAX_RESPONSE_BYTES } from "../src/repository.ts";
 import { BASE, harness } from "./support.ts";
 import type { Harness } from "./support.ts";
 
@@ -79,5 +80,36 @@ test("a wrong master password can't sign in, and a lost session leaves the vault
   assert.equal(devices?.length, 1);
   await a.controller.signOut();
   assert.equal(a.controller.phase, "signedOut");
+  await h.close();
+});
+
+test("the plugin pulls a vault bigger than one response from the real server in byte-capped pages, each item exactly once", async () => {
+  const h = await harness("postgres");
+  const a = await connect(h, true);
+  const vault = a.controller.vault!;
+  const body = "x".repeat(32 * 1024);
+  const saved = new Set<string>();
+  for (let n = 0; n < 60; n++) saved.add((await vault.save("note", { title: `Note ${n}`, body })).id);
+  await a.controller.sync();
+  assert.equal(a.controller.error, null);
+  assert.deepEqual(vault.state.pending, {});
+  const pages: { bytes: number; ids: string[] }[] = [];
+  const recording: Harness = {
+    ...h,
+    fetch: async (request) => {
+      const response = await h.fetch(request);
+      if (new URL(request.url).pathname !== "/api/v1/vault/items") return response;
+      const text = await response.clone().text();
+      pages.push({ bytes: Buffer.byteLength(text), ids: (JSON.parse(text).items as { id: string }[]).map((item) => item.id) });
+      return response;
+    },
+  };
+  const b = await connect(recording, false);
+  assert.ok(pages.length >= 2, `expected several pages, got ${pages.length}`);
+  for (const page of pages) assert.ok(page.bytes < MAX_RESPONSE_BYTES, `a page of ${page.bytes} bytes broke the budget`);
+  const pulled = pages.flatMap((page) => page.ids);
+  assert.equal(pulled.length, 60);
+  assert.deepEqual(new Set(pulled), saved);
+  assert.deepEqual(new Set(b.controller.list("").map((summary) => summary.id)), saved);
   await h.close();
 });

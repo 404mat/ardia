@@ -14,6 +14,12 @@ type Change = { id: string; kind: string; expectedVersion: number; data: string 
 
 export const SERVER_MAX_BATCH = 100;
 export const SERVER_MAX_BODY = 2 * 1024 * 1024;
+export const SERVER_MAX_RESPONSE = 2 * 1024 * 1024;
+const ENVELOPE_OVERHEAD = 256;
+
+function envelopeBytes(envelope: Envelope): number {
+  return (envelope.data?.length ?? 0) + ENVELOPE_OVERHEAD;
+}
 
 function reply(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -27,6 +33,8 @@ export class FakeServer {
   nextId = 1;
   batches: number[] = [];
   expired = new Set<string>();
+  pulledIds: string[] = [];
+  pageBytes: number[] = [];
 
   fetch = async (request: Request): Promise<Response> => {
     if (this.offline) throw new Error("the server couldn't be reached");
@@ -68,14 +76,18 @@ export class FakeServer {
       return reply(200, { keyVersion: user.key.keyVersion });
     }
     if (path === "/api/v1/vault/items") {
-      return reply(200, this.page(user, Number(url.searchParams.get("since") ?? 0), Number(url.searchParams.get("limit") ?? 200)));
+      const page = this.page(user, Number(url.searchParams.get("since") ?? 0), Number(url.searchParams.get("limit") ?? 200));
+      this.pulledIds.push(...page.items.map((item) => item.id));
+      this.pageBytes.push(JSON.stringify(page).length);
+      return reply(200, page);
     }
     if (path === "/api/v1/vault/sync") {
       if (input.changes.length > SERVER_MAX_BATCH) return reply(400, { error: "send 1 to 100 changes at a time" });
       this.batches.push(input.changes.length);
       const result = this.apply(user, input.changes as Change[]);
       if (!result.ok) return reply(409, { conflicts: result.conflicts, missing: result.missing });
-      return reply(200, { applied: result.applied, ...this.page(user, input.since, 500) });
+      const spent = result.applied.reduce((total, envelope) => total + envelopeBytes(envelope), 0);
+      return reply(200, { applied: result.applied, ...this.page(user, input.since, 500, Math.max(0, SERVER_MAX_RESPONSE - spent)) });
     }
     if (path === "/api/v1/vault/devices") return reply(200, { devices: [{ id: "d1", createdAt: "", expiresAt: "", userAgent: null, current: true }] });
     return reply(404, { error: "not found" });
@@ -87,10 +99,16 @@ export class FakeServer {
     return reply(200, { token, user: { id: user.id, email: user.email } }, { "set-auth-token": token });
   }
 
-  page(user: User, since: number, limit: number) {
+  page(user: User, since: number, limit: number, budget = SERVER_MAX_RESPONSE) {
     const all = [...user.items.values()].filter((item) => item.revision > since).sort((a, b) => a.revision - b.revision);
-    const items = all.slice(0, limit).map((item) => ({ ...item }));
-    return { items, nextRevision: items.length ? items[items.length - 1].revision : since, hasMore: all.length > limit };
+    const items: Envelope[] = [];
+    let used = 0;
+    for (const item of all.slice(0, limit)) {
+      used += envelopeBytes(item);
+      if (items.length && used > budget) break;
+      items.push({ ...item });
+    }
+    return { items, nextRevision: items.length ? items[items.length - 1].revision : since, hasMore: all.length > items.length };
   }
 
   apply(user: User, changes: Change[]) {

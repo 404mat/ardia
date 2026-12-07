@@ -11,6 +11,8 @@ export const MAX_WRAPPED_KEY_CHARS = 512;
 export const MAX_BATCH = 100;
 export const MAX_PAGE = 500;
 export const DEFAULT_PAGE = 200;
+export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+export const ENVELOPE_OVERHEAD_BYTES = 256;
 
 export type Envelope = {
   id: string;
@@ -39,7 +41,7 @@ export interface VaultRepository {
   kdfForEmail(email: string): Promise<string | null>;
   getKey(userId: string): Promise<KeyRecord | null>;
   putKey(userId: string, expectedKeyVersion: number, wrappedKey: string): Promise<KeyWrite>;
-  listItems(userId: string, since: number, limit: number): Promise<Page>;
+  listItems(userId: string, since: number, limit: number, budget?: number): Promise<Page>;
   applyChanges(userId: string, changes: Change[]): Promise<Applied>;
   audit(userId: string, event: AuditEvent, itemCount: number): Promise<void>;
 }
@@ -87,6 +89,21 @@ export function checkChanges(changes: Change[]): void {
       if (problem) throw new InvalidChange(problem);
     }
   }
+}
+
+export function envelopeBytes(envelope: Pick<Envelope, "data">): number {
+  return (envelope.data?.length ?? 0) + ENVELOPE_OVERHEAD_BYTES;
+}
+
+export function withinBudget<T extends Pick<Envelope, "data">>(candidates: T[], limit: number, budget: number): T[] {
+  const kept: T[] = [];
+  let used = 0;
+  for (const candidate of candidates.slice(0, limit)) {
+    used += envelopeBytes(candidate);
+    if (kept.length && used > budget) break;
+    kept.push(candidate);
+  }
+  return kept;
 }
 
 export function iso(value: unknown): string {

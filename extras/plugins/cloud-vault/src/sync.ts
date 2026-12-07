@@ -176,7 +176,7 @@ export async function push(vault: Vault, api: VaultApi, resolutions: Resolution[
     try {
       const result = await api.sync(vault.state.cursor, batch);
       await apply(vault, [...result.applied, ...result.items], resolutions);
-      if (result.nextRevision > vault.state.cursor && !result.hasMore) vault.state.cursor = result.nextRevision;
+      if (result.nextRevision > vault.state.cursor) vault.state.cursor = result.nextRevision;
       await vault.persist();
       if (result.hasMore) await pull(vault, api, resolutions);
       const count = batch.filter((change) => landed(vault, change)).length;

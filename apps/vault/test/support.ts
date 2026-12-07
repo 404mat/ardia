@@ -2,7 +2,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { memoryAdapter } from "better-auth/adapters/memory";
 import { createApp } from "../src/app.ts";
 import { createAuth } from "../src/auth.ts";
-import type { VerificationSender } from "../src/auth.ts";
+import type { AuthOptions, VerificationSender } from "../src/auth.ts";
 import { migrate } from "../src/db.ts";
 import type { Row, SqlClient, SqlPool } from "../src/db.ts";
 import { MemoryRepository } from "../src/memory.ts";
@@ -93,7 +93,7 @@ export async function harness(store: Store, options: HarnessOptions = {}): Promi
   const now = () => clock.now;
   let pool: (SqlPool & { queries: string[] }) | null = null;
   let repo: VaultRepository;
-  let database: unknown;
+  let database: AuthOptions["database"];
   if (store === "postgres") {
     pool = pglitePool(new PGlite());
     await migrate(pool);
@@ -112,14 +112,14 @@ export async function harness(store: Store, options: HarnessOptions = {}): Promi
 
 export type Answer = { status: number; body: any; headers: Headers };
 
-export async function call(h: Harness, method: string, path: string, body?: unknown, token?: string, headers: Record<string, string> = {}): Promise<Answer> {
+export async function call(h: Harness, method: string, path: string, body?: unknown, token?: string, headers: Record<string, string> = {}, ip?: string): Promise<Answer> {
   const init: RequestInit = { method, headers: { ...headers } };
   if (body !== undefined) {
     (init.headers as Record<string, string>)["content-type"] = "application/json";
     init.body = typeof body === "string" ? body : JSON.stringify(body);
   }
   if (token) (init.headers as Record<string, string>).authorization = `Bearer ${token}`;
-  const response = await h.fetch(new Request(`${BASE}${path}`, init));
+  const response = await h.fetch(Object.assign(new Request(`${BASE}${path}`, init), { ip }));
   const text = await response.text();
   let parsed: unknown = null;
   try {

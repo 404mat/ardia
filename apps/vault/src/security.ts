@@ -1,8 +1,8 @@
 import { isIP } from "node:net";
+import type { ServerRequest } from "srvx";
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const MAX_RATE_KEYS = 50_000;
-export const DEFAULT_CLIENT_IP_HEADER = "x-forwarded-for";
 
 export const SECURITY_HEADERS: Record<string, string> = {
   "cache-control": "no-store",
@@ -52,10 +52,12 @@ export class RateLimiter {
   }
 }
 
-export function clientIp(request: Request, header = DEFAULT_CLIENT_IP_HEADER): string | null {
-  const hops = (request.headers.get(header) ?? "").split(",").map((hop) => hop.trim()).filter(Boolean);
+export function clientIp(request: ServerRequest, trustedHeader?: string): string | null {
+  const socket = request.ip && isIP(request.ip) ? request.ip : null;
+  if (!trustedHeader) return socket;
+  const hops = (request.headers.get(trustedHeader) ?? "").split(",").map((hop) => hop.trim()).filter(Boolean);
   const nearest = hops[hops.length - 1];
-  return nearest && isIP(nearest) ? nearest : null;
+  return nearest && isIP(nearest) ? nearest : socket;
 }
 
 export function forwardedHeaders(headers: Headers, ip: string | null): Headers {

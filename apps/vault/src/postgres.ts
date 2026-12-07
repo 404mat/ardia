@@ -1,9 +1,20 @@
 import { transaction } from "./db.ts";
 import type { Row, SqlClient, SqlPool } from "./db.ts";
-import { checkChanges, iso } from "./repository.ts";
+import { ENVELOPE_OVERHEAD_BYTES, MAX_RESPONSE_BYTES, checkChanges, iso } from "./repository.ts";
 import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Kind, Page, VaultRepository } from "./repository.ts";
 
 const ITEM_COLUMNS = "item_id, kind, version, revision, deleted, data, updated_at";
+
+const BUDGETED_PAGE = `WITH ranked AS (
+  SELECT revision, row_number() OVER ordered AS position, sum(coalesce(octet_length(data), 0) + $4) OVER ordered AS running
+  FROM vault_items WHERE user_id = $1 AND revision > $2
+  WINDOW ordered AS (ORDER BY revision ROWS UNBOUNDED PRECEDING)
+  ORDER BY revision ASC LIMIT $3
+)
+SELECT items.item_id, items.kind, items.version, items.revision, items.deleted, items.data, items.updated_at
+FROM ranked LEFT JOIN vault_items items
+  ON items.user_id = $1 AND items.revision = ranked.revision AND ranked.position <= $5 AND (ranked.position = 1 OR ranked.running <= $6)
+ORDER BY ranked.revision ASC`;
 
 function envelopeOf(row: Row): Envelope {
   return {
@@ -72,13 +83,10 @@ export class PostgresRepository implements VaultRepository {
     });
   }
 
-  async listItems(userId: string, since: number, limit: number): Promise<Page> {
-    const result = await this.pool.query(
-      `SELECT ${ITEM_COLUMNS} FROM vault_items WHERE user_id = $1 AND revision > $2 ORDER BY revision ASC LIMIT $3`,
-      [userId, since, limit + 1],
-    );
-    const items = result.rows.slice(0, limit).map(envelopeOf);
-    return { items, nextRevision: items.length ? items[items.length - 1].revision : since, hasMore: result.rows.length > limit };
+  async listItems(userId: string, since: number, limit: number, budget = MAX_RESPONSE_BYTES): Promise<Page> {
+    const result = await this.pool.query(BUDGETED_PAGE, [userId, since, limit + 1, ENVELOPE_OVERHEAD_BYTES, limit, budget]);
+    const items = result.rows.filter((row) => row.item_id !== null && row.item_id !== undefined).map(envelopeOf);
+    return { items, nextRevision: items.length ? items[items.length - 1].revision : since, hasMore: result.rows.length > items.length };
   }
 
   async applyChanges(userId: string, changes: Change[]): Promise<Applied> {

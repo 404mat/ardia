@@ -12,10 +12,10 @@ Elysia routes, Better Auth sessions and PostgreSQL. It stores only ciphertext; t
 | `/api/auth/*` | Better Auth: `sign-up/email`, `sign-in/email`, `get-session`, `sign-out` (bearer tokens in `set-auth-token`) |
 | `GET /api/v1/prelogin?email=` | The account's KDF settings, or a stable decoy for an unknown email |
 | `GET`, `PUT /api/v1/vault/key` | The wrapped vault key; `PUT` takes `expectedKeyVersion` and answers `409` when it's stale, `403` before the email is verified when verification is on |
-| `GET /api/v1/vault/items?since=&limit=` | Envelopes and tombstones after a revision, with `nextRevision` and `hasMore` |
+| `GET /api/v1/vault/items?since=&limit=` | Envelopes and tombstones after a revision, with `nextRevision` and `hasMore`; a page stops at about 2 MiB (always at least one item), so keep pulling from `nextRevision` while `hasMore` |
 | `PUT /api/v1/vault/items/:id` | Upsert with `expectedVersion`; `409` carries the server's envelope (also when the id holds another kind) |
 | `DELETE /api/v1/vault/items/:id?expectedVersion=` | Writes a tombstone other devices pull |
-| `POST /api/v1/vault/sync` | Up to 100 changes in one transaction, all or none, then a pull |
+| `POST /api/v1/vault/sync` | Up to 100 changes in one transaction, all or none, then a pull page that shares the 2 MiB budget with `applied` |
 | `GET /api/v1/vault/devices`, `DELETE /api/v1/vault/devices/:id` | List and sign out sessions |
 
 ## Run it locally
@@ -34,8 +34,10 @@ pnpm -C apps/vault start
 Migrations also run on start (set `VAULT_MIGRATE_ON_START=0` to skip). Instead of `DATABASE_URL` you can set
 `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE`. `VAULT_ALLOWED_ORIGINS` is a comma-separated
 CORS allow-list (empty by default; the plugin doesn't need CORS). `VAULT_DB_POOL` sets the pool size.
-`VAULT_CLIENT_IP_HEADER` names the header your proxy sets to the client's address (default `x-forwarded-for`,
-of which only the last hop, the one your proxy added, counts); rate limits and Better Auth both key on it.
+Rate limits and Better Auth key on the client's address. Without `VAULT_CLIENT_IP_HEADER` that is the socket
+peer and every forwarded header is ignored, so a client can't spoof its way past the limits. Behind a proxy, set
+`VAULT_CLIENT_IP_HEADER` to the header the proxy sets (`fly-client-ip` on Fly and Hexclave); only its last hop
+counts, and the socket peer covers a request without it. `/healthz` is never rate limited.
 
 Email verification is off by default, which suits self-hosting and tests. `VAULT_REQUIRE_EMAIL_VERIFICATION=1`
 makes Better Auth email a 24-hour link at sign-up and refuses `PUT /api/v1/vault/key` with `403` until the

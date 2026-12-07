@@ -1,4 +1,4 @@
-import { checkChanges } from "./repository.ts";
+import { MAX_RESPONSE_BYTES, checkChanges, withinBudget } from "./repository.ts";
 import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Page, VaultRepository } from "./repository.ts";
 
 type UserRow = { id: string; email: string; kdf?: string };
@@ -47,10 +47,10 @@ export class MemoryRepository implements VaultRepository {
     });
   }
 
-  async listItems(userId: string, since: number, limit: number): Promise<Page> {
+  async listItems(userId: string, since: number, limit: number, budget = MAX_RESPONSE_BYTES): Promise<Page> {
     const all = [...(this.items.get(userId)?.values() ?? [])].filter((item) => item.revision > since).sort((a, b) => a.revision - b.revision);
-    const items = all.slice(0, limit).map((item) => ({ ...item }));
-    return { items, nextRevision: items.length ? items[items.length - 1].revision : since, hasMore: all.length > limit };
+    const items = withinBudget(all, limit, budget).map((item) => ({ ...item }));
+    return { items, nextRevision: items.length ? items[items.length - 1].revision : since, hasMore: all.length > items.length };
   }
 
   applyChanges(userId: string, changes: Change[]): Promise<Applied> {

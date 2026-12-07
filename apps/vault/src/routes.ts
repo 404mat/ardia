@@ -1,8 +1,8 @@
 import { Elysia, t } from "elysia";
 import type { Auth } from "./auth.ts";
 import { decoyKdf, parseKdf } from "./auth.ts";
-import { DEFAULT_PAGE, InvalidChange, KINDS, MAX_BATCH, MAX_ENVELOPE_CHARS, MAX_PAGE, MAX_WRAPPED_KEY_CHARS, MIN_WRAPPED_KEY_CHARS, wrappedKeyProblem } from "./repository.ts";
-import type { VaultRepository } from "./repository.ts";
+import { DEFAULT_PAGE, InvalidChange, KINDS, MAX_BATCH, MAX_ENVELOPE_CHARS, MAX_PAGE, MAX_RESPONSE_BYTES, MAX_WRAPPED_KEY_CHARS, MIN_WRAPPED_KEY_CHARS, envelopeBytes, wrappedKeyProblem } from "./repository.ts";
+import type { Envelope, VaultRepository } from "./repository.ts";
 import { RateLimiter, json } from "./security.ts";
 
 export type RouteDeps = { auth: Auth; repo: VaultRepository; secret: string; perUser: RateLimiter; requireEmailVerification: boolean };
@@ -97,7 +97,7 @@ export function vaultRoutes(deps: RouteDeps) {
           "/items",
           async ({ session, query }) => {
             const user = required(session);
-            return repo.listItems(user.user.id, query.since ?? 0, query.limit ?? DEFAULT_PAGE);
+            return repo.listItems(user.user.id, query.since ?? 0, query.limit ?? DEFAULT_PAGE, MAX_RESPONSE_BYTES);
           },
           {
             query: t.Object({
@@ -141,7 +141,7 @@ export function vaultRoutes(deps: RouteDeps) {
           "/sync",
           async ({ session, body }) => {
             const user = required(session);
-            let applied: unknown[] = [];
+            let applied: Envelope[] = [];
             if (body.changes.length) {
               try {
                 const result = await repo.applyChanges(user.user.id, body.changes);
@@ -151,7 +151,8 @@ export function vaultRoutes(deps: RouteDeps) {
                 return invalid(error);
               }
             }
-            const page = await repo.listItems(user.user.id, body.since, MAX_PAGE);
+            const spent = applied.reduce((total, envelope) => total + envelopeBytes(envelope), 0);
+            const page = await repo.listItems(user.user.id, body.since, MAX_PAGE, Math.max(0, MAX_RESPONSE_BYTES - spent));
             return { applied, ...page };
           },
           {

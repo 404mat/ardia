@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { betterAuth } from "better-auth";
+import type { BetterAuthOptions } from "better-auth";
 import { APIError } from "better-auth/api";
 import { bearer } from "better-auth/plugins";
 
@@ -18,7 +19,7 @@ export type VerificationMessage = { email: string; url: string };
 export type VerificationSender = (message: VerificationMessage) => Promise<void>;
 
 export type AuthOptions = {
-  database: unknown;
+  database: BetterAuthOptions["database"];
   secret: string;
   baseURL: string;
   trustedOrigins: string[];
@@ -65,7 +66,7 @@ export function decoyKdf(secret: string, email: string): Kdf {
 export function authConfig(options: AuthOptions) {
   return {
     appName: "Ardia Cloud Vault",
-    database: options.database as never,
+    database: options.database,
     secret: options.secret,
     baseURL: options.baseURL,
     basePath: "/api/auth",
