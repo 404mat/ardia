@@ -1977,54 +1977,37 @@ pub fn bookmark_page(ctx: &BarCtx, window_ref: &mut Window, cx: &mut App) {
     if tab.url.is_empty() {
         return;
     }
-    let existing = state.bookmarks_of(&ctx.profile).and_then(|tree| {
-        tree.nodes()
-            .find(|n| {
-                matches!(n, BookmarkNode::Url { url, .. } if url == &tab.url)
-                    && within_roots(tree, n.id())
-            })
-            .map(|n| n.id().clone())
-    });
+    let existing = state
+        .bookmarks_of(&ctx.profile)
+        .and_then(|tree| page_bookmark(tree, &tab.url));
     let title = tab.display_title();
     let url = tab.url.clone();
+    let editing = existing.is_some();
     let id =
         existing.or_else(|| edits::add_url_to_bar(ctx.host.store(), &ctx.profile, &title, &url));
     if let Some(id) = id {
-        dialog::open_added(ctx, id, window_ref, cx);
+        dialog::open_added(ctx, id, editing, window_ref, cx);
     }
 }
 
-pub fn toggle_tab_bookmark(host: &Arc<dyn UiHost>, window: &WindowId) {
-    let state = host.store().snapshot();
-    let Some(shown) = state.window(window.as_str()) else {
-        return;
-    };
-    let profile = bookmark_profile(&shown.profile_id);
-    let Some(tab) = state.active_tab(window.as_str()).cloned() else {
-        return;
-    };
-    if tab.url.is_empty() {
-        return;
+pub fn page_bookmark(tree: &BookmarkTree, url: &str) -> Option<BookmarkId> {
+    let first = tree.find_url(url)?;
+    if within_roots(tree, first.id()) {
+        return Some(first.id().clone());
     }
-    let (url, title, favicon) = (tab.url.clone(), tab.display_title(), tab.favicon.clone());
-    let _ = favicon;
-    let found: Vec<BookmarkId> = state
-        .bookmarks_of(&profile)
-        .map(|tree| {
-            tree.nodes()
-                .filter(|n| {
-                    matches!(n, BookmarkNode::Url { url: u, .. } if u == &url)
-                        && within_roots(tree, n.id())
-                })
-                .map(|n| n.id().clone())
-                .collect()
+    tree.nodes()
+        .find(|n| {
+            matches!(n, BookmarkNode::Url { url: found, .. } if found == url)
+                && within_roots(tree, n.id())
         })
-        .unwrap_or_default();
-    if found.is_empty() {
-        edits::add_url_to_bar(host.store(), &profile, &title, &url);
-    } else {
-        edits::remove_many(host.store(), &profile, &found);
-    }
+        .map(|n| n.id().clone())
+}
+
+pub fn tab_is_bookmarked(state: &BrowserState, tab: &ardia_state::tabs::Tab) -> bool {
+    !tab.url.is_empty()
+        && state
+            .bookmarks_of(&bookmark_profile(&tab.profile_id))
+            .is_some_and(|tree| page_bookmark(tree, &tab.url).is_some())
 }
 
 fn within_roots(tree: &BookmarkTree, id: &BookmarkId) -> bool {
@@ -2052,27 +2035,6 @@ pub fn export_bookmarks(host: &Arc<dyn UiHost>, window: &WindowId) {
         return;
     };
     host.export_bookmarks(window.clone(), bookmark_profile(&shown.profile_id));
-}
-
-pub fn toggle_message(c: &Chrome, tab: &ardia_state::tabs::Tab) -> Msg {
-    let profile = bookmark_profile(&tab.profile_id);
-    let found = c.state.bookmarks_of(&profile).and_then(|tree| {
-        tree.nodes()
-            .find(|n| {
-                matches!(n, BookmarkNode::Url { url, .. } if url == &tab.url)
-                    && within_roots(tree, n.id())
-            })
-            .map(|n| n.id().clone())
-    });
-    match found {
-        Some(id) => Msg::Store(Action::RemoveBookmark { profile, id }),
-        None => Msg::Store(Action::AddBookmark {
-            profile,
-            parent: None,
-            title: tab.display_title(),
-            url: tab.url.clone(),
-        }),
-    }
 }
 
 pub fn run_command(

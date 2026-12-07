@@ -741,10 +741,7 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
     );
     if shown.page {
         let bookmarks = c.state.settings.show_bookmarks;
-        let bookmarked = bookmarks
-            && c.state
-                .bookmarks_of(&tab.profile_id)
-                .is_some_and(|tree| tree.find_url(&tab.url).is_some());
+        let bookmarked = bookmarks && crate::bookmarks_bar::tab_is_bookmarked(c.state, tab);
         out.push(if bookmarks {
             field_control(
                 c,
@@ -755,14 +752,14 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
                     Icon::Bookmark
                 },
                 false,
-                if bookmarked {
-                    SharedString::new_static("Remove Bookmark")
-                } else {
-                    crate::content::find_bar::with_shortcut(
-                        "Bookmark This Page",
-                        crate::keybindings::hint(c.state, "bookmarkPage"),
-                    )
-                },
+                crate::content::find_bar::with_shortcut(
+                    if bookmarked {
+                        "Edit Bookmark"
+                    } else {
+                        "Bookmark This Page"
+                    },
+                    crate::keybindings::hint(c.state, "bookmarkPage"),
+                ),
                 Msg::command("bookmarkPage"),
             )
         } else {
