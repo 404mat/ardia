@@ -157,8 +157,8 @@ mod platform {
     struct Context {
         version: isize,
         info: *mut c_void,
-        retain: *const c_void,
-        release: *const c_void,
+        retain: Option<extern "C" fn(*const c_void) -> *const c_void>,
+        release: Option<extern "C" fn(*const c_void)>,
         copy_description: *const c_void,
     }
 
@@ -212,6 +212,7 @@ mod platform {
         stream: usize,
         last_event: u64,
         roots: Vec<Root>,
+        closed: bool,
         #[cfg(test)]
         streams: Arc<std::sync::atomic::AtomicUsize>,
     }
@@ -249,6 +250,15 @@ mod platform {
 
     extern "C" fn release_inner(context: *mut c_void) {
         drop(unsafe { Arc::from_raw(context as *const Inner) });
+    }
+
+    extern "C" fn retain_info(info: *const c_void) -> *const c_void {
+        unsafe { Arc::increment_strong_count(info as *const Inner) };
+        info
+    }
+
+    extern "C" fn release_info(info: *const c_void) {
+        unsafe { Arc::decrement_strong_count(info as *const Inner) };
     }
 
     extern "C" fn changed(
@@ -350,7 +360,16 @@ mod platform {
         true
     }
 
+    fn close(state: &mut State) {
+        state.closed = true;
+        state.roots.clear();
+        stop_stream(state);
+    }
+
     fn restart(inner: &Inner, state: &mut State, roots: &[Root], asked_at: u64) -> bool {
+        if state.closed {
+            return false;
+        }
         if roots.is_empty() {
             stop_stream(state);
             return true;
@@ -379,8 +398,8 @@ mod platform {
         let mut context = Context {
             version: 0,
             info: inner as *const Inner as *mut c_void,
-            retain: std::ptr::null(),
-            release: std::ptr::null(),
+            retain: Some(retain_info),
+            release: Some(release_info),
             copy_description: std::ptr::null(),
         };
         let stream = unsafe {
@@ -426,6 +445,7 @@ mod platform {
                     stream: 0,
                     last_event: SINCE_NOW,
                     roots: Vec::new(),
+                    closed: false,
                     #[cfg(test)]
                     streams: Arc::default(),
                 }),
@@ -543,10 +563,7 @@ mod platform {
             }
             if ON_QUEUE.with(|q| q.get()) {
                 let inner = unsafe { &*self.inner };
-                let mut state = inner.state.lock();
-                state.roots.clear();
-                stop_stream(&mut state);
-                drop(state);
+                close(&mut inner.state.lock());
                 unsafe {
                     dispatch_async_f(
                         queue as *const DispatchQueue,
@@ -555,7 +572,7 @@ mod platform {
                     )
                 };
             } else {
-                self.stop();
+                self.post(true, |inner| close(&mut inner.state.lock()));
                 drop(unsafe { Arc::from_raw(self.inner) });
             }
             unsafe { dispatch_release(queue as *mut c_void) };
