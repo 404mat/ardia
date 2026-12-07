@@ -1977,7 +1977,7 @@ impl PlatformWindow for X11Window {
 
     fn draw(&self, scene: &Scene) -> bool {
         let drew = self.draw_scene(scene);
-        self.0.native_views.scene_drawn(scene);
+        self.0.native_views.scene_drawn(scene, self.scale_factor());
         drew
     }
 
@@ -2007,7 +2007,13 @@ impl PlatformWindow for X11Window {
     fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
         let full_scene = scene.scene();
         crate::fast::composition::x11::draw_composed(self, scene);
-        self.0.native_views.scene_drawn(full_scene);
+        self.0
+            .native_views
+            .scene_drawn(full_scene, self.scale_factor());
+    }
+
+    fn set_native_view_corner_radius(&self, id: gpui::NativeViewId, radii: gpui::Corners<Pixels>) {
+        self.0.native_views.set_corner_radii(id, radii);
     }
 
     fn enable_window_composition(&self) -> anyhow::Result<()> {
