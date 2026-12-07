@@ -388,6 +388,10 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn settings_is_offered_no_default_browser_or_login_item_it_cannot_change() {
+        DEFAULT_BROWSER.reprobe(is_default_browser);
+        LOGIN_ITEM.reprobe(login_item);
+        assert!(DEFAULT_BROWSER.known.lock().is_some());
+        assert!(LOGIN_ITEM.known.lock().is_some());
         assert_eq!(cached_default_browser(|| {}), None);
         assert_eq!(cached_login_item(|| {}), None);
     }

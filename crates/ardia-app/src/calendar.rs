@@ -1371,11 +1371,19 @@ pub fn hub() -> Option<&'static Arc<CalendarHub>> {
 }
 
 pub fn fixture_mode() -> bool {
-    std::env::var("ARDIA_CALENDAR_FIXTURE").is_ok_and(|v| v == "1")
+    fixture_requested(std::env::var("ARDIA_CALENDAR_FIXTURE").ok().as_deref())
+}
+
+pub fn fixture_requested(value: Option<&str>) -> bool {
+    value == Some("1")
 }
 
 pub fn has_system_source() -> bool {
-    cfg!(target_os = "macos") || fixture_mode()
+    source_for(fixture_mode())
+}
+
+pub fn source_for(fixture: bool) -> bool {
+    cfg!(target_os = "macos") || fixture
 }
 
 impl crate::coordinator::AppCoordinator {
@@ -1417,10 +1425,17 @@ mod tests {
     use crate::live::sources::Endpoints;
     use crate::secrets::SecretStore;
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn off_macos_only_the_fixture_counts_as_a_calendar_source() {
-        assert_eq!(has_system_source(), fixture_mode());
+    fn only_macos_or_the_fixture_counts_as_a_calendar_source() {
+        for (value, fixture) in [(None, false), (Some("0"), false), (Some("1"), true)] {
+            assert_eq!(fixture_requested(value), fixture, "{value:?}");
+            assert_eq!(
+                source_for(fixture_requested(value)),
+                cfg!(target_os = "macos") || fixture,
+                "{value:?}"
+            );
+        }
+        assert_eq!(has_system_source(), source_for(fixture_mode()));
     }
 
     #[test]

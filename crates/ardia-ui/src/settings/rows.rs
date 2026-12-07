@@ -1669,6 +1669,7 @@ mod tests {
         System {
             app_icons: true,
             sync_on: true,
+            updater: true,
             official_plugins: true,
             official_ai: true,
             ..System::default()
@@ -1777,12 +1778,17 @@ mod tests {
         let alert = row("automations.meetingAlert");
         assert!(!alert.shown_in(&settings, &no_access));
         assert!(alert.searchable_in(&settings, &no_access));
-        for id in [
-            "general.version",
-            "general.autoUpdate",
-            "appearance.appIcon",
-        ] {
-            assert!(found_by_title(row(id), &settings, &linux_system()), "{id}");
+        for system in [linux_system(), windows_system()] {
+            for id in [
+                "general.version",
+                "general.autoUpdate",
+                "appearance.appIcon",
+            ] {
+                assert!(
+                    found_by_title(row(id), &settings, &system),
+                    "{id} {system:?}"
+                );
+            }
         }
     }
 
