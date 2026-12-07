@@ -3,10 +3,19 @@
 #ifndef CHROME_BROWSER_ARDIA_AC_CLI_TAB_INTERCEPTORS_RELOCATE_H_
 #define CHROME_BROWSER_ARDIA_AC_CLI_TAB_INTERCEPTORS_RELOCATE_H_
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <random>
 #include <string>
+
+#if defined(__APPLE__)
+#include <stdio.h>
+#elif defined(__linux__)
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#endif
 
 #include "chrome/browser/ardia/ac_cli_tab_interceptors_fs.h"
 
@@ -18,7 +27,47 @@ struct DownloadRelocateResult {
   std::string error;
 };
 
-#if defined(_WIN32)
+#if !defined(_WIN32)
+inline int PublishStagedFileNoOverwrite(int stage_fd,
+                                        int dir_fd,
+                                        const char* candidate) {
+#if defined(__APPLE__)
+  if (::renameatx_np(stage_fd, "payload", dir_fd, candidate, RENAME_EXCL) == 0) {
+    return 0;
+  }
+  if (errno == ENOTSUP || errno == EINVAL || errno == ENOSYS) {
+    if (::linkat(stage_fd, "payload", dir_fd, candidate, 0) == 0) {
+      ::unlinkat(stage_fd, "payload", 0);
+      return 0;
+    }
+  }
+  return -1;
+#elif defined(__linux__) && defined(SYS_renameat2)
+#ifndef RENAME_NOREPLACE
+  constexpr unsigned int kRenameNoReplace = 1u << 0;
+#else
+  constexpr unsigned int kRenameNoReplace = RENAME_NOREPLACE;
+#endif
+  if (::syscall(SYS_renameat2, stage_fd, "payload", dir_fd, candidate,
+                kRenameNoReplace) == 0) {
+    return 0;
+  }
+  if (errno == ENOSYS || errno == EINVAL || errno == ENOTSUP) {
+    if (::linkat(stage_fd, "payload", dir_fd, candidate, 0) == 0) {
+      ::unlinkat(stage_fd, "payload", 0);
+      return 0;
+    }
+  }
+  return -1;
+#else
+  if (::linkat(stage_fd, "payload", dir_fd, candidate, 0) == 0) {
+    ::unlinkat(stage_fd, "payload", 0);
+    return 0;
+  }
+  return -1;
+#endif
+}
+#else
 inline bool VerifyWindowsHandleParent(
     HANDLE target_h,
     const std::wstring& dir_prefix,
@@ -103,6 +152,12 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
 #if !defined(_WIN32)
   int dir_fd = OpenValidatedDirectoryFd(dst_dir_path, false, &out.error);
   if (dir_fd < 0) return out;
+  struct stat dir_st;
+  if (::fstat(dir_fd, &dir_st) != 0) {
+    out.error = std::strerror(errno);
+    ::close(dir_fd);
+    return out;
+  }
   int src_fd = ::open(src_path.c_str(),
                       O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   if (src_fd < 0) {
@@ -120,90 +175,130 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
   const int src_flags = ::fcntl(src_fd, F_GETFL, 0);
   if (src_flags >= 0) ::fcntl(src_fd, F_SETFL, src_flags & ~O_NONBLOCK);
   const std::string canonical_dir = FdToCanonicalPath(dir_fd, dst_dir_path);
+
+  static std::atomic<uint64_t> g_stage_seq{0};
+  std::random_device rd;
+  int stage_fd = -1;
+  std::string stage_name;
+  for (int attempt = 0; attempt < 64; ++attempt) {
+    const uint64_t seq = g_stage_seq.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t rnd =
+        (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+    stage_name = ".ardia-dl-stage-" + std::to_string(::getpid()) + "-" +
+                 std::to_string(seq) + "-" + std::to_string(rnd);
+    if (::mkdirat(dir_fd, stage_name.c_str(), 0700) == 0) {
+      stage_fd = ::openat(dir_fd, stage_name.c_str(),
+                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (stage_fd < 0) {
+        out.error = std::strerror(errno);
+        ::unlinkat(dir_fd, stage_name.c_str(), AT_REMOVEDIR);
+        break;
+      }
+      struct stat stage_st;
+      if (::fstat(stage_fd, &stage_st) != 0 || !S_ISDIR(stage_st.st_mode) ||
+          stage_st.st_dev != dir_st.st_dev || stage_st.st_uid != ::geteuid() ||
+          (stage_st.st_mode & 0077) != 0) {
+        ::close(stage_fd);
+        stage_fd = -1;
+        out.error = "staging directory validation failed";
+        ::unlinkat(dir_fd, stage_name.c_str(), AT_REMOVEDIR);
+        break;
+      }
+      break;
+    }
+    if (errno != EEXIST) {
+      out.error = std::strerror(errno);
+      break;
+    }
+  }
+  if (stage_fd < 0) {
+    ::close(src_fd);
+    ::close(dir_fd);
+    if (out.error.empty()) out.error = "could not create staging directory";
+    return out;
+  }
+
+  int dst_fd = ::openat(stage_fd, "payload",
+                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                        0600);
+  if (dst_fd < 0) {
+    out.error = std::strerror(errno);
+    ::close(stage_fd);
+    ::unlinkat(dir_fd, stage_name.c_str(), AT_REMOVEDIR);
+    ::close(src_fd);
+    ::close(dir_fd);
+    return out;
+  }
+  bool write_ok = ::lseek(src_fd, 0, SEEK_SET) >= 0;
+  if (!write_ok) out.error = std::strerror(errno);
+  char buf[65536];
+  uint64_t total_written = 0;
+  ssize_t n = 0;
+  while (write_ok && (n = ::read(src_fd, buf, sizeof(buf))) > 0) {
+    for (ssize_t off = 0; off < n;) {
+      const ssize_t w = ::write(dst_fd, buf + off, static_cast<size_t>(n - off));
+      if (w <= 0) {
+        write_ok = false;
+        out.error = std::strerror(errno);
+        break;
+      }
+      off += w;
+      total_written += static_cast<uint64_t>(w);
+    }
+  }
+  if (write_ok && n < 0) {
+    write_ok = false;
+    out.error = std::strerror(errno);
+  } else if (write_ok && total_written != static_cast<uint64_t>(src_st.st_size)) {
+    write_ok = false;
+    out.error = "incomplete download copy";
+  }
+  if (write_ok && !PreservePosixXattrs(src_fd, dst_fd, &out.error)) {
+    write_ok = false;
+  }
+  if (write_ok && ::fsync(dst_fd) != 0) {
+    write_ok = false;
+    out.error = std::strerror(errno);
+  }
+  struct stat dst_st;
+  if (write_ok && (::fstat(dst_fd, &dst_st) != 0 ||
+                   dst_st.st_size != src_st.st_size)) {
+    write_ok = false;
+    out.error = "staged download verification failed";
+  }
+  const int close_rc = ::close(dst_fd);
+  if (write_ok && close_rc != 0) {
+    write_ok = false;
+    out.error = std::strerror(errno);
+  }
+  if (!write_ok) {
+    ::unlinkat(stage_fd, "payload", 0);
+    ::close(stage_fd);
+    ::unlinkat(dir_fd, stage_name.c_str(), AT_REMOVEDIR);
+    ::close(src_fd);
+    ::close(dir_fd);
+    return out;
+  }
+
   for (int attempt = 0; attempt < 1000; ++attempt) {
     const std::string candidate =
         attempt == 0 ? safe_name : (std::to_string(attempt) + "-" + safe_name);
-    int dst_fd = ::openat(dir_fd, candidate.c_str(),
-                          O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                          0600);
-    if (dst_fd < 0) {
-      if (errno == EEXIST) continue;
-      out.error = std::strerror(errno);
-      break;
+    if (PublishStagedFileNoOverwrite(stage_fd, dir_fd, candidate.c_str()) == 0) {
+      ::close(stage_fd);
+      ::unlinkat(dir_fd, stage_name.c_str(), AT_REMOVEDIR);
+      ::close(src_fd);
+      ::close(dir_fd);
+      out.ok = true;
+      out.final_path = (std::filesystem::path(canonical_dir) / candidate).string();
+      return out;
     }
-    struct stat dst_st;
-    const bool have_dst_st = (::fstat(dst_fd, &dst_st) == 0);
-    bool write_ok = have_dst_st && ::lseek(src_fd, 0, SEEK_SET) >= 0;
-    if (!write_ok) out.error = std::strerror(errno);
-    char buf[65536];
-    uint64_t total_written = 0;
-    ssize_t n = 0;
-    while (write_ok && (n = ::read(src_fd, buf, sizeof(buf))) > 0) {
-      for (ssize_t off = 0; off < n;) {
-        const ssize_t w = ::write(dst_fd, buf + off, static_cast<size_t>(n - off));
-        if (w <= 0) {
-          write_ok = false;
-          out.error = std::strerror(errno);
-          break;
-        }
-        off += w;
-        total_written += static_cast<uint64_t>(w);
-      }
-    }
-    if (write_ok && n < 0) {
-      write_ok = false;
-      out.error = std::strerror(errno);
-    } else if (write_ok && total_written != static_cast<uint64_t>(src_st.st_size)) {
-      write_ok = false;
-      out.error = "incomplete download copy";
-    }
-    if (write_ok && !PreservePosixXattrs(src_fd, dst_fd, &out.error)) {
-      write_ok = false;
-    }
-    if (write_ok && ::fsync(dst_fd) != 0) {
-      write_ok = false;
-      out.error = std::strerror(errno);
-    }
-    if (!write_ok) {
-      if (have_dst_st) {
-        struct stat cur_st;
-        if (::fstatat(dir_fd, candidate.c_str(), &cur_st, AT_SYMLINK_NOFOLLOW) ==
-                0 &&
-            cur_st.st_dev == dst_st.st_dev && cur_st.st_ino == dst_st.st_ino) {
-          ::unlinkat(dir_fd, candidate.c_str(), 0);
-        }
-      }
-      ::close(dst_fd);
-      break;
-    }
-    const int close_rc = ::close(dst_fd);
-    if (close_rc != 0) {
-      out.error = std::strerror(errno);
-      if (have_dst_st) {
-        struct stat cur_st;
-        if (::fstatat(dir_fd, candidate.c_str(), &cur_st, AT_SYMLINK_NOFOLLOW) ==
-                0 &&
-            cur_st.st_dev == dst_st.st_dev && cur_st.st_ino == dst_st.st_ino) {
-          ::unlinkat(dir_fd, candidate.c_str(), 0);
-        }
-      }
-      break;
-    }
-    struct stat verify_st;
-    if (::fstatat(dir_fd, candidate.c_str(), &verify_st, AT_SYMLINK_NOFOLLOW) !=
-            0 ||
-        verify_st.st_dev != dst_st.st_dev ||
-        verify_st.st_ino != dst_st.st_ino ||
-        verify_st.st_size != src_st.st_size) {
-      out.error = "redirected download verification failed";
-      break;
-    }
-    ::close(src_fd);
-    ::close(dir_fd);
-    out.ok = true;
-    out.final_path = (std::filesystem::path(canonical_dir) / candidate).string();
-    return out;
+    if (errno == EEXIST) continue;
+    out.error = std::strerror(errno);
+    break;
   }
+  ::unlinkat(stage_fd, "payload", 0);
+  ::close(stage_fd);
+  ::unlinkat(dir_fd, stage_name.c_str(), AT_REMOVEDIR);
   ::close(src_fd);
   ::close(dir_fd);
   if (out.error.empty()) {

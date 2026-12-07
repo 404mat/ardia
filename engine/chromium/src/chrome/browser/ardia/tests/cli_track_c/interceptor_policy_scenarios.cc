@@ -15,6 +15,17 @@
 
 namespace {
 
+size_t CountStagingDirs(const std::filesystem::path& dir) {
+  size_t count = 0;
+  for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+    const std::string name = entry.path().filename().string();
+    if (name.rfind(".ardia-dl-stage-", 0) == 0) {
+      ++count;
+    }
+  }
+  return count;
+}
+
 void TestPathValidationAncestorSymlinksAndRelocation() {
   std::string error;
   assert(!ardia::ValidateInterceptorPathSyntax("", &error));
@@ -93,12 +104,26 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
       moved.final_path, dl_dir.string(), "report.pdf");
   assert(second.ok);
   assert(second.final_path.find("2-report.pdf") != std::string::npos);
+  assert(CountStagingDirs(dl_dir) == 0);
   {
     std::ifstream in(second.final_path);
     std::string content;
     in >> content;
     assert(content == "new-download");
   }
+
+  const std::filesystem::path full_dir = dir / "full_collisions";
+  assert(std::filesystem::create_directories(full_dir));
+  for (int i = 0; i < 1000; ++i) {
+    const std::string name =
+        i == 0 ? "coll.bin" : (std::to_string(i) + "-coll.bin");
+    std::ofstream f(full_dir / name);
+  }
+  auto exhausted = ardia::RelocateDownloadFileNoOverwrite(
+      src_dl.string(), full_dir.string(), "coll.bin");
+  assert(!exhausted.ok);
+  assert(CountStagingDirs(full_dir) == 0);
+  assert(std::filesystem::exists(src_dl));
 
   auto sym_dst = ardia::RelocateDownloadFileNoOverwrite(
       moved.final_path, link_dir.string(), "report.pdf");
@@ -155,6 +180,7 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
   auto q_moved =
       ardia::RelocateDownloadFileNoOverwrite(q_src.string(), dl_dir.string(), "quarantined.txt");
   assert(q_moved.ok);
+  assert(CountStagingDirs(dl_dir) == 0);
   char q_moved_got[64] = {};
   const ssize_t q_moved_len = ::getxattr(
       q_moved.final_path.c_str(), "com.apple.quarantine", q_moved_got,
