@@ -491,7 +491,7 @@ class RunnerTest(unittest.TestCase):
             seen.append((kwargs.get("encoding"), kwargs.get("errors"), kwargs.get("text")))
             return real_run(*args, **kwargs)
 
-        lister = self.utf8_program("lister", "caf\u00e9::\u2019quoted\u2019: test\n")
+        lister = self.utf8_program("lister", "caf\u00e9::\u2019quoted\u2019: test\n\n1 test, 0 benchmarks\n")
         panics = self.utf8_program(
             "panics",
             "test caf\u00e9::one ... FAILED\nthread panicked: \u201cexpected \u2713 got \u2717\u201d\n",
@@ -517,6 +517,31 @@ class RunnerTest(unittest.TestCase):
         started = gpui.time.monotonic()
         self.assertEqual(gpui.run_libtest_job(job), {"ardia-app/ardia_app/a::one"})
         self.assertLess(gpui.time.monotonic() - started, 10)
+
+    def test_windows_fails_when_no_runnable_binary_lists_a_test(self):
+        standard = [
+            ("ardia-app", "ardia_app", ("lib",), Path("ardia_app.exe"), self.scratch),
+            ("ardia-ui", "ardia_ui", ("lib",), Path("ardia_ui.exe"), self.scratch),
+        ]
+        with patch.object(gpui, "list_libtests", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "zero tests listed across 2 test binaries"):
+                gpui.windows_libtest_jobs(standard, ["ardia-app", "ardia-ui"])
+        with patch.object(gpui, "list_libtests", return_value=[]):
+            self.assertEqual(gpui.windows_libtest_jobs(standard, ["ardia-shell"]), ([], set(), set()))
+
+    def test_a_test_list_that_disagrees_with_its_libtest_summary_fails(self):
+        if gpui.os.name == "nt":
+            self.skipTest("needs a POSIX shell")
+        listed = self.utf8_program("listed", "a::one: test\nb::two: test\n\n2 tests, 0 benchmarks\n")
+        self.assertEqual(gpui.list_libtests(listed, self.scratch), ["a::one", "b::two"])
+        empty = self.utf8_program("empty", "0 tests, 0 benchmarks\n")
+        self.assertEqual(gpui.list_libtests(empty, self.scratch), [])
+        reshaped = self.utf8_program("reshaped", "test a::one\ntest b::two\n\n2 tests, 0 benchmarks\n")
+        with self.assertRaisesRegex(ValueError, "could not read the test list of reshaped"):
+            gpui.list_libtests(reshaped, self.scratch)
+        unsummarised = self.utf8_program("unsummarised", "a::one: test\n")
+        with self.assertRaisesRegex(ValueError, "summary missing"):
+            gpui.list_libtests(unsummarised, self.scratch)
 
     def test_windows_runs_chunked_libtests_then_its_harnesses_one_at_a_time_beside_doctests(self):
         doc_started = threading.Event()

@@ -77,6 +77,7 @@ LIBTEST_RACE_CHUNK_TESTS = 4
 LIBTEST_CHUNK_CHARS = 12000
 LIBTEST_OUTCOME = re.compile(r"^test (\S+)(?: - [a-z ]+)? \.\.\. (ok|FAILED|ignored)\b", re.MULTILINE)
 UTF8_OUTPUT = {"encoding": "utf-8", "errors": "replace"}
+LIBTEST_LIST_SUMMARY = re.compile(r"^(\d+) tests?, \d+ benchmarks?$", re.MULTILINE)
 MACOS_ATTACHED_HARNESSES = frozenset({("gpui_platform", "attached_macos")})
 
 
@@ -652,14 +653,21 @@ def libtest_env(manifest_dir):
 
 
 def list_libtests(exe, manifest_dir, *, ignored=False):
-    command = [str(exe), "--list", "--format", "terse", *(["--ignored"] if ignored else [])]
+    command = [str(exe), "--list", *(["--ignored"] if ignored else [])]
     result = subprocess.run(
         command, cwd=manifest_dir, env=libtest_env(manifest_dir), **UTF8_OUTPUT,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
     )
     if result.returncode != 0:
         raise ValueError(f"listing {exe.name} failed (exit {result.returncode}):\n{result.stdout}")
-    return [line[:-len(": test")] for line in result.stdout.splitlines() if line.endswith(": test")]
+    names = [line[:-len(": test")] for line in result.stdout.splitlines() if line.endswith(": test")]
+    summary = LIBTEST_LIST_SUMMARY.findall(result.stdout)
+    if len(summary) != 1 or int(summary[0]) != len(names):
+        raise ValueError(
+            f"could not read the test list of {exe.name}: read {len(names)} name(s), "
+            f"libtest summary {summary or 'missing'}:\n{result.stdout}"
+        )
+    return names
 
 
 def libtest_chunks(names, size, max_chars=LIBTEST_CHUNK_CHARS):
@@ -677,9 +685,11 @@ def windows_libtest_jobs(standard, packages):
     allowed = set(packages)
     custom = {(pkg, target) for pkg in packages for target in manifest_custom_harnesses(pkg)}
     jobs, expected, ignored = [], set(), set()
+    runnable = 0
     for pkg, target, kinds, exe, manifest_dir in standard:
         if pkg not in allowed or ("test" in kinds and (pkg, target) in custom):
             continue
+        runnable += 1
         skipped = set(list_libtests(exe, manifest_dir, ignored=True))
         names = [name for name in list_libtests(exe, manifest_dir) if name not in skipped]
         ignored |= {f"{pkg}/{target}/{name}" for name in skipped}
@@ -692,6 +702,8 @@ def windows_libtest_jobs(standard, packages):
             for chunk in libtest_chunks(race, LIBTEST_RACE_CHUNK_TESTS)
         ]
         jobs += [LibtestJob(pkg, target, exe, manifest_dir, chunk) for chunk in libtest_chunks(rest, LIBTEST_CHUNK_TESTS)]
+    if runnable and not expected:
+        raise ValueError(f"windows: zero tests listed across {runnable} test binaries")
     return jobs, expected, ignored
 
 

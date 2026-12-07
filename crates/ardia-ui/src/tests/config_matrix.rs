@@ -2025,11 +2025,16 @@ fn assert_fast_part(part: MatrixPart, cx: &mut Cx) {
         found.len()
     );
     report_as(&format!("report-{group:?}-{layout}.json"), &found, cases);
-    let (lines, spanning) = fast_part_differences(part, &found, &known());
-    for (seen, finding) in spanning {
-        let seen = if seen { "found" } else { "missing" };
-        eprintln!("MATRIX-SPAN\t{seen}\t{finding}");
-    }
+    let lines = fast_part_differences(part, &found, &known(), |k, others| {
+        let elsewhere = |probe: Probe, config: &Config| {
+            k.could_come_from(probe)
+                && k.matches_config(&config.label())
+                && others
+                    .iter()
+                    .any(|i| in_part(FAST_PARTS[*i], probe, config))
+        };
+        sweep_where(false, elsewhere, cx).0
+    });
     assert_no_differences(&lines);
 }
 
@@ -2050,29 +2055,37 @@ fn fast_part_differences(
     part: MatrixPart,
     found: &[Finding],
     known: &[Known],
-) -> (Vec<String>, Vec<(bool, String)>) {
+    mut sweep_elsewhere: impl FnMut(&Known, &BTreeSet<usize>) -> Vec<Finding>,
+) -> Vec<String> {
     let (configs, probes) = (configs(), probes(false));
     let here = FAST_PARTS
         .iter()
         .position(|p| *p == part)
         .expect("a fast matrix part");
-    let homes: Vec<BTreeSet<usize>> = known
+    let decided: Vec<bool> = known
         .iter()
-        .map(|k| known_homes(k, &configs, &probes))
+        .map(|k| {
+            let homes = known_homes(k, &configs, &probes);
+            let owner = homes.first() == Some(&here);
+            if homes.len() <= 1 || !owner {
+                return owner;
+            }
+            let checked = shard().1 == 1 && !REPORTED_ONLY.contains(&k.check.as_str());
+            if !checked || found.iter().any(|f| k.matches(f)) {
+                return true;
+            }
+            let others: BTreeSet<usize> = homes.into_iter().filter(|i| *i != here).collect();
+            !sweep_elsewhere(k, &others).iter().any(|f| k.matches(f))
+        })
         .collect();
-    let owned_here = |k: &Known| {
-        let index = known.iter().position(|o| std::ptr::eq(o, k));
-        index.is_some_and(|i| homes[i].len() == 1 && homes[i].contains(&here))
+    let decides = |k: &Known| {
+        known
+            .iter()
+            .position(|o| std::ptr::eq(o, k))
+            .is_some_and(|i| decided[i])
     };
     let keep = |probe: Probe, config: &Config| in_part(part, probe, config);
-    let lines = differences(found, false, known, keep, owned_here);
-    let spanning = known
-        .iter()
-        .zip(&homes)
-        .filter(|(_, homes)| homes.len() > 1 && homes.contains(&here))
-        .map(|(k, _)| (found.iter().any(|f| k.matches(f)), k.finding.clone()))
-        .collect();
-    (lines, spanning)
+    differences(found, false, known, keep, decides)
 }
 
 macro_rules! fast_matrix_parts {
@@ -2317,35 +2330,99 @@ fn a_motion_case_never_runs_beside_an_earlier_cases_window_with_its_id(cx: &mut 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 }
 
+fn part_index(part: MatrixPart) -> usize {
+    FAST_PARTS
+        .iter()
+        .position(|p| *p == part)
+        .expect("a fast matrix part")
+}
+
+fn fold_finding(check: &'static str, layout: &str) -> Finding {
+    let config = format!("layout={layout} sidebar=docked depth=2");
+    Finding::new(
+        "fold outer group, active tab inside".to_owned(),
+        check,
+        config,
+        "40 rows".to_owned(),
+    )
+}
+
 #[test]
-fn a_custom_baseline_entry_spanning_parts_is_left_to_the_combined_run() {
+fn a_spanning_custom_entry_is_decided_once_by_the_first_part_it_can_show_in() {
+    let custom = known_from(
+        r#"[{"finding": "every fold rebuilds rows", "probe": "fold", "check": "rows rebuilt", "config": []}]"#,
+    );
+    let (configs, probes) = (configs(), probes(false));
+    let (folds_sidebar, folds_top) = (
+        (ProbeGroup::Folds, TabLayout::Sidebar),
+        (ProbeGroup::Folds, TabLayout::Top),
+    );
+    let homes = known_homes(&custom[0], &configs, &probes);
+    assert_eq!(
+        homes,
+        BTreeSet::from([part_index(folds_sidebar), part_index(folds_top)])
+    );
+    let owner = FAST_PARTS[*homes.first().expect("a home")];
+    let other = if owner == folds_sidebar {
+        folds_top
+    } else {
+        folds_sidebar
+    };
+    let other_layout = other.1.key();
+    let mut swept = Vec::new();
+    let lines = fast_part_differences(owner, &[], &custom, |_, others| {
+        swept.push(others.clone());
+        Vec::new()
+    });
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("every fold rebuilds rows no longer shows"));
+    assert_eq!(swept, vec![BTreeSet::from([part_index(other)])]);
+    let lines = fast_part_differences(owner, &[], &custom, |_, _| {
+        vec![fold_finding("rows rebuilt", other_layout)]
+    });
+    assert!(lines.is_empty(), "{lines:?}");
+    let lines = fast_part_differences(other, &[], &custom, |_, _| {
+        panic!("only the owning part sweeps elsewhere")
+    });
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
+#[test]
+fn a_spanning_custom_entry_for_a_reported_only_check_never_fails_as_stale() {
+    let custom = known_from(
+        r#"[{"finding": "keys the test platform cannot drive", "probe": "key ", "check": "harness", "config": []}]"#,
+    );
+    let (configs, probes) = (configs(), probes(false));
+    let homes = known_homes(&custom[0], &configs, &probes);
+    assert!(homes.len() > 1, "{homes:?}");
+    for home in homes {
+        let lines = fast_part_differences(FAST_PARTS[home], &[], &custom, |_, _| {
+            panic!("a reported-only entry is never looked for elsewhere")
+        });
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+}
+
+#[test]
+fn spanning_custom_entries_sharing_a_label_are_each_decided_on_their_own() {
     let custom = known_from(
         r#"[
-            {"finding": "every fold rebuilds rows", "probe": "fold", "check": "rows rebuilt", "config": []},
-            {"finding": "sidebar folds rebuild rows", "probe": "fold", "check": "rows rebuilt", "config": ["layout=sidebar"]}
+            {"finding": "fold cost", "probe": "fold", "check": "rows rebuilt", "config": []},
+            {"finding": "fold cost", "probe": "fold", "check": "frame budget", "config": []}
         ]"#,
     );
     let (configs, probes) = (configs(), probes(false));
-    let folds_sidebar = (ProbeGroup::Folds, TabLayout::Sidebar);
-    let folds_top = (ProbeGroup::Folds, TabLayout::Top);
-    let index = |part: MatrixPart| FAST_PARTS.iter().position(|p| *p == part).expect("a part");
-    assert_eq!(
-        known_homes(&custom[0], &configs, &probes),
-        BTreeSet::from([index(folds_sidebar), index(folds_top)])
-    );
-    let (lines, spanning) = fast_part_differences(folds_top, &[], &custom);
-    assert!(lines.is_empty(), "{lines:?}");
-    assert_eq!(
-        spanning,
-        vec![(false, "every fold rebuilds rows".to_owned())]
-    );
-    let (lines, spanning) = fast_part_differences(folds_sidebar, &[], &custom);
+    let owner = FAST_PARTS[*known_homes(&custom[0], &configs, &probes)
+        .first()
+        .expect("a home")];
+    let other_layout = if owner.1 == TabLayout::Sidebar {
+        "top"
+    } else {
+        "sidebar"
+    };
+    let lines = fast_part_differences(owner, &[], &custom, |_, _| {
+        vec![fold_finding("rows rebuilt", other_layout)]
+    });
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].starts_with("sidebar folds rebuild rows no longer shows"));
-    assert_eq!(
-        spanning,
-        vec![(false, "every fold rebuilds rows".to_owned())]
-    );
-    let (_, none) = fast_part_differences((ProbeGroup::Keys, TabLayout::Top), &[], &custom);
-    assert!(none.is_empty());
+    assert!(lines[0].contains("[fold] frame budget"), "{lines:?}");
 }
