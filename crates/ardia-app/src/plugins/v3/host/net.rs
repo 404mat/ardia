@@ -64,6 +64,7 @@ struct SocketControl {
     stream: Mutex<Option<TcpStream>>,
     canceled: AtomicBool,
     closing: AtomicBool,
+    close_deadline: Mutex<Option<Instant>>,
 }
 
 type Control = Arc<SocketControl>;
@@ -138,6 +139,7 @@ impl Open {
             if control.closing.swap(true, Ordering::AcqRel) {
                 return false;
             }
+            *control.close_deadline.lock() = Some(Instant::now() + CLOSE_TIMEOUT);
             let _ = outgoing.send(Outgoing::Close);
             if !ready.load(Ordering::Acquire) {
                 cut(control);
@@ -592,7 +594,7 @@ impl Deadlined {
     fn settle(&mut self) -> std::io::Result<()> {
         self.deadline = None;
         self.control.set_read_timeout(Some(SOCKET_POLL))?;
-        self.control.set_write_timeout(Some(WRITE_TIMEOUT))
+        self.control.set_write_timeout(Some(SOCKET_POLL))
     }
 
     fn bound_close(&self, left: Duration) {
@@ -626,11 +628,23 @@ impl Read for Deadlined {
 
 impl Write for Deadlined {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.shared.canceled.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                WS_CLOSED,
+            ));
+        }
         self.arm()?;
         self.inner.write(buf)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        if self.shared.canceled.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                WS_CLOSED,
+            ));
+        }
         self.arm()?;
         self.inner.flush()
     }
@@ -719,7 +733,6 @@ type Pending = Option<(tungstenite::Message, usize)>;
 struct Outbox {
     pending: Pending,
     needs_flush: bool,
-    close_deadline: Option<Instant>,
 }
 
 fn send_outgoing<S: Read + Write>(
@@ -728,13 +741,10 @@ fn send_outgoing<S: Read + Write>(
     outgoing: &Receiver<Outgoing>,
     queued: &AtomicUsize,
     outbox: &mut Outbox,
-    close_timeout: Option<Duration>,
+    close_deadline: Option<Instant>,
 ) -> Option<Value> {
     use tungstenite::Message;
-    if let Some(close_timeout) = close_timeout {
-        let deadline = *outbox
-            .close_deadline
-            .get_or_insert_with(|| Instant::now() + close_timeout);
+    if let Some(deadline) = close_deadline {
         if let Some((_, charge)) = outbox.pending.take() {
             queued.fetch_sub(charge, Ordering::AcqRel);
         }
@@ -841,21 +851,24 @@ fn pump_socket(
         if control.canceled.load(Ordering::Acquire) {
             return json!({ "id": id, "code": 1000 });
         }
-        let close_timeout = control.closing.load(Ordering::Acquire).then(|| {
-            let deadline = *outbox
+        let close_deadline = if control.closing.load(Ordering::Acquire) {
+            let deadline = *control
                 .close_deadline
+                .lock()
                 .get_or_insert_with(|| Instant::now() + CLOSE_TIMEOUT);
             let left = deadline.saturating_duration_since(Instant::now());
             socket.get_mut().bound_close(left);
-            CLOSE_TIMEOUT
-        });
+            Some(deadline)
+        } else {
+            None
+        };
         if let Some(closed) = send_outgoing(
             &mut socket,
             id,
             outgoing,
             queued,
             &mut outbox,
-            close_timeout,
+            close_deadline,
         ) {
             return closed;
         }
@@ -1612,10 +1625,6 @@ mod tests {
                 ready: Arc::new(AtomicBool::new(true)),
             })
             .unwrap();
-        assert!(open.close_one(id));
-        assert!(open.holds(id), "slot stays occupied until the worker exits");
-        assert!(!open.close_one(id), "duplicate close returns false");
-        assert!(send_on(&open, &[json!(id), json!("late")]).is_err());
 
         let gate = Gate::default();
         let mut socket = tungstenite::WebSocket::from_raw_socket(
@@ -1635,14 +1644,21 @@ mod tests {
             None
         );
         assert!(outbox.pending.is_some());
-        let short = Some(Duration::from_millis(20));
-        let first = send_outgoing(&mut socket, id, &incoming, &queued, &mut outbox, short);
+
+        assert!(open.close_one(id));
+        assert!(open.holds(id), "slot stays occupied until the worker exits");
+        assert!(control.close_deadline.lock().is_some());
+        assert!(!open.close_one(id), "duplicate close returns false");
+        assert!(send_on(&open, &[json!(id), json!("late")]).is_err());
+
+        let deadline = Some(Instant::now() + Duration::from_millis(20));
+        let first = send_outgoing(&mut socket, id, &incoming, &queued, &mut outbox, deadline);
         assert!(outbox.pending.is_none());
         let closed = if first.is_some() {
             first
         } else {
             std::thread::sleep(Duration::from_millis(30));
-            send_outgoing(&mut socket, id, &incoming, &queued, &mut outbox, short)
+            send_outgoing(&mut socket, id, &incoming, &queued, &mut outbox, deadline)
         };
         assert_eq!(closed, Some(json!({ "id": id, "code": 1000 })));
         open.remove(id);
