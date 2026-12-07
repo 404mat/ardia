@@ -137,6 +137,29 @@ void TestACommitNoticeNeverSwallowsTheFocusNoticeAfterIt() {
   assert(notices.size() == 1);
 }
 
+void TestCommitNoticesNeverEvictAQueuedFocusNotice() {
+  PageNotices notices;
+  notices.Push(5, false);
+  for (uint64_t page = 100; page < 100 + 3 * PageNotices::kKept; ++page) {
+    notices.PushCommitted(page, 1);
+  }
+  assert(notices.size() == PageNotices::kKept);
+  std::optional<PageNotice> first = notices.Pop();
+  assert(first && first->page == 5 && !first->gone && first->committed == 0);
+  for (uint64_t page = 1; page <= PageNotices::kKept + 8; ++page) {
+    notices.Push(page, false);
+  }
+  for (uint64_t page = 1; page <= 8; ++page) {
+    notices.Push(page, false);
+  }
+  size_t focused = 0;
+  while (std::optional<PageNotice> notice = notices.Pop()) {
+    assert(!notice->gone && notice->committed == 0);
+    ++focused;
+  }
+  assert(focused >= PageNotices::kKept);
+}
+
 void TestPlacementsClampTheClipIntoTheFrame() {
   std::optional<PagePlacement> whole =
       ValidPagePlacement({10, 20, 800, 600, 0, 0, 800, 600});
@@ -229,6 +252,7 @@ int main() {
   TestPageNoticesKeepOrderAndDropRepeatedFocus();
   TestACommittedPageKeepsOnlyItsNewestPlacement();
   TestACommitNoticeNeverSwallowsTheFocusNoticeAfterIt();
+  TestCommitNoticesNeverEvictAQueuedFocusNotice();
   TestPlacementsClampTheClipIntoTheFrame();
   TestPopupsAnchorOnTheFullFrameOfAPageClippedAtTheLeftAndTop();
   TestANewPageGetsTheKeyboardItWasPromisedOnceShown();
