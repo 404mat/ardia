@@ -210,7 +210,7 @@ impl World {
 
     fn wait_for_changes(&self, at_least: usize) {
         let deadline = Instant::now() + WAIT;
-        while self.env.changed.load(Ordering::Acquire) < at_least {
+        while self.env.changed.load(Ordering::Acquire) < at_least || !self.manager.settled() {
             assert!(Instant::now() < deadline, "the toggles never settled");
             std::thread::sleep(Duration::from_millis(5));
         }

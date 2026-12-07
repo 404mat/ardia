@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_shell::{DirectorySource, MountSpec, RuntimeConfig, ShellRuntime, ThemePalette};
@@ -59,8 +59,24 @@ pub struct Manager {
     plugins: Mutex<BTreeMap<String, Entry>>,
     lifecycle: Mutex<()>,
     stopped: AtomicBool,
+    pending_work: AtomicUsize,
     folder_watch: Mutex<Option<Arc<crate::folder_watch::FolderWatcher>>>,
     cdp_routes: Arc<host::cdp::Routes>,
+}
+
+struct WorkGuard(Arc<Manager>);
+
+impl WorkGuard {
+    fn enter(manager: &Arc<Manager>) -> Self {
+        manager.pending_work.fetch_add(1, Ordering::AcqRel);
+        WorkGuard(Arc::clone(manager))
+    }
+}
+
+impl Drop for WorkGuard {
+    fn drop(&mut self) {
+        self.0.pending_work.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 fn hex(color: gpui::Hsla) -> String {
@@ -105,9 +121,15 @@ impl Manager {
             plugins: Mutex::new(BTreeMap::new()),
             lifecycle: Mutex::new(()),
             stopped: AtomicBool::new(false),
+            pending_work: AtomicUsize::new(0),
             folder_watch: Mutex::new(None),
             cdp_routes: Arc::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub fn settled(&self) -> bool {
+        self.pending_work.load(Ordering::Acquire) == 0
     }
 
     pub fn roots(&self) -> [(PathBuf, Source); 2] {
@@ -589,14 +611,15 @@ impl Manager {
         if saved == Ok(false) && !stops_a_running_one {
             return false;
         }
-        let manager = Arc::clone(self);
+        let guard = WorkGuard::enter(self);
         let id = id.to_owned();
         let applied =
             crate::counted::thread_under("ardia-plugins-v3", crate::counted::token(), move || {
-                if let Err(problem) = manager.reconcile(&id) {
+                let guard = guard;
+                if let Err(problem) = guard.0.reconcile(&id) {
                     log::warn!(target: "ardia_app::plugins::v3", "{id}: {problem}");
                 }
-                manager.env.changed();
+                guard.0.env.changed();
             });
         if applied.is_err() {
             log::warn!(target: "ardia_app::plugins::v3", "couldn't apply a plugin grant change");
@@ -605,11 +628,12 @@ impl Manager {
     }
 
     fn refresh_in_background(self: &Arc<Self>) {
-        let manager = Arc::clone(self);
+        let guard = WorkGuard::enter(self);
         let spawned =
             crate::counted::thread_under("ardia-plugins-v3", crate::counted::token(), move || {
-                manager.discover();
-                manager.env.changed();
+                let guard = guard;
+                guard.0.discover();
+                guard.0.env.changed();
             });
         if spawned.is_err() {
             log::warn!(target: "ardia_app::plugins::v3", "couldn't refresh plugin manifests");
