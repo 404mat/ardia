@@ -802,6 +802,7 @@
   "restoreSession": true,
   "searchEngine": "google",
   "searchSuggestions": true,
+  "bangs": true,
   "selectedTabGlow": "off",
   "selectedTopApp": "ring",
   "separateDownloadFolders": false,

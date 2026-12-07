@@ -183,6 +183,15 @@
   "synced": true
  },
  {
+  "key": "bangs",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "commandBarHistory",
   "schema": {
    "type": "boolean"

@@ -361,6 +361,7 @@ settings! {
     custom_site_searches: "customSiteSearches" => Vec<CustomSiteSearch> = Vec::new(), any, true;
     extension_search_engines: "extensionSearchEngines" => Vec<ExtensionSearchEngine> = Vec::new(), any, false;
     search_suggestions: "searchSuggestions" => bool = true, any, true;
+    bangs: "bangs" => bool = true, any, true;
     command_bar_history: "commandBarHistory" => bool = true, any, true;
     show_selection_search: "showSelectionSearch" => bool = true, any, true;
     tab_layout: "tabLayout" => TabLayout = TabLayout::Sidebar, any, true;

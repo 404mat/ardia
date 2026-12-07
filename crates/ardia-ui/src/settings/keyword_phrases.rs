@@ -389,6 +389,18 @@ pub const PHRASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "profiles.bangs",
+        &[
+            "bang",
+            "!bang",
+            "duckduckgo bangs",
+            "kagi bangs",
+            "shortcuts",
+            "exclamation mark",
+            "let the search engine handle bangs",
+        ],
+    ),
+    (
         "profiles.showSelectionSearch",
         &[
             "selection",

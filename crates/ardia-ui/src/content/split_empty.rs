@@ -476,6 +476,7 @@ impl BrowserWindowView {
                     crate::omnibox::provider_queries::query_providers(
                         &host,
                         profile,
+                        state.settings.bangs,
                         &mut pane.panel,
                         window,
                         cx,

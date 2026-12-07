@@ -45,13 +45,14 @@ pub fn window_profile(state: &BrowserState, window: &WindowId) -> ProfileId {
 pub fn query_providers<V: 'static>(
     host: &Arc<dyn UiHost>,
     profile: ProfileId,
+    bangs: bool,
     panel: &mut CommandPanel,
     window: &mut Window,
     cx: &mut Context<V>,
     deliver: impl Fn(&mut V, ProviderAnswer, &mut Window, &mut Context<V>) + Clone + 'static,
 ) {
     let round = panel.begin_provider_round();
-    for (id, query, ask) in panel.provider_requests() {
+    for (id, query, ask) in panel.provider_requests(bangs) {
         let rows: futures::future::LocalBoxFuture<'static, Option<Vec<ProviderRow>>> = match ask {
             ProviderQuery::Plugin if id.starts_with(HOOK_PROVIDER_PREFIX) => host
                 .query_hook_omnibox_provider(&id, &query)
