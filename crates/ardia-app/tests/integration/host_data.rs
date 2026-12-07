@@ -586,7 +586,11 @@ fn a_toolbar_click_whose_popup_the_engine_cannot_host_leaves_the_clicked_page_ac
         .snapshot()
         .view_tabs(window.as_str(), None)
         .len();
-    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app
+        .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+            tab: tab.clone(),
+            extension_id: "alpha".into(),
+        });
     h.app.pump();
     assert!(h.app.extension_popup(&window).is_none());
     let state = h.app.store().snapshot();
