@@ -143,12 +143,6 @@ impl Room {
             .map(move |(key, slide)| (key, slide.to - slide.value(now)))
     }
 
-    pub fn now_at(&self, now: Instant) -> impl Iterator<Item = (&RoomKey, f32)> {
-        self.slides
-            .iter()
-            .map(move |(key, slide)| (key, slide.value(now)))
-    }
-
     pub fn moving(&self, now: Instant) -> bool {
         self.slides.values().any(|s| s.moving(now))
     }

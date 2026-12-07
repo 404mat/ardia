@@ -541,10 +541,14 @@ pub fn snapshot_into(window: &str) -> Option<ardia_state::GroupId> {
     with_drag(window, |s| s.into.clone())
 }
 
-pub fn header_shifts(window: &str, group: &GroupId) -> (f32, f32) {
+pub fn over_top_apps(window: &str) -> bool {
+    with_drag(window, |s| s.over_tiles)
+}
+
+pub fn header_shown_shift(window: &str, group: &GroupId) -> f32 {
     with_drag(window, |s| {
         if !s.lifted {
-            return (0.0, 0.0);
+            return 0.0;
         }
         let Some(top) = s
             .group_tops
@@ -552,7 +556,7 @@ pub fn header_shifts(window: &str, group: &GroupId) -> (f32, f32) {
             .find(|(g, _)| g == group)
             .map(|(_, top)| *top)
         else {
-            return (0.0, 0.0);
+            return 0.0;
         };
         let anchor = |tab: &TabId| s.frames.iter().find(|f| &f.tab == tab).map(|f| f.top);
         let pinned = s.list_top.is_some_and(|list_top| top < list_top);
@@ -575,19 +579,11 @@ pub fn header_shifts(window: &str, group: &GroupId) -> (f32, f32) {
             RoomKey::End => false,
         };
         let now = crate::sidebar::motion_clock::now();
-        let shown = s
-            .room
+        s.room
             .still_to_move(now)
             .filter(|(key, _)| above(key))
             .map(|(_, left)| left)
-            .sum();
-        let gapless = -s
-            .room
-            .now_at(now)
-            .filter(|(key, _)| above(key))
-            .map(|(_, at)| at)
-            .sum::<f32>();
-        (shown, gapless)
+            .sum()
     })
 }
 
@@ -595,6 +591,9 @@ pub fn note_into(window: &str, group: Option<ardia_state::GroupId>) -> bool {
     let changed = with_drag(window, |s| {
         if s.dragging.is_none() || s.into == group {
             return false;
+        }
+        if group.is_none() {
+            s.gap = None;
         }
         s.into = group;
         true
@@ -1118,7 +1117,10 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
         let collapse = (s.kind == Some(DragKind::Row) && s.source.is_some())
             || s.kind == Some(DragKind::Group);
         let mut armed: Option<(TabId, SplitHalf)> = None;
-        if away || into || split_over_tiles {
+        if into {
+            s.rest = None;
+            s.spot = None;
+        } else if away || split_over_tiles {
             s.rest = None;
             s.spot = None;
             s.gap = None;
@@ -3221,7 +3223,6 @@ pub struct GridTarget {
     pub emit: Emit,
     pub sidebar: Option<(f32, f32)>,
     pub cells: usize,
-    pub shown: usize,
     pub home: Option<usize>,
     pub inner: f32,
     pub balanced: bool,
@@ -3239,21 +3240,7 @@ fn index_head(heads: &[(TabId, bool)], gap: Option<usize>, slot: usize) -> Optio
     heads.get(index).map(|(h, _)| h.clone())
 }
 
-pub fn grid_rows(count: usize, inner: f32, balanced: bool, scale: DeviceScale) -> usize {
-    if count == 0 {
-        return 0;
-    }
-    count.div_ceil(fitted_grid(count, inner, balanced, scale).columns.max(1))
-}
-
 impl GridTarget {
-    pub fn placeholder_height(&self, fit: GridFit) -> f32 {
-        let resting = self.cells + usize::from(self.home.is_some());
-        let rows = |count| grid_rows(count, self.inner, self.balanced, self.scale);
-        let extra = rows(self.shown).saturating_sub(rows(resting).max(1));
-        extra as f32 * f32::from(px(fit.height) + px(fit.gap))
-    }
-
     pub fn moved(&self, event: &DragMoveEvent<TabDrag>, win: &mut Window, cx: &mut App) {
         if !self.current {
             return;
@@ -3299,7 +3286,7 @@ impl GridTarget {
         let total = self.cells + 1;
         let fit = fitted_grid(total, self.inner, self.balanced, self.scale);
         let width = fit.width;
-        let floor = f32::from(px(self.floor)) - self.placeholder_height(fit);
+        let floor = f32::from(px(self.floor));
         with_drag(&self.window, |s| {
             s.tiles = Some(bounds);
             s.tiles_floor = floor;
@@ -3976,6 +3963,24 @@ fn ghost_count(ghost: &Ghost) -> AnyElement {
         .into_any_element()
 }
 
+pub fn ghost_tile_face(
+    over_tiles: bool,
+    into: bool,
+    tile_kind: bool,
+    spot: Option<&DropSpot>,
+) -> bool {
+    let row_spot = matches!(
+        spot,
+        Some(
+            DropSpot::BeforeRow(_)
+                | DropSpot::AfterRow(_)
+                | DropSpot::RowsEnd
+                | DropSpot::PinnedEnd
+        )
+    );
+    !into && (over_tiles || tile_kind && !row_spot)
+}
+
 fn retarget_after_relift(key: &str, win: &mut Window, cx: &mut App) {
     let start = with_drag(key, |s| {
         let start = s.relift && s.dragging.is_some() && !s.relift_queued;
@@ -4048,19 +4053,11 @@ impl Render for GhostView {
             tile_target,
             sidebar_px,
         ) = state;
-        let over_profiles = with_drag(&ghost.window, |s| s.over_profile.is_some());
+        let (over_profiles, into) = with_drag(&ghost.window, |s| {
+            (s.over_profile.is_some(), s.into.is_some())
+        });
         let tile_kind = ghost.kind == DragKind::Tile;
-        let tile_face = over_tiles
-            || tile_kind
-                && !matches!(
-                    spot,
-                    Some(
-                        DropSpot::BeforeRow(_)
-                            | DropSpot::AfterRow(_)
-                            | DropSpot::RowsEnd
-                            | DropSpot::PinnedEnd
-                    )
-                );
+        let tile_face = ghost_tile_face(over_tiles, into, tile_kind, spot.as_ref());
         let pane = match (&spot, pointer) {
             (Some(DropSpot::Split(target, half)), Some(pointer)) => frames
                 .iter()
@@ -4872,6 +4869,13 @@ mod tests {
         assert!(
             !into_group_band(100.0, 36.0, 105.0, 0.0) && !into_group_band(100.0, 36.0, 131.0, 0.0)
         );
+        let row = DropSpot::BeforeRow(TabId::from("row"));
+        assert!(ghost_tile_face(true, false, false, None));
+        assert!(ghost_tile_face(false, false, true, None));
+        assert!(!ghost_tile_face(false, false, true, Some(&row)));
+        assert!(!ghost_tile_face(false, true, true, None));
+        assert!(!ghost_tile_face(true, true, true, None));
+        assert!(!ghost_tile_face(false, false, false, None));
         assert!(
             into_group_band(100.0, 36.0, 105.5, INTO_GROUP_HYSTERESIS)
                 && into_group_band(100.0, 36.0, 130.5, INTO_GROUP_HYSTERESIS)

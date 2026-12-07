@@ -336,11 +336,13 @@ fn assert_steady_sweep(scene: &Scene, cx: &mut TestAppContext, label: &str) {
             "{label}: sweeping {name}, a folder flashes: {flashes:?}\n{traces}"
         );
     }
-    let span = lit_span(&up, "Kyrra");
-    assert!(
-        span >= STEADY_LIT,
-        "{label}: sweeping up, Kyrra stays lit for only {span:.1}pt of travel\n{traces}"
-    );
+    for (name, rows) in [("up", &up), ("down again", &again)] {
+        let span = lit_span(rows, "Kyrra");
+        assert!(
+            span >= STEADY_LIT,
+            "{label}: sweeping {name}, Kyrra stays lit for only {span:.1}pt of travel\n{traces}"
+        );
+    }
 }
 
 fn held_flips(scene: &Scene, cx: &mut TestAppContext, from_above: bool) -> Vec<String> {
@@ -494,5 +496,199 @@ fn a_row_dropped_on_the_first_collapsed_pinned_folder_goes_inside(cx: &mut TestA
             .tab(scene.dragged.as_str())
             .and_then(|t| t.pin.clone()),
         None
+    );
+}
+
+fn tile_order(scene: &Scene) -> Vec<TabId> {
+    let state = scene.browser.state();
+    state
+        .window(scene.browser.window.as_str())
+        .map(|w| w.tab_ids.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| {
+            state
+                .tab(id.as_str())
+                .and_then(|t| t.pin.clone())
+                .is_some_and(|p| p.is_tile())
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_row_dropped_on_the_centre_of_the_painted_seventh_slot_becomes_the_last_top_app(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 6, false);
+    let tile = |cx: &mut TestAppContext, i: usize| {
+        let selector: &'static str =
+            Box::leak(format!("tile:{}", scene.tiles[i].as_str()).into_boxed_str());
+        scene.browser.bounds(cx, selector).expect("a Top App tile")
+    };
+    let first = tile(cx, 0);
+    let below_first = tile(cx, 3);
+    let pitch = below_first.top() - first.top();
+    let mut lifted = lift(&scene, cx);
+    let centre = point(first.center().x, below_first.center().y + pitch);
+    walk(
+        &mut lifted.visual,
+        point(lifted.x, lifted.grid.bottom() - px(20.)),
+        centre,
+    );
+    for _ in 0..6 {
+        move_to(&mut lifted.visual, centre);
+    }
+    let over = with_drag(scene.browser.window.as_str(), |s| s.over_tiles);
+    let grid = lifted.visual.debug_bounds("pinned-grid");
+    lifted
+        .visual
+        .simulate_mouse_up(centre, MouseButton::Left, Modifiers::none());
+    lifted.visual.run_until_parked();
+    crate::sidebar::motion_clock::run_freely();
+    assert!(
+        over,
+        "the painted seventh slot still targets Top Apps at its centre {centre:?}, grid {grid:?}"
+    );
+    let order = tile_order(&scene);
+    assert_eq!(order.len(), scene.tiles.len() + 1, "{order:?}");
+    assert_eq!(
+        order.last(),
+        Some(&scene.dragged),
+        "the row lands in the seventh slot"
+    );
+}
+
+#[gpui::test]
+fn a_row_brought_down_onto_a_collapsed_pinned_folder_from_above_goes_inside(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 6, false);
+    let mut lifted = lift(&scene, cx);
+    let window = scene.browser.window.as_str().to_owned();
+    let below = lifted.kyrra + 80.0;
+    let above = lifted.kyrra + 2.0;
+    walk(
+        &mut lifted.visual,
+        point(lifted.x, lifted.grid.bottom() - px(20.)),
+        point(lifted.x, px(below)),
+    );
+    walk(
+        &mut lifted.visual,
+        point(lifted.x, px(below)),
+        point(lifted.x, px(above)),
+    );
+    for _ in 0..12 {
+        frame(&mut lifted.visual);
+    }
+    let shown = header_top(&scene.browser, &scene.folders[0]);
+    let centre = shown
+        + (ardia_theme::layout::sidebar::GROUP_BORDER
+            + ardia_theme::layout::sidebar::row_height() / 2.0)
+            * crate::scale::current();
+    let descent = leg(&scene, &mut lifted, above, centre);
+    let mut held = Vec::new();
+    for _ in 0..12 {
+        move_to(&mut lifted.visual, point(lifted.x, px(centre)));
+        held.push(seen(&scene, &mut lifted.visual, centre));
+    }
+    let into = crate::sidebar::drag::snapshot_into(&window);
+    lifted.visual.simulate_mouse_up(
+        point(lifted.x, px(centre)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    lifted.visual.run_until_parked();
+    crate::sidebar::motion_clock::run_freely();
+    let traces = format!(
+        "gap above Kyrra moved it to {shown:.1}\ndescent:\n{}\nheld:\n{}",
+        trace(&descent),
+        trace(&held)
+    );
+    assert!(
+        flips_back(&descent, true).is_empty() && flips_back(&held, false).is_empty(),
+        "coming down onto Kyrra flickers\n{traces}"
+    );
+    assert!(
+        held.iter().all(|s| s.aim == Aim::Into("Kyrra")),
+        "Kyrra stays lit while held\n{traces}"
+    );
+    assert_eq!(into.as_ref(), Some(&scene.folders[0]), "{traces}");
+    assert_eq!(
+        scene
+            .browser
+            .state()
+            .group_of(scene.dragged.as_str())
+            .map(|g| g.id.clone()),
+        Some(scene.folders[0].clone()),
+        "the row drops into Kyrra"
+    );
+}
+
+#[gpui::test]
+fn a_top_app_held_over_a_collapsed_pinned_folder_keeps_its_row_face(cx: &mut TestAppContext) {
+    let scene = scene(cx, 6, false);
+    let window = scene.browser.window.as_str().to_owned();
+    let selector: &'static str =
+        Box::leak(format!("tile:{}", scene.tiles[5].as_str()).into_boxed_str());
+    let from = scene
+        .browser
+        .bounds(cx, selector)
+        .expect("the last Top App")
+        .center();
+    let trips = header_top(&scene.browser, &scene.folders[2]);
+    let x = scene
+        .browser
+        .bounds(cx, "pinned-grid")
+        .expect("the Top Apps grid")
+        .center()
+        .x;
+    let centre = trips
+        + (ardia_theme::layout::sidebar::GROUP_BORDER
+            + ardia_theme::layout::sidebar::row_height() / 2.0)
+            * crate::scale::current();
+    let mut visual = VisualTestContext::from_window(scene.browser.handle.into(), cx);
+    crate::sidebar::motion_clock::step_by_hand();
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    move_to(&mut visual, from + point(px(0.), px(12.)));
+    walk(
+        &mut visual,
+        from + point(px(0.), px(12.)),
+        point(x, px(trips + 80.0)),
+    );
+    walk(
+        &mut visual,
+        point(x, px(trips + 80.0)),
+        point(x, px(centre)),
+    );
+    let mut faces = Vec::new();
+    for _ in 0..8 {
+        move_to(&mut visual, point(x, px(centre)));
+        faces.push(with_drag(&window, |s| {
+            (
+                s.into.clone(),
+                s.kind,
+                crate::sidebar::drag::ghost_tile_face(
+                    s.over_tiles,
+                    s.into.is_some(),
+                    s.kind == Some(crate::sidebar::drag::DragKind::Tile),
+                    s.spot.as_ref(),
+                ),
+            )
+        }));
+    }
+    visual.simulate_mouse_up(point(x, px(centre)), MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    crate::sidebar::motion_clock::run_freely();
+    assert!(
+        faces
+            .iter()
+            .all(|(into, kind, _)| into.as_ref() == Some(&scene.folders[2])
+                && *kind == Some(crate::sidebar::drag::DragKind::Tile)),
+        "the Top App lights trips while held on it: {faces:?}"
+    );
+    assert!(
+        faces.iter().all(|(.., tile_face)| !tile_face),
+        "the pill keeps its row face while trips is lit: {faces:?}"
     );
 }
