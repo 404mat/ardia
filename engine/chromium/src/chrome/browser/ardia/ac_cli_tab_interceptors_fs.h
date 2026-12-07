@@ -31,16 +31,19 @@ namespace ardia {
 
 inline constexpr size_t kMaxInterceptorPathBytes = 4096;
 
+inline bool FailFs(std::string* error, std::string_view msg) {
+  if (error) *error = std::string(msg);
+  return false;
+}
+
 inline bool ValidateInterceptorPathSyntax(std::string_view path,
                                           std::string* error) {
   if (path.empty() || path.size() > kMaxInterceptorPathBytes) {
-    if (error) *error = "path must be a non-empty absolute path";
-    return false;
+    return FailFs(error, "path must be a non-empty absolute path");
   }
   for (char ch : path) {
     if (ch == '\0' || ch == '\r' || ch == '\n') {
-      if (error) *error = "path contains control characters";
-      return false;
+      return FailFs(error, "path contains control characters");
     }
   }
   const bool posix_abs = path[0] == '/';
@@ -49,10 +52,7 @@ inline bool ValidateInterceptorPathSyntax(std::string_view path,
       ((path[0] >= 'A' && path[0] <= 'Z') ||
        (path[0] >= 'a' && path[0] <= 'z')) &&
       path[1] == ':' && (path[2] == '\\' || path[2] == '/');
-  if (!posix_abs && !win_abs) {
-    if (error) *error = "path must be absolute";
-    return false;
-  }
+  if (!posix_abs && !win_abs) return FailFs(error, "path must be absolute");
   size_t pos = 0;
   while (pos < path.size()) {
     size_t next = path.find_first_of("/\\", pos);
@@ -60,8 +60,7 @@ inline bool ValidateInterceptorPathSyntax(std::string_view path,
                                ? path.substr(pos)
                                : path.substr(pos, next - pos);
     if (seg == "..") {
-      if (error) *error = "path must not contain parent traversal (..)";
-      return false;
+      return FailFs(error, "path must not contain parent traversal (..)");
     }
     if (next == std::string_view::npos) break;
     pos = next + 1;
@@ -91,14 +90,10 @@ inline bool HasDisallowedSymlinkInPath(const std::filesystem::path& fs_path,
     prefix /= part;
     if (prefix == fs_path.root_path() || part == "/" || part == "\\") continue;
     const auto st = std::filesystem::symlink_status(prefix, ec);
-    if (ec) {
-      if (error) *error = "path component could not be inspected";
-      return true;
-    }
+    if (ec) return !FailFs(error, "path component could not be inspected");
     if (std::filesystem::is_symlink(st)) {
       if (prefix != fs_path && IsAllowedPlatformRootSymlink(prefix)) continue;
-      if (error) *error = "symlinks are not allowed in path";
-      return true;
+      return !FailFs(error, "symlinks are not allowed in path");
     }
   }
   return false;
@@ -128,7 +123,7 @@ inline int OpenValidatedDirectoryFd(const std::string& path,
   if (!ValidateInterceptorPathSyntax(path, error)) return -1;
   int dir_fd = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (dir_fd < 0) {
-    if (error) *error = std::strerror(errno);
+    FailFs(error, std::strerror(errno));
     return -1;
   }
   const std::vector<std::string> parts = SplitPosixPathComponents(path);
@@ -136,7 +131,7 @@ inline int OpenValidatedDirectoryFd(const std::string& path,
     const std::string& seg = parts[i];
     if (seg == "..") {
       ::close(dir_fd);
-      if (error) *error = "path must not contain parent traversal (..)";
+      FailFs(error, "path must not contain parent traversal (..)");
       return -1;
     }
     const bool is_final = i + 1 == parts.size();
@@ -150,7 +145,6 @@ inline int OpenValidatedDirectoryFd(const std::string& path,
       const ssize_t n =
           ::readlinkat(dir_fd, seg.c_str(), link_buf, sizeof(link_buf) - 1);
       if (n > 0) {
-        link_buf[n] = '\0';
         const std::string_view target(link_buf, static_cast<size_t>(n));
         if ((seg == "tmp" && target == "private/tmp") ||
             (seg == "var" && target == "private/var")) {
@@ -172,12 +166,10 @@ inline int OpenValidatedDirectoryFd(const std::string& path,
     if (next_fd < 0) {
       const int saved = errno;
       ::close(dir_fd);
-      if (error) {
-        if (saved == ELOOP) *error = "symlinks are not allowed in path";
-        else if (saved == ENOTDIR) *error = "path must be a directory";
-        else if (saved == ENOENT) *error = "directory does not exist";
-        else *error = std::strerror(saved);
-      }
+      if (saved == ELOOP) FailFs(error, "symlinks are not allowed in path");
+      else if (saved == ENOTDIR) FailFs(error, "path must be a directory");
+      else if (saved == ENOENT) FailFs(error, "directory does not exist");
+      else FailFs(error, std::strerror(saved));
       return -1;
     }
     ::close(dir_fd);
@@ -205,9 +197,16 @@ inline bool PreservePosixXattrs(int src_fd, int dst_fd, std::string* error) {
 #if defined(__APPLE__)
   const ssize_t q_len =
       ::fgetxattr(src_fd, "com.apple.quarantine", nullptr, 0, 0, 0);
-  if (::fcopyfile(src_fd, dst_fd, nullptr, COPYFILE_XATTR) != 0 && q_len >= 0) {
-    if (error) *error = "could not preserve quarantine metadata";
-    return false;
+  if (q_len < 0 && errno != ENOATTR && errno != ENOTSUP) {
+    return FailFs(error, std::strerror(errno));
+  }
+  const ssize_t list_len = ::flistxattr(src_fd, nullptr, 0, 0);
+  if (list_len < 0 && errno != ENOTSUP) {
+    return FailFs(error, std::strerror(errno));
+  }
+  if (list_len > 0 &&
+      ::fcopyfile(src_fd, dst_fd, nullptr, COPYFILE_XATTR) != 0) {
+    return FailFs(error, "could not preserve extended attributes");
   }
   if (q_len >= 0) {
     std::vector<char> q_buf(static_cast<size_t>(q_len));
@@ -219,17 +218,20 @@ inline bool PreservePosixXattrs(int src_fd, int dst_fd, std::string* error) {
     if (got != q_len ||
         ::fsetxattr(dst_fd, "com.apple.quarantine", q_buf.data(), q_buf.size(),
                     0, 0) != 0) {
-      if (error) *error = "could not preserve quarantine metadata";
-      return false;
+      return FailFs(error, "could not preserve quarantine metadata");
     }
   }
   return true;
 #elif defined(__linux__)
   const ssize_t list_len = ::flistxattr(src_fd, nullptr, 0);
-  if (list_len <= 0) return true;
+  if (list_len < 0) {
+    if (errno == ENOTSUP || errno == EOPNOTSUPP || errno == ENODATA) return true;
+    return FailFs(error, std::strerror(errno));
+  }
+  if (list_len == 0) return true;
   std::vector<char> names(static_cast<size_t>(list_len));
   const ssize_t got = ::flistxattr(src_fd, names.data(), names.size());
-  if (got <= 0) return true;
+  if (got < 0) return FailFs(error, std::strerror(errno));
   size_t off = 0;
   while (off < static_cast<size_t>(got)) {
     const char* name = names.data() + off;
@@ -237,15 +239,13 @@ inline bool PreservePosixXattrs(int src_fd, int dst_fd, std::string* error) {
     off += name_len + 1;
     if (name_len == 0) continue;
     const ssize_t val_len = ::fgetxattr(src_fd, name, nullptr, 0);
-    if (val_len < 0) continue;
+    if (val_len < 0) return FailFs(error, std::strerror(errno));
     std::vector<char> val(static_cast<size_t>(val_len));
     if (val_len > 0 && ::fgetxattr(src_fd, name, val.data(), val.size()) < 0) {
-      continue;
+      return FailFs(error, std::strerror(errno));
     }
-    if (::fsetxattr(dst_fd, name, val.data(), val.size(), 0) != 0 &&
-        errno != ENOTSUP && errno != EOPNOTSUPP && errno != EPERM) {
-      if (error) *error = std::strerror(errno);
-      return false;
+    if (::fsetxattr(dst_fd, name, val.data(), val.size(), 0) != 0) {
+      return FailFs(error, std::strerror(errno));
     }
   }
   return true;
@@ -283,10 +283,7 @@ inline bool ResolveValidatedInterceptorRegularFile(const std::string& path,
   if (!ValidateInterceptorPathSyntax(path, error)) return false;
 #if !defined(_WIN32)
   const std::vector<std::string> parts = SplitPosixPathComponents(path);
-  if (parts.empty()) {
-    if (error) *error = "path must be a regular file";
-    return false;
-  }
+  if (parts.empty()) return FailFs(error, "path must be a regular file");
   std::string parent = "/";
   for (size_t i = 0; i + 1 < parts.size(); ++i) {
     if (i > 0) parent.push_back('/');
@@ -295,26 +292,17 @@ inline bool ResolveValidatedInterceptorRegularFile(const std::string& path,
   int dir_fd = OpenValidatedDirectoryFd(parent, true, error);
   if (dir_fd < 0) return false;
   int fd = ::openat(dir_fd, parts.back().c_str(),
-                    O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+                    O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) {
     const int saved = errno;
     ::close(dir_fd);
-    if (error) {
-      if (saved == ELOOP) *error = "symlinks are not allowed";
-      else if (saved == ENOENT) *error = "file does not exist";
-      else *error = std::strerror(saved);
-    }
-    return false;
+    if (saved == ELOOP) return FailFs(error, "symlinks are not allowed");
+    if (saved == ENOENT) return FailFs(error, "file does not exist");
+    return FailFs(error, std::strerror(saved));
   }
   struct stat st;
   const bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
-  if (!ok) {
-    ::close(fd);
-    ::close(dir_fd);
-    if (error) *error = "path must be a regular file";
-    return false;
-  }
-  if (canonical_out) {
+  if (ok && canonical_out) {
     *canonical_out =
         (std::filesystem::path(FdToCanonicalPath(dir_fd, parent)) /
          parts.back())
@@ -322,34 +310,26 @@ inline bool ResolveValidatedInterceptorRegularFile(const std::string& path,
   }
   ::close(fd);
   ::close(dir_fd);
-  return true;
+  return ok ? true : FailFs(error, "path must be a regular file");
 #else
   const std::filesystem::path fs_path(path);
   if (HasDisallowedSymlinkInPath(fs_path, error)) return false;
   HANDLE h = ::CreateFileW(
       fs_path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (h == INVALID_HANDLE_VALUE) {
-    if (error) *error = "file does not exist";
-    return false;
-  }
+  if (h == INVALID_HANDLE_VALUE) return FailFs(error, "file does not exist");
   BY_HANDLE_FILE_INFORMATION info;
   const bool info_ok = ::GetFileInformationByHandle(h, &info) != 0;
   std::wstring final_w;
   const bool path_ok = info_ok && QueryFinalPathFromHandle(h, &final_w);
   ::CloseHandle(h);
   if (!info_ok || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-    if (error) *error = "symlinks are not allowed";
-    return false;
+    return FailFs(error, "symlinks are not allowed");
   }
   if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-    if (error) *error = "path must be a regular file";
-    return false;
+    return FailFs(error, "path must be a regular file");
   }
-  if (!path_ok) {
-    if (error) *error = "path could not be resolved";
-    return false;
-  }
+  if (!path_ok) return FailFs(error, "path could not be resolved");
   if (canonical_out) {
     *canonical_out =
         std::filesystem::path(StripWinExtendedPrefix(final_w)).string();
@@ -379,23 +359,35 @@ inline bool ValidateInterceptorDirectory(const std::string& path,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
       OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
       nullptr);
-  if (h == INVALID_HANDLE_VALUE) {
-    if (error) *error = "directory does not exist";
-    return false;
-  }
+  if (h == INVALID_HANDLE_VALUE) return FailFs(error, "directory does not exist");
   BY_HANDLE_FILE_INFORMATION info;
   const bool info_ok = ::GetFileInformationByHandle(h, &info) != 0;
   ::CloseHandle(h);
   if (!info_ok || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-    if (error) *error = "symlinks are not allowed for download directory";
-    return false;
+    return FailFs(error, "symlinks are not allowed for download directory");
   }
   if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-    if (error) *error = "path must be a directory";
-    return false;
+    return FailFs(error, "path must be a directory");
   }
   return true;
 #endif
+}
+
+inline bool IsWindowsReservedDeviceName(std::string_view stem) {
+  while (!stem.empty() && stem.back() == ' ') stem.remove_suffix(1);
+  if (stem.empty() || stem.size() > 7) return false;
+  std::string upper;
+  upper.reserve(stem.size());
+  for (char ch : stem) {
+    upper.push_back(ch >= 'a' && ch <= 'z' ? static_cast<char>(ch - 32) : ch);
+  }
+  if (upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL" ||
+      upper == "CONIN$" || upper == "CONOUT$") {
+    return true;
+  }
+  return upper.size() == 4 &&
+         (upper.rfind("COM", 0) == 0 || upper.rfind("LPT", 0) == 0) &&
+         upper[3] >= '0' && upper[3] <= '9';
 }
 
 inline std::string SanitizeDownloadFilename(std::string_view raw) {
@@ -404,14 +396,25 @@ inline std::string SanitizeDownloadFilename(std::string_view raw) {
       sep == std::string_view::npos ? raw : raw.substr(sep + 1);
   std::string clean;
   clean.reserve(base.size());
-  for (char ch : base) {
-    if (ch == '\0' || ch == '\r' || ch == '\n' || ch == '/' || ch == '\\') {
+  for (unsigned char ch : base) {
+    if (ch < 0x20 || ch == '/' || ch == '\\' || ch == ':' || ch == '*' ||
+        ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
       continue;
     }
-    clean.push_back(ch);
+    clean.push_back(static_cast<char>(ch));
   }
-  while (!clean.empty() && clean.front() == '.') clean.erase(clean.begin());
+  while (!clean.empty() && (clean.front() == '.' || clean.front() == ' ')) {
+    clean.erase(clean.begin());
+  }
+  while (!clean.empty() && (clean.back() == '.' || clean.back() == ' ')) {
+    clean.pop_back();
+  }
   if (clean.empty()) clean = "download";
+  const size_t dot = clean.find('.');
+  const std::string_view stem =
+      dot == std::string::npos ? std::string_view(clean)
+                               : std::string_view(clean).substr(0, dot);
+  if (IsWindowsReservedDeviceName(stem)) clean = "download-" + clean;
   if (clean.size() > 180) clean.resize(180);
   return clean;
 }
@@ -433,7 +436,8 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
 #if !defined(_WIN32)
   int dir_fd = OpenValidatedDirectoryFd(dst_dir_path, false, &out.error);
   if (dir_fd < 0) return out;
-  int src_fd = ::open(src.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  int src_fd =
+      ::open(src.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   if (src_fd < 0) {
     out.error = std::strerror(errno);
     ::close(dir_fd);
@@ -446,6 +450,8 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
     ::close(dir_fd);
     return out;
   }
+  const int src_flags = ::fcntl(src_fd, F_GETFL, 0);
+  if (src_flags >= 0) ::fcntl(src_fd, F_SETFL, src_flags & ~O_NONBLOCK);
   const std::string canonical_dir = FdToCanonicalPath(dir_fd, dst_dir_path);
   for (int attempt = 0; attempt < 1000; ++attempt) {
     const std::string candidate =
@@ -465,9 +471,7 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
     if (dst_fd < 0) {
       if (errno == EEXIST) continue;
       out.error = std::strerror(errno);
-      ::close(src_fd);
-      ::close(dir_fd);
-      return out;
+      break;
     }
     bool write_ok = ::lseek(src_fd, 0, SEEK_SET) >= 0;
     if (!write_ok) out.error = std::strerror(errno);
@@ -477,35 +481,22 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
     while (write_ok && (n = ::read(src_fd, buf, sizeof(buf))) > 0) {
       for (ssize_t off = 0; off < n;) {
         const ssize_t w = ::write(dst_fd, buf + off, static_cast<size_t>(n - off));
-        if (w <= 0) {
-          write_ok = false;
-          out.error = std::strerror(errno);
-          break;
-        }
+        if (w <= 0) { write_ok = false; out.error = std::strerror(errno); break; }
         off += w;
         total_written += static_cast<uint64_t>(w);
       }
     }
-    if (write_ok && n < 0) {
-      write_ok = false;
-      out.error = std::strerror(errno);
-    } else if (write_ok && total_written != static_cast<uint64_t>(src_st.st_size)) {
+    if (write_ok && n < 0) { write_ok = false; out.error = std::strerror(errno); }
+    else if (write_ok && total_written != static_cast<uint64_t>(src_st.st_size)) {
       write_ok = false;
       out.error = "incomplete download copy";
     }
-    if (write_ok && !PreservePosixXattrs(src_fd, dst_fd, &out.error)) {
-      write_ok = false;
-    }
+    if (write_ok && !PreservePosixXattrs(src_fd, dst_fd, &out.error)) write_ok = false;
     const int close_rc = ::close(dst_fd);
-    if (write_ok && close_rc != 0) {
-      write_ok = false;
-      out.error = std::strerror(errno);
-    }
+    if (write_ok && close_rc != 0) { write_ok = false; out.error = std::strerror(errno); }
     if (!write_ok) {
       ::unlinkat(dir_fd, candidate.c_str(), 0);
-      ::close(src_fd);
-      ::close(dir_fd);
-      return out;
+      break;
     }
     ::close(src_fd);
     ::close(dir_fd);
@@ -516,7 +507,7 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
   }
   ::close(src_fd);
   ::close(dir_fd);
-  out.error = "too many colliding filenames in download directory";
+  if (out.error.empty()) out.error = "too many colliding filenames in download directory";
   return out;
 #else
   if (!ValidateInterceptorPathSyntax(dst_dir_path, &out.error)) return out;
@@ -524,13 +515,9 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
   if (HasDisallowedSymlinkInPath(raw_dir, &out.error)) return out;
   HANDLE dir_h = ::CreateFileW(
       raw_dir.c_str(), FILE_LIST_DIRECTORY,
-      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-      nullptr);
-  if (dir_h == INVALID_HANDLE_VALUE) {
-    out.error = "directory does not exist";
-    return out;
-  }
+      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (dir_h == INVALID_HANDLE_VALUE) { out.error = "directory does not exist"; return out; }
   BY_HANDLE_FILE_INFORMATION dir_info;
   std::wstring verified_dir;
   const bool dir_ok =
@@ -538,52 +525,59 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
       (dir_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
       (dir_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
       QueryFinalPathFromHandle(dir_h, &verified_dir);
-  if (!dir_ok) {
-    ::CloseHandle(dir_h);
-    out.error = "invalid download directory";
-    return out;
-  }
+  if (!dir_ok) { ::CloseHandle(dir_h); out.error = "invalid download directory"; return out; }
   const std::wstring dir_prefix =
       verified_dir.back() == L'\\' ? verified_dir : (verified_dir + L"\\");
   for (int attempt = 0; attempt < 1000; ++attempt) {
     const std::string candidate =
         attempt == 0 ? safe_name : (std::to_string(attempt) + "-" + safe_name);
-    const std::filesystem::path dst =
-        std::filesystem::path(verified_dir) / candidate;
+    const std::filesystem::path dst = std::filesystem::path(verified_dir) / candidate;
     if (!::CopyFileExW(src.c_str(), dst.c_str(), nullptr, nullptr, nullptr,
                        COPY_FILE_FAIL_IF_EXISTS)) {
       if (::GetLastError() == ERROR_FILE_EXISTS) continue;
-      ::CloseHandle(dir_h);
       out.error = "could not copy download to destination directory";
-      return out;
+      break;
     }
     HANDLE dst_h = ::CreateFileW(
-        dst.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        dst.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     std::wstring dst_final;
     BY_HANDLE_FILE_INFORMATION dst_info;
-    const bool dst_verified =
+    bool dst_verified =
         dst_h != INVALID_HANDLE_VALUE &&
         ::GetFileInformationByHandle(dst_h, &dst_info) != 0 &&
         (dst_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
         QueryFinalPathFromHandle(dst_h, &dst_final) &&
         dst_final.rfind(dir_prefix, 0) == 0;
     if (dst_h != INVALID_HANDLE_VALUE) ::CloseHandle(dst_h);
+    if (dst_verified) {
+      const auto parent_path = std::filesystem::path(dst_final).parent_path();
+      HANDLE par_h = ::CreateFileW(
+          parent_path.c_str(), FILE_LIST_DIRECTORY,
+          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      BY_HANDLE_FILE_INFORMATION par_info;
+      dst_verified =
+          par_h != INVALID_HANDLE_VALUE &&
+          ::GetFileInformationByHandle(par_h, &par_info) != 0 &&
+          par_info.dwVolumeSerialNumber == dir_info.dwVolumeSerialNumber &&
+          par_info.nFileIndexHigh == dir_info.nFileIndexHigh &&
+          par_info.nFileIndexLow == dir_info.nFileIndexLow;
+      if (par_h != INVALID_HANDLE_VALUE) ::CloseHandle(par_h);
+    }
     if (!dst_verified) {
       ::DeleteFileW(dst.c_str());
-      ::CloseHandle(dir_h);
       out.error = "destination directory changed during relocation";
-      return out;
+      break;
     }
     ::CloseHandle(dir_h);
     ::DeleteFileW(src.c_str());
     out.ok = true;
-    out.final_path =
-        std::filesystem::path(StripWinExtendedPrefix(dst_final)).string();
+    out.final_path = std::filesystem::path(StripWinExtendedPrefix(dst_final)).string();
     return out;
   }
   ::CloseHandle(dir_h);
-  out.error = "too many colliding filenames in download directory";
+  if (out.error.empty()) out.error = "too many colliding filenames in download directory";
   return out;
 #endif
 }

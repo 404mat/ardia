@@ -519,6 +519,11 @@ bool AgentAllowsBackgroundFileChooserHook(content::WebContents* contents) {
   return host && host->FileChooserActive();
 }
 
+bool AgentSuppressPermissionEmbargoHook(content::WebContents* contents) {
+  TabInterceptorHost* host = TabInterceptorHost::MaybeFor(contents);
+  return host && host->PermissionActive();
+}
+
 }
 
 void InstallCliTabInterceptors() {
@@ -526,6 +531,8 @@ void InstallCliTabInterceptors() {
   g_ardia_agent_file_chooser = &AgentFileChooserHook;
   g_ardia_agent_allows_background_file_chooser =
       &AgentAllowsBackgroundFileChooserHook;
+  g_ardia_agent_suppress_permission_embargo =
+      &AgentSuppressPermissionEmbargoHook;
 }
 
 void EnsureOwnedTabInterceptors(content::WebContents* contents) {

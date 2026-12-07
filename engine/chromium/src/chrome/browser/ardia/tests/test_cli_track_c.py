@@ -94,6 +94,16 @@ class CliTrackCTests(unittest.TestCase):
         ):
             self.assertIn(hook, linux_host)
             self.assertLess(linux_host.index(hook), gpui_return)
+        perm_patch = (
+            ROOT.parents[4] / "patches" / "chromium-agent-tab-interceptors.patch"
+        ).read_text()
+        self.assertIn("g_ardia_agent_suppress_permission_embargo", perm_patch)
+        self.assertIn("uses_automatic_embargo", perm_patch)
+        self.assertIn("NOT_EMBARGOED", perm_patch)
+        perm_calls = (ROOT / "ac_cli_tab_interceptors_calls.cc").read_text()
+        self.assertIn("delegate_->Ignore(options)", perm_calls)
+        interceptors_cc = (ROOT / "ac_cli_tab_interceptors.cc").read_text()
+        self.assertIn("g_ardia_agent_suppress_permission_embargo =", interceptors_cc)
 
 
 if __name__ == "__main__":

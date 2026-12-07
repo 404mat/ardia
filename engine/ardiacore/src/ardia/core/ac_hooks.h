@@ -213,4 +213,7 @@ extern bool (*g_ardia_agent_file_chooser)(
     scoped_refptr<content::FileSelectListener>* listener,
     const blink::mojom::FileChooserParams& params);
 
+extern bool (*g_ardia_agent_suppress_permission_embargo)(
+    content::WebContents* contents);
+
 #endif

@@ -94,16 +94,9 @@ class AgentPermissionPrompt : public permissions::PermissionPrompt {
     const PromptOptions options(std::monostate{});
     if (allow_ && RequestsSupportTemporaryGrants(delegate_)) {
       delegate_->AcceptThisTime(options);
-      return;
+    } else {
+      delegate_->Ignore(options);
     }
-    base::WeakPtr<Delegate> weak_delegate = delegate_->GetWeakPtr();
-    for (const auto& request : delegate_->Requests()) {
-      request->Cancelled();
-      if (!weak_delegate || weak_delegate->GetCurrentPrompt() != this) {
-        return;
-      }
-    }
-    weak_delegate->FinalizeCurrentRequests();
   }
 
   raw_ptr<Delegate> delegate_;

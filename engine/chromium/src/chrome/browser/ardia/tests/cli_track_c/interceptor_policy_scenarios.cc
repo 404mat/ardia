@@ -106,6 +106,14 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
   assert(!canonical_regular.empty());
   assert(!ardia::ResolveValidatedInterceptorRegularFile(
       (link_dir / "secret.txt").string(), &canonical_regular, &error));
+
+  const std::filesystem::path fifo_path = dir / "nonblocking.fifo";
+  assert(::mkfifo(fifo_path.c_str(), 0600) == 0);
+  assert(!ardia::ResolveValidatedInterceptorRegularFile(
+      fifo_path.string(), &canonical_regular, &error));
+  auto fifo_reloc = ardia::RelocateDownloadFileNoOverwrite(
+      fifo_path.string(), dl_dir.string(), "fifo.bin");
+  assert(!fifo_reloc.ok);
 #endif
 #if defined(__APPLE__)
   const std::filesystem::path q_src = dir / "quarantined.txt";
@@ -117,7 +125,7 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
   assert(::setxattr(q_src.c_str(), "com.apple.quarantine", q_val,
                     sizeof(q_val) - 1, 0, 0) == 0);
   const std::filesystem::path q_copy_dst = dl_dir / "xattr-direct.txt";
-  int q_sfd = ::open(q_src.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  int q_sfd = ::open(q_src.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   int q_dfd = ::open(q_copy_dst.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
   assert(q_sfd >= 0 && q_dfd >= 0);
   assert(ardia::PreservePosixXattrs(q_sfd, q_dfd, &error));
@@ -126,6 +134,7 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
       ::fgetxattr(q_dfd, "com.apple.quarantine", q_got, sizeof(q_got) - 1, 0, 0);
   assert(q_len == static_cast<ssize_t>(sizeof(q_val) - 1));
   assert(std::string_view(q_got, static_cast<size_t>(q_len)) == q_val);
+  assert(!ardia::PreservePosixXattrs(q_sfd, -1, &error));
   ::close(q_sfd);
   ::close(q_dfd);
   auto q_moved =
@@ -141,6 +150,12 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
   assert(ardia::SanitizeDownloadFilename("../../evil/report.pdf") == "report.pdf");
   assert(ardia::SanitizeDownloadFilename("...hidden") == "hidden");
   assert(ardia::SanitizeDownloadFilename("///") == "download");
+  assert(ardia::SanitizeDownloadFilename("CON") == "download-CON");
+  assert(ardia::SanitizeDownloadFilename("nul.txt") == "download-nul.txt");
+  assert(ardia::SanitizeDownloadFilename("COM1.pdf") == "download-COM1.pdf");
+  assert(ardia::SanitizeDownloadFilename("lpt9") == "download-lpt9");
+  assert(ardia::SanitizeDownloadFilename("aux .doc") == "download-aux .doc");
+  assert(ardia::SanitizeDownloadFilename("report.pdf...  ") == "report.pdf");
 
   const std::string long_msg(5000, 'a');
   assert(ardia::ClipUtf8Text(long_msg, ardia::kMaxCapturedDialogTextBytes).size() ==
