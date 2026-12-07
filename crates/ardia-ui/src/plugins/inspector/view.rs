@@ -1,61 +1,21 @@
 use std::time::Duration;
 
+use ardia_shell::ConsoleLevel;
 use gpui::{
     AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, WindowAppearance, div, hsla,
-    px,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 
 use super::model::{
-    ConsoleKind, InspectorAction, InspectorSnapshot, PluginSection, ProcessRow, SlotRow,
-    format_bytes, format_ms, snapshot, source,
+    InspectorAction, InspectorSnapshot, PluginSection, ProcessRow, SlotRow, format_bytes,
+    format_ms, snapshot, source,
 };
+
+use crate::look::Palette;
 
 pub const REFRESH: Duration = Duration::from_millis(500);
 pub const CONSOLE_SHOWN: usize = 30;
 pub const TAIL_SHOWN: usize = 6;
-
-#[derive(Clone, Copy)]
-struct Palette {
-    background: Hsla,
-    card: Hsla,
-    text: Hsla,
-    muted: Hsla,
-    border: Hsla,
-    accent: Hsla,
-    danger: Hsla,
-    warn: Hsla,
-}
-
-fn palette(appearance: WindowAppearance) -> Palette {
-    let dark = matches!(
-        appearance,
-        WindowAppearance::Dark | WindowAppearance::VibrantDark
-    );
-    if dark {
-        Palette {
-            background: hsla(0.0, 0.0, 0.1, 1.0),
-            card: hsla(0.0, 0.0, 0.14, 1.0),
-            text: hsla(0.0, 0.0, 0.93, 1.0),
-            muted: hsla(0.0, 0.0, 0.62, 1.0),
-            border: hsla(0.0, 0.0, 1.0, 0.1),
-            accent: hsla(0.6, 0.85, 0.65, 1.0),
-            danger: hsla(0.0, 0.75, 0.62, 1.0),
-            warn: hsla(0.11, 0.85, 0.6, 1.0),
-        }
-    } else {
-        Palette {
-            background: hsla(0.0, 0.0, 0.97, 1.0),
-            card: hsla(0.0, 0.0, 1.0, 1.0),
-            text: hsla(0.0, 0.0, 0.1, 1.0),
-            muted: hsla(0.0, 0.0, 0.42, 1.0),
-            border: hsla(0.0, 0.0, 0.0, 0.1),
-            accent: hsla(0.6, 0.8, 0.45, 1.0),
-            danger: hsla(0.0, 0.7, 0.45, 1.0),
-            warn: hsla(0.09, 0.85, 0.4, 1.0),
-        }
-    }
-}
 
 pub struct PluginInspectorView {
     snapshot: InspectorSnapshot,
@@ -152,7 +112,7 @@ fn button(
     id: impl Into<SharedString>,
     label: &'static str,
     color: Hsla,
-    p: Palette,
+    p: &Palette,
     cx: &mut Context<PluginInspectorView>,
     on: impl Fn(&mut PluginInspectorView, &mut Context<PluginInspectorView>) + 'static,
 ) -> AnyElement {
@@ -164,22 +124,25 @@ fn button(
         .py(px(3.0))
         .rounded(px(5.0))
         .border_1()
-        .border_color(p.border)
+        .border_color(p.divider)
         .text_color(color)
         .text_size(px(11.0))
         .cursor_pointer()
-        .hover(move |style| style.bg(p.border))
+        .hover({
+            let fill = p.divider;
+            move |style| style.bg(fill)
+        })
         .child(label)
         .on_click(cx.listener(move |view, _, _, cx| on(view, cx)))
         .into_any_element()
 }
 
-fn heading(text: impl Into<SharedString>, p: Palette) -> AnyElement {
+fn heading(text: impl Into<SharedString>, p: &Palette) -> AnyElement {
     div()
         .pt(px(8.0))
         .pb(px(2.0))
         .text_size(px(11.0))
-        .text_color(p.muted)
+        .text_color(p.text_secondary)
         .child(text.into())
         .into_any_element()
 }
@@ -196,7 +159,7 @@ fn line(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
 fn process_row(
     plugin: &str,
     row: &ProcessRow,
-    p: Palette,
+    p: &Palette,
     cx: &mut Context<PluginInspectorView>,
 ) -> AnyElement {
     let cpu = row
@@ -208,9 +171,9 @@ fn process_row(
     let process = row.id;
     let tail = row.tail.iter().rev().take(TAIL_SHOWN).rev().map(|tail| {
         let color = if tail.stream == super::model::Stream::Stderr {
-            p.warn
+            p.warning
         } else {
-            p.muted
+            p.text_secondary
         };
         line(format!("{}  {}", tail.stream.as_str(), tail.text), color)
     });
@@ -228,7 +191,7 @@ fn process_row(
                 .child(button(
                     format!("inspector-kill:{plugin}:{process}"),
                     "Kill",
-                    p.danger,
+                    p.destructive,
                     p,
                     cx,
                     move |view, cx| {
@@ -249,7 +212,7 @@ fn process_row(
 fn slot_row(
     row: &SlotRow,
     hovered: bool,
-    p: Palette,
+    p: &Palette,
     cx: &mut Context<PluginInspectorView>,
 ) -> AnyElement {
     let contribution = row.contribution;
@@ -271,16 +234,14 @@ fn slot_row(
         .gap(px(8.0))
         .px(px(4.0))
         .rounded(px(4.0))
-        .when_hovered(hovered, p.border)
+        .when_hovered(hovered, p.divider)
         .on_hover(cx.listener(move |view, entered: &bool, _, cx| {
             view.hover(entered.then_some(contribution), cx)
         }))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(line(label, if row.muted { p.muted } else { p.text })),
-        )
+        .child(div().flex_1().min_w_0().child(line(
+            label,
+            if row.muted { p.text_secondary } else { p.text },
+        )))
         .child(button(
             format!("inspector-mute:{contribution}"),
             if row.muted { "Unmute" } else { "Mute" },
@@ -305,7 +266,7 @@ impl HoverFill for gpui::Stateful<gpui::Div> {
 fn plugin_card(
     section: &PluginSection,
     hovered: Option<u64>,
-    p: Palette,
+    p: &Palette,
     cx: &mut Context<PluginInspectorView>,
 ) -> AnyElement {
     let report = &section.report;
@@ -346,7 +307,7 @@ fn plugin_card(
             .child(button(
                 format!("inspector-disable:{id}"),
                 "Disable",
-                p.danger,
+                p.destructive,
                 p,
                 cx,
                 move |view, cx| view.act(InspectorAction::Disable(disable_id.clone()), cx),
@@ -357,7 +318,7 @@ fn plugin_card(
         report
             .problems
             .iter()
-            .map(|problem| line(problem.clone(), p.danger)),
+            .map(|problem| line(problem.clone(), p.destructive)),
     );
     body.push(heading(
         format!("Processes ({})", report.processes.len()),
@@ -393,7 +354,7 @@ fn plugin_card(
         ));
     }
     for matched in report.scripts.iter().chain(report.styles.iter()) {
-        body.push(line(matched.clone(), p.muted));
+        body.push(line(matched.clone(), p.text_secondary));
     }
     body.push(heading("View render time", p));
     for view in &report.views {
@@ -411,11 +372,11 @@ fn plugin_card(
     }
     body.push(heading(format!("Console ({})", report.console.len()), p));
     for row in report.console.iter().rev().take(CONSOLE_SHOWN).rev() {
-        let color = match row.kind {
-            ConsoleKind::Error => p.danger,
-            ConsoleKind::Warn => p.warn,
-            ConsoleKind::Debug => p.muted,
-            ConsoleKind::Log => p.text,
+        let color = match row.level {
+            ConsoleLevel::Error => p.destructive,
+            ConsoleLevel::Warn => p.warning,
+            ConsoleLevel::Debug => p.text_secondary,
+            ConsoleLevel::Log => p.text,
         };
         body.push(line(format!("{}  {}", row.at_ms, row.message), color));
     }
@@ -431,14 +392,14 @@ fn plugin_card(
         .rounded(px(8.0))
         .bg(p.card)
         .border_1()
-        .border_color(p.border)
+        .border_color(p.divider)
         .children(body)
         .into_any_element()
 }
 
 impl Render for PluginInspectorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(window.appearance());
+        let p = &crate::alert::default_palette(window.appearance());
         let banner = self.snapshot.safe_mode.clone();
         let latched = self.snapshot.latched || banner.is_some();
         let header = div()
@@ -466,7 +427,7 @@ impl Render for PluginInspectorView {
                 button(
                     "inspector-enter-safe-mode",
                     "Safe Mode",
-                    p.danger,
+                    p.destructive,
                     p,
                     cx,
                     |view, cx| view.act(InspectorAction::EnterSafeMode, cx),
@@ -488,7 +449,7 @@ impl Render for PluginInspectorView {
             .flex_col()
             .gap(px(10.0))
             .p(px(16.0))
-            .bg(p.background)
+            .bg(p.panel)
             .overflow_y_scroll()
             .child(header)
             .children(banner.map(|banner| {
@@ -497,12 +458,12 @@ impl Render for PluginInspectorView {
                     .debug_selector(|| "inspector-safe-mode-banner".into())
                     .p(px(10.0))
                     .rounded(px(8.0))
-                    .bg(p.warn.opacity(0.15))
+                    .bg(p.warning.opacity(0.15))
                     .text_color(p.text)
                     .text_size(px(12.0))
                     .child(banner)
             }))
-            .children(empty.then(|| line("No Plugins v3 plugins are installed.", p.muted)))
+            .children(empty.then(|| line("No Plugins v3 plugins are installed.", p.text_secondary)))
             .children(cards)
     }
 }

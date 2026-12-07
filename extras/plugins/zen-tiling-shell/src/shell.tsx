@@ -1,25 +1,25 @@
 import type { ViewContext } from "ardia/ui";
 import { NativeSlot, TabViewport } from "ardia/widgets";
 import { events, host } from "./host";
-import { MAX_PANES, addPane, close, closeAt, columnsOf, focusAt, shared, wire } from "./tiling";
+import { MAX_PANES, addPane, close, closeAt, columnsOf, commit, focusAt, shared, storeFor, wire } from "./tiling";
 import type { Tiling } from "./tiling";
 
 const FOCUSED = "flex flex-col flex-1 min-h-0 min-w-0 rounded-xl overflow-hidden border-2 border-accent bg-surface";
 const RESTING = "flex flex-col flex-1 min-h-0 min-w-0 rounded-xl overflow-hidden border-2 border-border bg-surface";
 const BUTTON = "px-2 py-1 rounded-md text-xs text-foreground bg-surface-hover cursor-pointer";
 
-export default function ZenShell(_props: {}, cx: ViewContext<{}>) {
-  const store = shared();
-  const wired = cx.useRef<boolean>(false);
-  if (!wired.current) {
-    wired.current = true;
-    wire(store, host, events);
-  }
+type Props = { windowId?: string };
+
+export default function ZenShell(props: Props, cx: ViewContext<Props>) {
+  const shell = shared();
+  wire(shell, host, events);
+  const windowId = props.windowId ?? host.active()?.windowId ?? "";
+  const store = storeFor(shell, host, windowId);
   const [tiling, setTiling] = cx.useState<Tiling>(() => store.state);
   const listening = cx.useRef<boolean>(false);
   if (!listening.current) {
     listening.current = true;
-    store.subscribe((next) => setTiling(next));
+    store.subscribe(setTiling);
   }
 
   const pane = (index: number) => {
@@ -31,7 +31,7 @@ export default function ZenShell(_props: {}, cx: ViewContext<{}>) {
           <div
             key={`pane-title:${tab}`}
             class={focused ? "flex-1 min-w-0 truncate text-xs text-foreground cursor-pointer" : "flex-1 min-w-0 truncate text-xs text-muted cursor-pointer"}
-            onClick={() => store.update((current) => focusAt(current, index))}
+            onClick={() => commit(store, host, (current) => focusAt(current, index))}
           >
             {focused ? `● Pane ${index + 1}` : `Pane ${index + 1}`}
           </div>
@@ -39,7 +39,7 @@ export default function ZenShell(_props: {}, cx: ViewContext<{}>) {
             <div
               key={`pane-close:${tab}`}
               class="px-1 rounded text-xs text-muted cursor-pointer"
-              onClick={() => store.update((current) => closeAt(current, index))}
+              onClick={() => commit(store, host, (current) => closeAt(current, index))}
             >
               ×
             </div>
@@ -68,7 +68,7 @@ export default function ZenShell(_props: {}, cx: ViewContext<{}>) {
               </div>
             ) : null}
             {tiling.panes.length > 1 ? (
-              <div key="zen-close" class={BUTTON} onClick={() => store.update(close)}>
+              <div key="zen-close" class={BUTTON} onClick={() => commit(store, host, close)}>
                 Close
               </div>
             ) : null}

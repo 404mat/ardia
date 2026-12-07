@@ -1,31 +1,19 @@
 use std::time::Instant;
 
-use ardia_shell::{ConsoleLevel, Diagnostics};
-use ardia_ui::plugins::inspector::{
-    AppReport, ConsoleKind, ConsoleRow, ExtensionRow, PluginReport, ViewTimingRow,
-};
+use ardia_shell::{ConsoleLine, Diagnostics};
+use ardia_ui::plugins::inspector::{AppReport, ExtensionRow, PluginReport, ViewTimingRow};
 
 use super::super::manager::{Inspected, Manager};
 use super::super::pillars::Pillars;
 use super::proc_stats::CpuMeter;
 
-pub fn console_kind(level: ConsoleLevel) -> ConsoleKind {
-    match level {
-        ConsoleLevel::Debug => ConsoleKind::Debug,
-        ConsoleLevel::Log => ConsoleKind::Log,
-        ConsoleLevel::Warn => ConsoleKind::Warn,
-        ConsoleLevel::Error => ConsoleKind::Error,
-    }
-}
-
-pub fn console_rows(diagnostics: &Diagnostics) -> Vec<ConsoleRow> {
+pub fn console_rows(diagnostics: &Diagnostics) -> Vec<ConsoleLine> {
     diagnostics
         .console()
         .into_iter()
-        .map(|line| ConsoleRow {
-            at_ms: line.at_ms,
-            kind: console_kind(line.level),
-            message: line.message,
+        .map(|line| ConsoleLine {
+            message: super::ledger::inert(&line.message),
+            ..line
         })
         .collect()
 }

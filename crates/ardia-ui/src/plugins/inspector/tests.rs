@@ -7,8 +7,8 @@ use gpui::{
 };
 
 use super::model::{
-    AppReport, ConsoleKind, ConsoleRow, InspectorAction, InspectorSource, PluginReport, ProcessRow,
-    Stream, TailLine, ViewTimingRow, install_source,
+    AppReport, InspectorAction, InspectorSource, PluginReport, ProcessRow, Stream, TailLine,
+    ViewTimingRow, install_source,
 };
 use super::view::PluginInspectorView;
 use crate::chrome_slots::{self, Composition, Contribution, SlotContext, SlotHandle, SlotId};
@@ -49,9 +49,9 @@ impl InspectorSource for Fake {
                         },
                     ],
                 }],
-                console: vec![ConsoleRow {
+                console: vec![ardia_shell::ConsoleLine {
                     at_ms: 1,
-                    kind: ConsoleKind::Warn,
+                    level: ardia_shell::ConsoleLevel::Warn,
                     message: "careful".into(),
                 }],
                 views: vec![ViewTimingRow {

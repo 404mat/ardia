@@ -1508,6 +1508,11 @@ pub fn view_contribution(
     })
 }
 
+#[path = "chrome_slots_window_views.rs"]
+mod window_views;
+
+pub use window_views::{MAX_WINDOW_VIEWS, MakeWindowView, window_view_contribution};
+
 #[cfg(test)]
 #[path = "chrome_slots_latch_tests.rs"]
 mod latch_tests;

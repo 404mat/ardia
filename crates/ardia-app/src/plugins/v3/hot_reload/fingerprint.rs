@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-pub const MAX_FILES: usize = 4096;
+pub const MAX_ENTRIES: usize = 4096;
 pub const MAX_DEPTH: usize = 16;
 pub const HASHED_BYTES: u64 = 256 * 1024;
 pub const SKIPPED: &[&str] = &[".git", "node_modules", ".DS_Store", "target"];
@@ -17,6 +17,7 @@ pub struct Stamp {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fingerprint {
     files: BTreeMap<String, Stamp>,
+    seen: usize,
     capped: bool,
 }
 
@@ -44,16 +45,30 @@ fn stamp(path: &Path, meta: &std::fs::Metadata) -> Stamp {
     }
 }
 
+fn budgeted(dir: &Path, out: &mut Fingerprint) -> Vec<std::fs::DirEntry> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut kept = Vec::new();
+    for entry in entries {
+        if out.seen >= MAX_ENTRIES {
+            out.capped = true;
+            break;
+        }
+        out.seen += 1;
+        if let Ok(entry) = entry {
+            kept.push(entry);
+        }
+    }
+    kept.sort_by_key(|entry| entry.file_name());
+    kept
+}
+
 fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Fingerprint) {
     if depth > MAX_DEPTH || out.capped {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
+    for entry in budgeted(dir, out) {
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -73,10 +88,6 @@ fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Fingerprint) {
         if meta.is_dir() {
             walk(&path, &relative, depth + 1, out);
         } else if meta.is_file() {
-            if out.files.len() >= MAX_FILES {
-                out.capped = true;
-                return;
-            }
             out.files.insert(relative, stamp(&path, &meta));
         }
     }
@@ -182,6 +193,19 @@ mod tests {
         let prints = Fingerprint::scan(dir.path());
         assert_eq!(prints.len(), 1);
         assert!(!prints.capped());
+    }
+
+    #[test]
+    fn folders_and_files_share_one_entry_budget_and_the_scan_stops_at_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for at in 0..(MAX_ENTRIES + 40) {
+            std::fs::create_dir(dir.path().join(format!("d{at:05}"))).unwrap();
+        }
+        write(dir.path(), "d00000/inside.ts", "1");
+        let prints = Fingerprint::scan(dir.path());
+        assert!(prints.capped());
+        assert!(prints.seen <= MAX_ENTRIES, "{}", prints.seen);
+        assert!(prints.len() <= 1);
     }
 
     #[test]

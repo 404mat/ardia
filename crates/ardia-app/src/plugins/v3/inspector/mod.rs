@@ -80,11 +80,21 @@ impl InspectorSource for ManagerSource {
         let Some(manager) = self.manager() else {
             return;
         };
-        if let InspectorAction::Kill { plugin, process } = &action {
-            if !kill(&manager, plugin, *process) {
-                log::info!(target: "ardia_app::plugins::v3", "{plugin} had no process {process} to kill");
+        match &action {
+            InspectorAction::Kill { plugin, process } => {
+                if !kill(&manager, plugin, *process) {
+                    log::info!(target: "ardia_app::plugins::v3", "{plugin} had no process {process} to kill");
+                }
+                return;
             }
-            return;
+            InspectorAction::EnterSafeMode | InspectorAction::ExitSafeMode => {
+                ardia_telemetry::counts::count("plugins_v3_inspector_actions");
+                let wish =
+                    (action == InspectorAction::EnterSafeMode).then_some(SafeModeReason::Inspector);
+                manager.request_safe_mode(wish);
+                return;
+            }
+            InspectorAction::Reload(_) | InspectorAction::Disable(_) => {}
         }
         ardia_telemetry::counts::count("plugins_v3_inspector_actions");
         let spawned = crate::counted::thread_under(

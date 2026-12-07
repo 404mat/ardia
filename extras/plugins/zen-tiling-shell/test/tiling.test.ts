@@ -3,22 +3,23 @@ import assert from "node:assert/strict";
 
 import {
   MAX_PANES,
+  Shell,
   Store,
   actionFor,
   adopt,
   close,
   closeAt,
   columnsOf,
-  edges,
   focusAt,
   focusNext,
   focusPrevious,
   forget,
-  layout,
   run,
   seed,
+  show,
   spare,
   split,
+  storeFor,
   wire,
 } from "../src/tiling.ts";
 import type { Events, Host, TabLike } from "../src/tiling.ts";
@@ -33,22 +34,48 @@ function event<T>() {
   };
 }
 
-function fakeHost(ids: string[], active = ids[0] ?? null) {
+function fakeHost(ids: string[], first: string | null = ids[0] ?? null) {
   const tabs: TabLike[] = ids.map((id) => ({ id, windowId: "w1" }));
   tabs.push({ id: "elsewhere", windowId: "w2" });
   const opened: string[] = [];
+  const activated: string[] = [];
+  let active = first;
   const host: Host = {
     tabs: () => tabs,
     active: () => tabs.find((tab) => tab.id === active) ?? null,
-    open: async (url: string) => {
+    open: async (url: string, windowId: string) => {
       opened.push(url);
       const id = `new-${opened.length}`;
-      tabs.push({ id, windowId: "w1" });
+      tabs.push({ id, windowId });
       return id;
     },
+    activate: async (tabId: string) => {
+      activated.push(tabId);
+      active = tabId;
+    },
   };
-  return { host, tabs, opened };
+  const select = (id: string) => {
+    active = id;
+  };
+  const remove = (id: string) => {
+    const at = tabs.findIndex((tab) => tab.id === id);
+    if (at < 0) return;
+    const [gone] = tabs.splice(at, 1);
+    if (active === id) active = tabs.find((tab) => tab.windowId === gone.windowId)?.id ?? null;
+  };
+  return { host, tabs, opened, activated, select, remove };
 }
+
+function fakeEvents() {
+  return {
+    command: event<{ command: string }>(),
+    opened: event<TabLike>(),
+    closed: event<{ id: string }>(),
+    activeChanged: event<TabLike | null>(),
+  };
+}
+
+const settle = () => new Promise((done) => setTimeout(done, 0));
 
 test("the shell starts with the active tab and the next one", () => {
   assert.deepEqual(seed("b", ["a", "b", "c"]), { panes: ["b", "a"], focus: 0 });
@@ -92,7 +119,16 @@ test("closed tabs leave their pane and an emptied shell reseeds from the window"
   assert.deepEqual(forget({ panes: ["a", "b", "c"], focus: 2 }, "a"), { panes: ["b", "c"], focus: 1 });
   assert.deepEqual(adopt({ panes: ["gone"], focus: 0 }, ["x", "y"], "y"), { panes: ["y", "x"], focus: 0 });
   const kept = { panes: ["x", "y"], focus: 1 };
-  assert.equal(adopt(kept, ["x", "y", "z"], "x"), kept);
+  assert.equal(adopt(kept, ["x", "y", "z"], "y"), kept);
+  assert.equal(adopt(kept, ["x", "y", "z"], null), kept);
+});
+
+test("selecting a tab no pane shows puts it in the focused pane, and a shown one takes focus", () => {
+  const tiling = { panes: ["a", "b"], focus: 1 };
+  assert.deepEqual(adopt(tiling, ["a", "b", "c"], "c"), { panes: ["a", "c"], focus: 1 });
+  assert.deepEqual(adopt(tiling, ["a", "b", "c"], "a"), { panes: ["a", "b"], focus: 0 });
+  assert.deepEqual(show({ panes: [], focus: 0 }, "c"), { panes: ["c"], focus: 0 });
+  assert.equal(show(tiling, "b"), tiling);
 });
 
 test("commands map to tiling actions", () => {
@@ -111,46 +147,15 @@ test("columns hold one, two, three and four panes", () => {
   assert.deepEqual(columnsOf(Number.NaN), []);
 });
 
-test("pane rects tile the container exactly at fractional sizes", () => {
-  for (const [width, height, gap] of [
-    [1001.5, 667.25, 8],
-    [333.333, 200.75, 7.5],
-    [1280, 800, 0],
-  ]) {
-    for (let count = 1; count <= MAX_PANES; count++) {
-      const rects = layout(count, width, height, gap);
-      assert.equal(rects.length, count);
-      for (const rect of rects) {
-        for (const value of [rect.x, rect.y, rect.width, rect.height]) {
-          assert.ok(Number.isInteger(value) && value >= 0, `${value} is a whole, non-negative pixel`);
-        }
-        assert.ok(rect.x + rect.width <= Math.round(width));
-        assert.ok(rect.y + rect.height <= Math.round(height));
-      }
-      const right = Math.max(...rects.map((rect) => rect.x + rect.width));
-      const bottom = Math.max(...rects.map((rect) => rect.y + rect.height));
-      assert.equal(right, Math.round(width), `${count} panes reach the right edge`);
-      assert.equal(bottom, Math.round(height), `${count} panes reach the bottom edge`);
-    }
-  }
-  const [left, right] = edges(101, 2, 1);
-  assert.deepEqual([left, right], [[0, 50], [51, 101]]);
-  assert.deepEqual(layout(2, Number.NaN, -5), [
-    { x: 0, y: 0, width: 0, height: 0 },
-    { x: 0, y: 0, width: 0, height: 0 },
-  ]);
-});
-
 test("wiring once follows commands and tab events and opens a second tab when alone", async () => {
-  const { host, tabs, opened } = fakeHost(["a"]);
-  const store = new Store();
-  const fired = { command: event<{ command: string }>(), opened: event<TabLike>(), closed: event<{ id: string }>(), activeChanged: event<TabLike | null>() };
+  const { host, tabs, opened, remove } = fakeHost(["a"]);
+  const shell = new Shell();
+  const fired = fakeEvents();
   const events: Events = fired;
-  const seen: number[] = [];
-  store.subscribe((next) => seen.push(next.panes.length));
-  assert.equal(wire(store, host, events), true);
-  assert.equal(wire(store, host, events), false, "a second wire is a no-op");
-  await new Promise((done) => setTimeout(done, 0));
+  assert.equal(wire(shell, host, events), true);
+  assert.equal(wire(shell, host, events), false, "a second wire is a no-op");
+  await settle();
+  const store = storeFor(shell, host, "w1");
   assert.deepEqual(opened, ["ardia://newtab"]);
   assert.deepEqual(store.state, { panes: ["a", "new-1"], focus: 1 });
   fired.command.fire({ command: "zen.focusNext" });
@@ -158,8 +163,70 @@ test("wiring once follows commands and tab events and opens a second tab when al
   tabs.push({ id: "c", windowId: "w1" });
   await run(store, host, "split");
   assert.deepEqual(store.state.panes, ["a", "c", "new-1"]);
+  remove("c");
   fired.closed.fire({ id: "c" });
   assert.deepEqual(store.state.panes, ["a", "new-1"]);
   assert.ok(!store.state.panes.includes("elsewhere"), "a tab from another window never gets a pane");
-  assert.ok(seen.length >= 3);
+});
+
+test("selecting tab C in the sidebar while A and B are tiled shows C in the focused pane", async () => {
+  const { host, select } = fakeHost(["a", "b", "c"]);
+  const shell = new Shell();
+  const fired = fakeEvents();
+  wire(shell, host, fired);
+  await settle();
+  const store = storeFor(shell, host, "w1");
+  assert.deepEqual(store.state, { panes: ["a", "b"], focus: 0 });
+  select("c");
+  fired.activeChanged.fire({ id: "c", windowId: "w1" });
+  assert.deepEqual(store.state, { panes: ["c", "b"], focus: 0 });
+  select("b");
+  fired.activeChanged.fire({ id: "b", windowId: "w1" });
+  assert.deepEqual(store.state, { panes: ["c", "b"], focus: 1 }, "a shown tab just takes focus");
+});
+
+test("moving pane focus activates that pane's tab so page commands follow it", async () => {
+  const { host, activated } = fakeHost(["a", "b"]);
+  const store = new Store("w1");
+  store.set({ panes: ["a", "b"], focus: 0 });
+  await run(store, host, "focusNext");
+  await run(store, host, "focusPrevious");
+  await run(store, host, "close");
+  assert.deepEqual(activated, ["b", "a", "b"]);
+  await run(store, host, "focusNext");
+  assert.deepEqual(activated, ["b", "a", "b"], "a lone pane has nothing new to activate");
+});
+
+test("every browser window keeps its own panes and only its own tabs", async () => {
+  const { host, tabs, select } = fakeHost(["a", "b"]);
+  tabs.push({ id: "x", windowId: "w2" });
+  const shell = new Shell();
+  const fired = fakeEvents();
+  wire(shell, host, fired);
+  await settle();
+  const first = storeFor(shell, host, "w1");
+  const second = storeFor(shell, host, "w2");
+  await settle();
+  assert.notEqual(first, second);
+  assert.deepEqual(first.state.panes, ["a", "b"]);
+  assert.deepEqual(second.state.panes.sort(), ["elsewhere", "x"]);
+  select("x");
+  fired.activeChanged.fire({ id: "x", windowId: "w2" });
+  fired.command.fire({ command: "zen.focusNext" });
+  assert.deepEqual(first.state.panes, ["a", "b"], "the other window's layout is untouched");
+  assert.ok(second.state.panes.every((id) => tabs.find((tab) => tab.id === id)?.windowId === "w2"));
+  tabs.splice(0, tabs.length, ...tabs.filter((tab) => tab.windowId !== "w2"));
+  fired.closed.fire({ id: "x" });
+  assert.equal(shell.stores.has("w2"), false, "a closed window's layout is dropped");
+  assert.equal(shell.stores.get("w1"), first);
+});
+
+test("pressing Split twice while a new tab is still opening opens only one tab", async () => {
+  const { host, opened } = fakeHost(["a", "b"]);
+  const store = new Store("w1");
+  store.set({ panes: ["a", "b"], focus: 0 });
+  await Promise.all([run(store, host, "split"), run(store, host, "split")]);
+  assert.deepEqual(opened, ["ardia://newtab"]);
+  assert.deepEqual(store.state.panes, ["a", "new-1", "b"]);
+  assert.equal(store.opening, false);
 });

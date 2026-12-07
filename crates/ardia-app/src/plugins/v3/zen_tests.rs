@@ -259,3 +259,18 @@ fn zen_tiling_shell_mounts_the_window_root_and_leaves_nothing_behind_when_disabl
     assert_eq!(state.borrow().registrations(OWNER), 0);
     world.manager.shutdown();
 }
+
+#[test]
+fn a_window_root_view_learns_which_window_it_is_mounted_in() {
+    let spec = ardia_shell::MountSpec::new("src/shell.tsx").props(serde_json::json!({ "a": 1 }));
+    let first = super::ui::spec_for_window(&spec, "w1");
+    let second = super::ui::spec_for_window(&spec, "w2");
+    assert_eq!(first.props, serde_json::json!({ "a": 1, "windowId": "w1" }));
+    assert_eq!(second.props["windowId"], "w2");
+    assert_eq!(first.specifier, "src/shell.tsx");
+    let bare = super::ui::spec_for_window(
+        &ardia_shell::MountSpec::new("v.tsx").props(serde_json::Value::Null),
+        "w3",
+    );
+    assert_eq!(bare.props, serde_json::json!({ "windowId": "w3" }));
+}

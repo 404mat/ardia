@@ -414,7 +414,7 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
         id,
         pid,
         argv,
-        Box::new(move || {
+        Arc::new(move || {
             if let Some(proc) = killer.upgrade() {
                 proc.tree.kill();
             }

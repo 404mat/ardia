@@ -240,3 +240,52 @@ fn a_manifest_edit_plans_a_full_reload_and_untracked_plugins_are_ignored() {
     hot.stop();
     manager.shutdown();
 }
+
+#[test]
+fn a_save_that_breaks_the_plugin_keeps_it_watched_so_saving_the_fix_brings_it_back() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    started(&manager, PLUGIN);
+    let hot = HotReloader::new(&manager);
+    hot.track(manager.hot_targets());
+    let dir = manager.running(PLUGIN).unwrap().dir.clone();
+
+    std::fs::write(dir.join("main.ts"), "throw new Error('typo');\n").unwrap();
+    let plan = hot.rescan(PLUGIN).expect("the broken save is seen");
+    let broken = apply(&manager, PLUGIN, &plan);
+    assert!(
+        broken
+            .outcome
+            .as_ref()
+            .is_err_and(|problem| problem.contains("typo")),
+        "{:?}",
+        broken.outcome
+    );
+    assert!(!manager.is_running(PLUGIN));
+    hot.track(manager.hot_targets());
+    assert_eq!(
+        hot.tracked(),
+        vec![PLUGIN.to_owned()],
+        "an enabled plugin that failed to start is still watched"
+    );
+
+    std::fs::write(dir.join("main.ts"), "export const fixed = 1;\n").unwrap();
+    let plan = hot.rescan(PLUGIN).expect("the fix is seen");
+    assert_eq!(apply(&manager, PLUGIN, &plan).outcome, Ok(()));
+    assert!(manager.is_running(PLUGIN), "the fix recovers the plugin");
+    assert!(manager.settle_extensions(WAIT));
+
+    assert_eq!(
+        manager.set_grant(PLUGIN, AccessToggle::Enabled, false),
+        Ok(true)
+    );
+    assert_eq!(manager.reconcile(PLUGIN), Ok(()));
+    assert!(
+        manager.hot_targets().is_empty(),
+        "a plugin turned off is no longer watched"
+    );
+    manager.shutdown();
+}

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
 
 use ardia_ui::plugins::inspector::{ProcessRow, Stream, TailLine};
@@ -10,7 +11,7 @@ pub const TAIL_LINES: usize = 40;
 pub const TAIL_LINE_BYTES: usize = 512;
 pub const MAX_TRACKED: usize = 64;
 
-pub type Killer = Box<dyn Fn() + Send + Sync>;
+pub type Killer = Arc<dyn Fn() + Send + Sync>;
 
 struct Tracked {
     pid: u32,
@@ -36,6 +37,11 @@ fn clip(text: &str) -> String {
     format!("{}…", &text[..end])
 }
 
+pub fn inert(text: &str) -> String {
+    let spaced = text.replace('\t', " ");
+    crate::control_doorbell::prompt_text(&spaced, spaced.len())
+}
+
 fn stream_of(name: &str) -> Stream {
     if name == "stderr" {
         Stream::Stderr
@@ -58,7 +64,7 @@ impl Tracked {
         }
         self.tail.push_back(TailLine {
             stream,
-            text: clip(text.trim_end_matches('\r')),
+            text: clip(&inert(text)),
         });
     }
 
@@ -82,14 +88,14 @@ impl Tracked {
             if !partial.is_empty() {
                 tail.push(TailLine {
                     stream,
-                    text: partial.clone(),
+                    text: inert(partial),
                 });
             }
         }
         ProcessRow {
             id,
             pid: self.pid,
-            argv: self.argv.clone(),
+            argv: self.argv.iter().map(|arg| inert(arg)).collect(),
             cpu_percent: None,
             rss_bytes: None,
             tail,
@@ -127,11 +133,15 @@ impl ProcessLedger {
     }
 
     pub fn kill(&self, id: u64) -> bool {
-        let live = self.live.lock();
-        let Some(tracked) = live.get(&id) else {
+        let Some(kill) = self
+            .live
+            .lock()
+            .get(&id)
+            .map(|tracked| Arc::clone(&tracked.kill))
+        else {
             return false;
         };
-        (tracked.kill)();
+        kill();
         true
     }
 
@@ -165,13 +175,12 @@ impl ProcessLedger {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
     fn quiet() -> Killer {
-        Box::new(|| {})
+        Arc::new(|| {})
     }
 
     #[test]
@@ -226,7 +235,7 @@ mod tests {
             9,
             123,
             vec!["sleep".into()],
-            Box::new(move || {
+            Arc::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
             }),
         );
@@ -235,6 +244,40 @@ mod tests {
         assert!(!ledger.kill(10));
         assert!(ledger.ended(9));
         assert!(!ledger.kill(9));
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn control_and_bidi_characters_never_reach_the_inspector() {
+        let ledger = ProcessLedger::default();
+        ledger.started(1, 1, vec!["run\u{202e}gpj.exe".into()], quiet());
+        ledger.output(
+            1,
+            "stdout",
+            "\u{1b}[31mred\u{7}\tdone\u{200f}\r\nhalf\u{2066}",
+        );
+        let row = &ledger.rows()[0];
+        assert_eq!(row.argv, vec!["rungpj.exe"]);
+        let tail: Vec<&str> = row.tail.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(tail, vec!["[31mred done", "half"]);
+    }
+
+    #[test]
+    fn a_killer_that_reports_output_does_not_deadlock_the_ledger() {
+        let ledger = Arc::new(ProcessLedger::default());
+        let inner = Arc::downgrade(&ledger);
+        ledger.started(
+            4,
+            1,
+            Vec::new(),
+            Arc::new(move || {
+                if let Some(ledger) = inner.upgrade() {
+                    ledger.output(4, "stderr", "killed\n");
+                    ledger.ended(4);
+                }
+            }),
+        );
+        assert!(ledger.kill(4));
         assert!(ledger.is_empty());
     }
 

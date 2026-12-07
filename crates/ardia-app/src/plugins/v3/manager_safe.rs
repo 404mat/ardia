@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::super::host::PluginCtx;
+use super::super::hot_reload::Tracked;
 use super::super::manifest::ManifestV3;
 use super::super::safe_mode::SafeModeReason;
 use super::super::ui::UiOp;
@@ -85,6 +86,41 @@ impl Manager {
         }
     }
 
+    pub fn safe_mode_stamp(&self) -> u64 {
+        self.safe_mode_requests.stamp()
+    }
+
+    pub fn answer_safe_mode(self: &Arc<Self>, stamp: u64, wish: Option<SafeModeReason>) -> bool {
+        self.safe_mode_requests
+            .run_if_latest(stamp, || match wish {
+                Some(reason) => {
+                    self.enter_safe_mode(reason);
+                }
+                None => {
+                    if let Err(problem) = self.exit_safe_mode() {
+                        log::warn!(target: "ardia_app::plugins::v3", "plugins didn't all resume: {problem}");
+                    }
+                }
+            })
+            .is_some()
+    }
+
+    pub fn request_safe_mode(self: &Arc<Self>, wish: Option<SafeModeReason>) -> bool {
+        let stamp = self.safe_mode_stamp();
+        let manager = Arc::clone(self);
+        let spawned = crate::counted::thread_under(
+            "ardia-plugins-v3-safe-mode",
+            crate::counted::token(),
+            move || {
+                manager.answer_safe_mode(stamp, wish);
+            },
+        );
+        if spawned.is_err() {
+            log::warn!(target: "ardia_app::plugins::v3", "couldn't change Safe Mode");
+        }
+        spawned.is_ok()
+    }
+
     pub fn reload_timed(self: &Arc<Self>, id: &str) -> Result<Duration, String> {
         let started = Instant::now();
         let outcome = self.reload(id);
@@ -114,20 +150,36 @@ impl Manager {
         let Some(hot) = self.hot.lock().clone() else {
             return;
         };
-        let running: Vec<super::super::hot_reload::Tracked> = self
-            .plugins
+        hot.track(self.hot_targets());
+    }
+
+    pub fn hot_targets(&self) -> Vec<Tracked> {
+        if self.closing() || self.refuses_in_safe_mode() {
+            return Vec::new();
+        }
+        let book = self.book.lock();
+        self.plugins
             .lock()
             .iter()
-            .filter_map(|(id, entry)| {
-                let running = entry.running.as_ref()?;
-                Some(super::super::hot_reload::Tracked {
+            .filter_map(|(id, entry)| match &entry.running {
+                Some(running) => Some(Tracked {
                     id: id.clone(),
                     dir: running.dir.clone(),
                     manifest: running.ctx.manifest.clone(),
-                })
+                }),
+                None => {
+                    let manifest = entry.found.manifest.as_ref().ok()?;
+                    let enabled = book.get(id).is_some_and(|grants| {
+                        super::super::grants::effective(manifest, grants).enabled
+                    });
+                    enabled.then(|| Tracked {
+                        id: id.clone(),
+                        dir: entry.found.dir.clone(),
+                        manifest: manifest.clone(),
+                    })
+                }
             })
-            .collect();
-        hot.track(running);
+            .collect()
     }
 
     pub(super) fn stop_hot_reload(&self) {

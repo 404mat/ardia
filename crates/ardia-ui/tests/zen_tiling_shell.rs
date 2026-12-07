@@ -18,6 +18,7 @@ use ardia_ui::{
 use gpui::{
     AppContext, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, WindowHandle, px, size,
 };
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -137,10 +138,20 @@ fn tab_json(tab: &TabId, active: bool) -> Value {
     })
 }
 
-fn tabs_module(first: &TabId, second: &TabId) -> HostModule {
+fn tabs_module(first: &TabId, second: &TabId, activated: Arc<Mutex<Vec<String>>>) -> HostModule {
     let listed = json!([tab_json(first, true), tab_json(second, false)]);
     let current = tab_json(first, true);
     HostModule::new("ardia/tabs")
+        .async_fn(
+            "activate",
+            Signature::new(),
+            move |args: Vec<Value>, responder: Responder| {
+                if let Some(tab) = args.first().and_then(Value::as_str) {
+                    activated.lock().push(tab.to_owned());
+                }
+                responder.resolve(Value::Null)
+            },
+        )
         .sync_fn("list", Signature::new(), move |_: Vec<Value>| {
             Ok(listed.clone())
         })
@@ -216,10 +227,11 @@ fn zen_tiling_shell_replaces_the_window_with_live_panes_and_restores_stock_chrom
     opened
         .host
         .set_native_views(second.clone(), Some(handle_of(PAGE_B)), None);
+    let activated: Arc<Mutex<Vec<String>>> = Arc::default();
     let runtime = ShellRuntime::spawn(
         RuntimeConfig::new(Arc::new(DirectorySource::new(plugin_dir())))
             .widgets(Arc::new(ardia_widgets()))
-            .host_module(tabs_module(&first, &second))
+            .host_module(tabs_module(&first, &second, Arc::clone(&activated)))
             .host_module(chrome_module()),
     )
     .expect("the shell runtime starts");
@@ -304,6 +316,11 @@ fn zen_tiling_shell_replaces_the_window_with_live_panes_and_restores_stock_chrom
             keyed(snapshot, &second_focused).is_some() && keyed(snapshot, &first_focused).is_none()
         },
     );
+    assert!(
+        activated.lock().contains(&second.to_string()),
+        "focusing a pane activates its tab: {:?}",
+        activated.lock()
+    );
     let command = runtime
         .emitter("ardia/chrome", "command")
         .expect("the shell listens for commands");
@@ -314,6 +331,11 @@ fn zen_tiling_shell_replaces_the_window_with_live_panes_and_restores_stock_chrom
         &shell,
         "focus back on the first pane",
         |snapshot| keyed(snapshot, &first_focused).is_some(),
+    );
+    assert_eq!(
+        activated.lock().last().map(String::as_str),
+        Some(first.as_str()),
+        "Focus Previous activates the first pane's tab"
     );
 
     cx.update(|cx| assert!(chrome_slots::enter_safe_mode(cx)));

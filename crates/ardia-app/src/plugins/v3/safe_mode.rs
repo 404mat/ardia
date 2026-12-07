@@ -1,4 +1,7 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use parking_lot::Mutex;
 
 use super::crash_guard::{self, Verdict};
 
@@ -40,6 +43,23 @@ impl SafeModeReason {
             }
             SafeModeReason::Inspector => "Every plugin is paused from the Plugin Inspector.",
         }
+    }
+}
+
+#[derive(Default)]
+pub struct Requests {
+    latest: AtomicU64,
+    turn: Mutex<()>,
+}
+
+impl Requests {
+    pub fn stamp(&self) -> u64 {
+        self.latest.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn run_if_latest<R>(&self, stamp: u64, run: impl FnOnce() -> R) -> Option<R> {
+        let _turn = self.turn.lock();
+        (self.latest.load(Ordering::Acquire) == stamp).then(run)
     }
 }
 
@@ -156,6 +176,18 @@ mod tests {
             decide_at_launch(dir.path(), true, true, false, start + 6_000),
             Some(SafeModeReason::Flag)
         );
+    }
+
+    #[test]
+    fn only_the_newest_request_runs_whatever_order_the_threads_wake_in() {
+        let requests = Requests::default();
+        let enter = requests.stamp();
+        let exit = requests.stamp();
+        assert_eq!(requests.run_if_latest(exit, || "exit"), Some("exit"));
+        assert_eq!(requests.run_if_latest(enter, || "enter"), None);
+        let again = requests.stamp();
+        assert_eq!(requests.run_if_latest(exit, || "exit"), None);
+        assert_eq!(requests.run_if_latest(again, || "enter"), Some("enter"));
     }
 
     #[test]

@@ -3,13 +3,13 @@ export const START_PANES = 2;
 export const NEW_TAB_URL = "ardia://newtab";
 
 export type Tiling = { panes: string[]; focus: number };
-export type Rect = { x: number; y: number; width: number; height: number };
 export type Action = "split" | "close" | "focusNext" | "focusPrevious";
 export type TabLike = { id: string; windowId: string };
 export type Host = {
   tabs: () => TabLike[];
   active: () => TabLike | null;
-  open: (url: string) => Promise<string | null>;
+  open: (url: string, windowId: string) => Promise<string | null>;
+  activate: (tabId: string) => Promise<void>;
 };
 export type EventLike<T> = { on: (listener: (payload: T) => void) => unknown };
 export type Events = {
@@ -104,12 +104,26 @@ export function forget(tiling: Tiling, tab: string): Tiling {
   return { panes, focus: clampFocus(panes, focus) };
 }
 
+export function show(tiling: Tiling, tab: string): Tiling {
+  if (!tab) return tiling;
+  const index = tiling.panes.indexOf(tab);
+  if (index >= 0) return index === tiling.focus ? tiling : { panes: tiling.panes, focus: index };
+  if (tiling.panes.length === 0) return { panes: [tab], focus: 0 };
+  const focus = clampFocus(tiling.panes, tiling.focus);
+  const panes = tiling.panes.map((id, at) => (at === focus ? tab : id));
+  return { panes, focus };
+}
+
 export function adopt(tiling: Tiling, tabs: string[], active: string | null): Tiling {
   const live = new Set(unique(tabs));
   const panes = tiling.panes.filter((id) => live.has(id));
   if (panes.length === 0) return seed(active, [...live]);
-  if (panes.length === tiling.panes.length) return tiling;
-  return { panes, focus: clampFocus(panes, tiling.focus) };
+  const kept = panes.length === tiling.panes.length ? tiling : { panes, focus: clampFocus(panes, tiling.focus) };
+  return active && live.has(active) ? show(kept, active) : kept;
+}
+
+export function focusedTab(tiling: Tiling): string | null {
+  return tiling.panes.length === 0 ? null : tiling.panes[clampFocus(tiling.panes, tiling.focus)];
 }
 
 export function same(a: Tiling, b: Tiling): boolean {
@@ -125,43 +139,15 @@ export function columnsOf(count: number): number[][] {
   return [[0, 2], [1, 3]];
 }
 
-function finiteSize(value: number): number {
-  return Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-export function edges(length: number, parts: number, gap: number): [number, number][] {
-  const size = finiteSize(length);
-  const count = Math.max(Math.trunc(Number.isFinite(parts) ? parts : 1), 1);
-  const space = count > 1 ? Math.min(finiteSize(gap), size / (count - 1)) : 0;
-  const usable = Math.max(size - space * (count - 1), 0);
-  const out: [number, number][] = [];
-  for (let at = 0; at < count; at++) {
-    const start = Math.round((usable * at) / count + space * at);
-    const end = Math.max(Math.round((usable * (at + 1)) / count + space * at), start);
-    out.push([start, end]);
-  }
-  return out;
-}
-
-export function layout(count: number, width: number, height: number, gap: number = 8): Rect[] {
-  const columns = columnsOf(count);
-  const rects: Rect[] = [];
-  const across = edges(width, columns.length, gap);
-  columns.forEach((column, at) => {
-    const [left, right] = across[at];
-    const down = edges(height, column.length, gap);
-    column.forEach((pane, row) => {
-      const [top, bottom] = down[row];
-      rects[pane] = { x: left, y: top, width: right - left, height: bottom - top };
-    });
-  });
-  return rects;
-}
-
 export class Store {
   state: Tiling = empty();
-  wired = false;
+  opening = false;
   listeners = new Set<(next: Tiling) => void>();
+  readonly windowId: string;
+
+  constructor(windowId: string) {
+    this.windowId = windowId;
+  }
 
   subscribe(listener: (next: Tiling) => void): () => void {
     this.listeners.add(listener);
@@ -181,51 +167,102 @@ export class Store {
   }
 }
 
-export function shared(): Store {
-  const holder = globalThis as unknown as { __zenTiling?: Store };
-  if (!holder.__zenTiling) holder.__zenTiling = new Store();
+export class Shell {
+  stores = new Map<string, Store>();
+  wired = false;
+}
+
+export function shared(): Shell {
+  const holder = globalThis as unknown as { __zenTiling?: Shell };
+  if (!holder.__zenTiling) holder.__zenTiling = new Shell();
   return holder.__zenTiling;
 }
 
-export function windowTabs(host: Host): string[] {
-  const all = host.tabs();
-  const here = host.active();
-  const window = here ? here.windowId : all.length > 0 ? all[0].windowId : null;
-  return all.filter((tab) => tab.windowId === window).map((tab) => tab.id);
+export function windowTabs(host: Host, windowId: string): string[] {
+  return host
+    .tabs()
+    .filter((tab) => tab.windowId === windowId)
+    .map((tab) => tab.id);
 }
 
 export function sync(store: Store, host: Host): void {
   const here = host.active();
-  store.update((tiling) => adopt(tiling, windowTabs(host), here ? here.id : null));
+  const active = here && here.windowId === store.windowId ? here.id : null;
+  store.update((tiling) => adopt(tiling, windowTabs(host, store.windowId), active));
+}
+
+export function commit(store: Store, host: Host, change: (tiling: Tiling) => Tiling): void {
+  const before = focusedTab(store.state);
+  store.update(change);
+  const after = focusedTab(store.state);
+  if (after && after !== before) host.activate(after).catch(() => {});
 }
 
 export async function addPane(store: Store, host: Host): Promise<void> {
-  if (store.state.panes.length >= MAX_PANES) return;
-  const next = spare(store.state, windowTabs(host)) ?? (await host.open(NEW_TAB_URL));
-  if (next) store.update((tiling) => split(tiling, next));
+  if (store.state.panes.length >= MAX_PANES || store.opening) return;
+  const free = spare(store.state, windowTabs(host, store.windowId));
+  if (free) {
+    commit(store, host, (tiling) => split(tiling, free));
+    return;
+  }
+  store.opening = true;
+  try {
+    const next = await host.open(NEW_TAB_URL, store.windowId);
+    if (next) commit(store, host, (tiling) => split(tiling, next));
+  } finally {
+    store.opening = false;
+  }
 }
 
 export async function run(store: Store, host: Host, action: Action): Promise<void> {
   if (action === "split") await addPane(store, host);
-  else if (action === "close") store.update(close);
-  else if (action === "focusNext") store.update(focusNext);
-  else store.update(focusPrevious);
+  else if (action === "close") commit(store, host, close);
+  else if (action === "focusNext") commit(store, host, focusNext);
+  else commit(store, host, focusPrevious);
 }
 
-export function wire(store: Store, host: Host, events: Events): boolean {
-  if (store.wired) return false;
-  store.wired = true;
-  events.command.on((event) => {
-    const action = actionFor(event.command);
-    if (action) run(store, host, action).catch(() => {});
-  });
-  events.opened.on(() => sync(store, host));
-  events.closed.on((event) => {
-    store.update((tiling) => forget(tiling, event.id));
-    sync(store, host);
-  });
-  events.activeChanged.on(() => sync(store, host));
+export function storeFor(shell: Shell, host: Host, windowId: string): Store {
+  const known = shell.stores.get(windowId);
+  if (known) return known;
+  const store = new Store(windowId);
+  shell.stores.set(windowId, store);
   sync(store, host);
   if (store.state.panes.length < START_PANES) addPane(store, host).catch(() => {});
+  return store;
+}
+
+function syncWindow(shell: Shell, host: Host, windowId: string): void {
+  const store = shell.stores.get(windowId);
+  if (store) sync(store, host);
+}
+
+function prune(shell: Shell, host: Host): void {
+  const open = new Set(host.tabs().map((tab) => tab.windowId));
+  for (const windowId of [...shell.stores.keys()]) {
+    if (!open.has(windowId)) shell.stores.delete(windowId);
+  }
+}
+
+export function wire(shell: Shell, host: Host, events: Events): boolean {
+  if (shell.wired) return false;
+  shell.wired = true;
+  events.command.on((event) => {
+    const action = actionFor(event.command);
+    const here = host.active();
+    if (action && here) run(storeFor(shell, host, here.windowId), host, action).catch(() => {});
+  });
+  events.opened.on((tab) => syncWindow(shell, host, tab.windowId));
+  events.closed.on((event) => {
+    for (const store of shell.stores.values()) {
+      store.update((tiling) => forget(tiling, event.id));
+      sync(store, host);
+    }
+    prune(shell, host);
+  });
+  events.activeChanged.on((tab) => {
+    if (tab) syncWindow(shell, host, tab.windowId);
+  });
+  const here = host.active();
+  if (here) storeFor(shell, host, here.windowId);
   return true;
 }

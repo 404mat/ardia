@@ -73,6 +73,7 @@ pub struct Manager {
     cdp_routes: Arc<host::cdp::Routes>,
     pillar_shared: Arc<pillars::Shared>,
     safe_mode: Mutex<Option<super::safe_mode::SafeModeReason>>,
+    safe_mode_requests: super::safe_mode::Requests,
     reload_times: Mutex<BTreeMap<String, f64>>,
     hot: Mutex<Option<Arc<super::hot_reload::HotReloader>>>,
 }
@@ -116,6 +117,7 @@ impl Manager {
             cdp_routes: Arc::default(),
             pillar_shared,
             safe_mode: Mutex::new(None),
+            safe_mode_requests: super::safe_mode::Requests::default(),
             reload_times: Mutex::new(BTreeMap::new()),
             hot: Mutex::new(None),
         })

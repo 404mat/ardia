@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use ardia_ui::plugins::disclosure::AccessToggle;
-use ardia_ui::plugins::inspector::{ConsoleKind, InspectorAction, Stream};
+use ardia_ui::plugins::inspector::{InspectorAction, Stream};
 use serde_json::json;
 
 use super::super::cleanup_tests::{PLUGIN, WAIT, manager, plugin};
@@ -38,7 +38,7 @@ fn the_report_shows_processes_extensions_console_and_reload_time_for_a_live_plug
         1,
         std::process::id(),
         vec!["mock-cli".into(), "--json".into()],
-        Box::new(move || {
+        Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         }),
     );
@@ -71,7 +71,7 @@ fn the_report_shows_processes_extensions_console_and_reload_time_for_a_live_plug
         plugin
             .console
             .iter()
-            .any(|row| row.kind == ConsoleKind::Warn && row.message == "careful")
+            .any(|row| row.level == ardia_shell::ConsoleLevel::Warn && row.message == "careful")
     );
 
     assert_eq!(
@@ -155,5 +155,58 @@ fn safe_mode_pauses_every_plugin_refuses_restarts_and_resumes_them_on_exit() {
     assert_eq!(manager.exit_safe_mode(), Ok(0));
     assert_eq!(run(&manager, InspectorAction::EnterSafeMode), Ok(()));
     assert_eq!(manager.safe_mode(), Some(SafeModeReason::Inspector));
+    manager.shutdown();
+}
+
+#[test]
+fn a_clean_quit_soon_after_launch_never_counts_toward_the_crash_guard() {
+    use super::super::crash_guard::{self, Verdict};
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let (_engine, manager) = running(data.path(), config.path());
+    let marker = crash_guard::path(data.path());
+    let now = ardia_shell::diagnostics::now_ms();
+    assert_eq!(
+        crash_guard::note_launch(&marker, now - 2_000, true),
+        Verdict::Normal
+    );
+    assert_eq!(
+        crash_guard::note_launch(&marker, now - 1_000, true),
+        Verdict::Normal
+    );
+    manager.shutdown();
+    assert!(
+        !marker.exists(),
+        "quitting cleanly clears every launch so far"
+    );
+    assert_eq!(
+        crash_guard::note_launch(&marker, now + 1_000, true),
+        Verdict::Normal
+    );
+}
+
+#[test]
+fn a_stale_safe_mode_enter_never_overrides_a_newer_exit() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let (_engine, manager) = running(data.path(), config.path());
+    let enter = manager.safe_mode_stamp();
+    let exit = manager.safe_mode_stamp();
+    assert!(manager.answer_safe_mode(exit, None));
+    assert!(
+        !manager.answer_safe_mode(enter, Some(SafeModeReason::Chord)),
+        "the older Enter woke up last and is dropped"
+    );
+    assert_eq!(manager.safe_mode(), None);
+    assert!(manager.is_running(PLUGIN));
+
+    for _ in 0..3 {
+        assert!(manager.request_safe_mode(Some(SafeModeReason::Chord)));
+        assert!(manager.request_safe_mode(None));
+    }
+    let settled = manager.safe_mode_stamp();
+    assert!(manager.answer_safe_mode(settled, None));
+    assert_eq!(manager.safe_mode(), None, "the last choice, Exit, wins");
+    assert!(manager.is_running(PLUGIN));
     manager.shutdown();
 }

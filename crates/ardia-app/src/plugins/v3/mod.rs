@@ -169,22 +169,8 @@ pub fn install_ui(cx: &mut gpui::App, coordinator: &Arc<AppCoordinator>) {
     let latching = Arc::downgrade(coordinator);
     ardia_ui::chrome_slots::observe_safe_mode(
         std::rc::Rc::new(move |on: bool, _: &mut gpui::App| {
-            let Some(manager) = latching.upgrade().and_then(|c| c.plugins_v3()) else {
-                return;
-            };
-            let spawned = crate::counted::thread_under(
-                "ardia-plugins-v3-safe-mode",
-                crate::counted::token(),
-                move || {
-                    if on {
-                        manager.enter_safe_mode(safe_mode::SafeModeReason::Chord);
-                    } else if let Err(problem) = manager.exit_safe_mode() {
-                        log::warn!(target: "ardia_app::plugins::v3", "plugins didn't all resume: {problem}");
-                    }
-                },
-            );
-            if spawned.is_err() {
-                log::warn!(target: "ardia_app::plugins::v3", "couldn't change Safe Mode");
+            if let Some(manager) = latching.upgrade().and_then(|c| c.plugins_v3()) {
+                manager.request_safe_mode(on.then_some(safe_mode::SafeModeReason::Chord));
             }
         }),
         cx,

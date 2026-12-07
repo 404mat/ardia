@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use ardia_shell::ConsoleLine;
 use gpui::{App, Global, SharedString};
 
 use crate::chrome_slots::{Composition, ContributionInfo, PanelInfo, SlotId};
@@ -42,21 +43,6 @@ pub struct ExtensionRow {
     pub profile: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ConsoleKind {
-    Debug,
-    Log,
-    Warn,
-    Error,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConsoleRow {
-    pub at_ms: u64,
-    pub kind: ConsoleKind,
-    pub message: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ViewTimingRow {
     pub view: String,
@@ -79,7 +65,7 @@ pub struct PluginReport {
     pub scripts: Vec<String>,
     pub styles: Vec<String>,
     pub bridge_clients: usize,
-    pub console: Vec<ConsoleRow>,
+    pub console: Vec<ConsoleLine>,
     pub views: Vec<ViewTimingRow>,
     pub last_reload_ms: Option<f64>,
 }

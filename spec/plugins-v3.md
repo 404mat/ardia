@@ -119,7 +119,8 @@ every 500 ms and shows, for each manifest 3 plugin:
 - **Processes**: every process tree its `ardia/process` host started, with PID, argv, CPU % and
   resident memory sampled natively (`proc_pidinfo` on macOS, `/proc/<pid>/stat` and `statm` on
   Linux, `GetProcessTimes` and `K32GetProcessMemoryInfo` on Windows; nothing is spawned), the last
-  40 lines of stdout and stderr (512 bytes each), and **Kill**.
+  40 lines of stdout and stderr (512 bytes each), and **Kill**. Output, argv and console lines are
+  shown as plain text with control, line-separator and bidi characters stripped.
 - **Slots & docks**: every slot contribution and dock panel it owns. Hovering a row outlines that
   contribution in the live chrome; **Mute** hides that one contribution without stopping the plugin.
 - **Extensions**, matched **userscripts and userstyles**, and the number of live bridge clients.
@@ -129,9 +130,9 @@ every 500 ms and shows, for each manifest 3 plugin:
 
 ## Hot reload
 
-Ardia watches the folder of every running plugin (FSEvents with 5 ms latency on macOS, `notify` on
+Ardia watches the folder of every enabled plugin, including one whose last reload failed so saving the fix brings it back (FSEvents with 5 ms latency on macOS, `notify` on
 Linux and Windows) and reloads once the folder has been quiet for 20 ms, or after 250 ms of
-continuous saves. A rescan compares sizes, times and content hashes of at most 4096 files, skipping
+continuous saves. A rescan compares sizes, times and content hashes, reading at most 4096 directory entries (files and folders together), skipping
 symbolic links, `.git`, `node_modules` and `target`.
 
 | Edited | What happens |
@@ -151,8 +152,8 @@ Safe Mode restores stock chrome and pauses every manifest 3 plugin. It turns on 
 - `--safe-mode` or `ARDIA_SAFE_MODE=1`;
 - Shift held while Ardia starts (macOS and Windows; hidden instances never read the keyboard);
 - the Crash Guard: `<data>/PluginsV3/crash-guard.json` records each launch and is cleared once
-  Ardia has run for 15 seconds. Two launches with plugins on that never got there, within ten
-  minutes, start the next one in Safe Mode;
+  Ardia has run for 15 seconds or quits cleanly. Two launches with plugins on that did neither,
+  within ten minutes, start the next one in Safe Mode;
 - ⌘⌥⇧R on macOS or Ctrl+Alt+Shift+R on Windows and Linux, which a focused page can't swallow
   (it is in the engine's reserved set and is taken before the page on macOS), or three Escapes
   while plugin chrome is showing;
@@ -160,7 +161,8 @@ Safe Mode restores stock chrome and pauses every manifest 3 plugin. It turns on 
 
 Safe Mode is a sticky latch: all 35 slots and every dock are muted, plugin shortcuts pass through,
 running plugins are stopped, and enable and reload refuse, so no timer, callback or event can bring
-plugin chrome or `window.root` back. A single slot can be let back in from the Inspector, and
+plugin chrome or `window.root` back. Safe Mode requests are applied in the order they were made, and
+one superseded by a newer request is dropped. A single slot can be let back in from the Inspector, and
 **Exit Safe Mode** unmutes everything and restarts every approved plugin.
 
 ## Docked DevTools in plugin viewports
@@ -169,8 +171,15 @@ A tab mounted only through a `TabViewport` (for example inside a replaced `windo
 DevTools inside that viewport: the engine's DevTools layout is applied to the viewport's own size,
 splitting it side by side or top to bottom, with only the outer corners rounded.
 
+## One `window.root` view per window
+
+A `window.root` view is mounted once for each browser window that shows it (at most 64 at a time)
+and gets a `windowId` prop, so a plugin can keep a separate layout per window and only ever show
+that window's own tabs.
+
 ## Reference plugins
 
 `extras/plugins/opencode-sidechat`, `extras/plugins/kitchen-sink` and
 `extras/plugins/zen-tiling-shell`, which replaces `window.root` with a tiling shell of two to four
-live `TabViewport` panes and an embedded `NativeSlot`.
+live `TabViewport` panes and an embedded `NativeSlot`. Each window keeps its own panes; selecting a
+tab shows it in the focused pane, and moving pane focus activates that pane's tab.

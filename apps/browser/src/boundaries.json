@@ -3077,9 +3077,9 @@
     {
       "id": "programmable-plugin:hot-reload",
       "source": "plugin",
-      "guard": "The hot reloader watches only the folders of running, approved plugins and re-reads them on a 20 ms quiet window (at most 250 ms of continuous saves). Each rescan walks at most 4096 files and 16 levels, never follows a symbolic link (symlink_metadata only), skips .git, node_modules and target, and hashes only files up to 256 KiB. An edit to plugin.json reloads through discovery, so a manifest whose capability hash changed stops the plugin until it is reviewed again; script and view edits restart only that plugin through Manager::reload, which Safe Mode refuses; CSS and userscript edits are re-read with read_plugin_file under the page-scripts limits; a bundled extension edit restages through the same staging, journal and rollback pipeline as an install and only reloads extensions the journal owns",
+      "guard": "The hot reloader watches only the folders of running, approved plugins and re-reads them on a 20 ms quiet window (at most 250 ms of continuous saves). Each rescan reads at most 4096 directory entries (files and folders together, counted as they are read) and 16 levels, never follows a symbolic link (symlink_metadata only), skips .git, node_modules and target, and hashes only files up to 256 KiB. An edit to plugin.json reloads through discovery, so a manifest whose capability hash changed stops the plugin until it is reviewed again; script and view edits restart only that plugin through Manager::reload, which Safe Mode refuses; CSS and userscript edits are re-read with read_plugin_file under the page-scripts limits; a bundled extension edit restages through the same staging, journal and rollback pipeline as an install and only reloads extensions the journal owns",
       "checks": [
-        "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#pub const MAX_FILES",
+        "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#pub const MAX_ENTRIES",
         "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#symlink_metadata",
         "crates/ardia-app/src/plugins/v3/hot_reload/plan.rs#pub fn classify(",
         "crates/ardia-app/src/plugins/v3/hot_reload/mod.rs#pub fn apply(",
@@ -3091,12 +3091,13 @@
     {
       "id": "programmable-plugin:inspector",
       "source": "plugin",
-      "guard": "The Plugin Inspector shows plugin-controlled text only as plain truncated text: console lines are clipped to 2048 bytes and the ring keeps the newest 200 per plugin, process output keeps 40 lines of at most 512 bytes for at most 64 processes per plugin, render timings track at most 64 views, and argv is the program and arguments the process host already resolved. Kill only reaches a process tree the plugin's own process host started (by its ledger id), CPU and memory come from proc_pidinfo, /proc or GetProcessTimes and K32GetProcessMemoryInfo without spawning anything, and Reload, Disable and Safe Mode go through the same Manager paths as Settings",
+      "guard": "The Plugin Inspector shows plugin-controlled text only as plain truncated text with control, line-separator and bidi characters stripped: console lines are clipped to 2048 bytes and the ring keeps the newest 200 per plugin, process output keeps 40 lines of at most 512 bytes for at most 64 processes per plugin, render timings track at most 64 views, and argv is the program and arguments the process host already resolved. Kill only reaches a process tree the plugin's own process host started (by its ledger id), CPU and memory come from proc_pidinfo, /proc or GetProcessTimes and K32GetProcessMemoryInfo without spawning anything, and Reload, Disable and Safe Mode go through the same Manager paths as Settings",
       "checks": [
         "crates/ardia-shell/src/diagnostics.rs#pub const CONSOLE_LINE_BYTES",
         "crates/ardia-shell/src/diagnostics.rs#pub const RENDER_VIEWS",
         "crates/ardia-app/src/plugins/v3/inspector/ledger.rs#pub const TAIL_LINE_BYTES",
         "crates/ardia-app/src/plugins/v3/inspector/ledger.rs#pub const MAX_TRACKED",
+        "crates/ardia-app/src/plugins/v3/inspector/ledger.rs#pub fn inert(",
         "crates/ardia-app/src/plugins/v3/inspector/mod.rs#pub fn kill(",
         "crates/ardia-app/src/plugins/v3/inspector/proc_stats.rs#pub fn sample("
       ],

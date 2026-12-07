@@ -251,6 +251,9 @@ impl HotReloader {
     }
 
     pub fn settle(self: &Arc<Self>, now: Instant) -> Vec<(String, Plan)> {
+        if self.stopped() {
+            return Vec::new();
+        }
         let (due, again) = {
             let mut state = self.state.lock();
             let due = state.settle.due(now);
@@ -304,6 +307,9 @@ impl HotReloader {
         if let Some(watcher) = self.watcher.lock().take() {
             watcher.stop();
         }
-        self.state.lock().watched.clear();
+        let mut state = self.state.lock();
+        state.watched.clear();
+        state.settle = Settle::new(QUIET, LONGEST_WAIT);
+        state.armed = false;
     }
 }
