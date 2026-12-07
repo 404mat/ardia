@@ -928,6 +928,14 @@ pub(crate) enum PendingActivation {
 }
 
 impl WaylandClientState {
+    fn floating_parent(&self) -> Option<WaylandWindowStatePtr> {
+        crate::linux::toplevel_role::floating_parent(
+            self.keyboard_focused_window.clone(),
+            self.last_active_window.clone(),
+            |window| window.is_floating() || window.toplevel().is_none(),
+        )
+    }
+
     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
         let Some(startup_activation_token) = self.startup_activation_token.take() else {
             return;
@@ -945,6 +953,17 @@ impl WaylandClientState {
 pub struct WaylandClientStatePtr(Weak<RefCell<WaylandClientState>>);
 
 impl WaylandClientStatePtr {
+    pub(crate) fn floating_parent_for(
+        &self,
+        floating: &WaylandWindowStatePtr,
+    ) -> Option<WaylandWindowStatePtr> {
+        let client = self.0.upgrade()?;
+        let state = client.borrow();
+        state
+            .floating_parent()
+            .filter(|parent| !parent.ptr_eq(floating))
+    }
+
     pub fn get_client(&self) -> Rc<RefCell<WaylandClientState>> {
         self.0
             .upgrade()
@@ -1969,13 +1988,7 @@ impl WaylandConnection {
                 });
                 (Some(parent), popup_grab.flatten())
             }
-            _ => (
-                state
-                    .keyboard_focused_window
-                    .clone()
-                    .or_else(|| state.last_active_window.clone()),
-                None,
-            ),
+            _ => (state.floating_parent(), None),
         };
 
         let target_output = params.display_id.and_then(|display_id| {
@@ -2745,6 +2758,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 state.enter_token = Some(());
                 if let Some(window) = state.keyboard_focused_window.clone()
                     && window.toplevel().is_some()
+                    && !window.is_floating()
                 {
                     state.last_active_window = Some(window);
                 }

@@ -25,9 +25,19 @@ impl ToplevelRole {
     }
 }
 
+pub(crate) fn floating_parent<W>(
+    keyboard_focused: Option<W>,
+    last_active: Option<W>,
+    is_floating: impl Fn(&W) -> bool,
+) -> Option<W> {
+    keyboard_focused
+        .filter(|window| !is_floating(window))
+        .or(last_active)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ToplevelRole;
+    use super::{ToplevelRole, floating_parent};
     use gpui::WindowKind;
 
     #[test]
@@ -64,5 +74,26 @@ mod tests {
             ToplevelRole::of(&WindowKind::PopUp),
             ToplevelRole::default()
         );
+    }
+
+    #[test]
+    fn a_floating_window_follows_the_focused_ordinary_window() {
+        assert_eq!(floating_parent(Some(2), Some(1), |_| false), Some(2));
+    }
+
+    #[test]
+    fn a_floating_window_never_parents_to_another_floating_window() {
+        let settings = 9;
+        assert_eq!(
+            floating_parent(Some(settings), Some(1), |window| *window == settings),
+            Some(1),
+            "Import opened from Settings floats over the browser window, so no two windows are transient for each other"
+        );
+    }
+
+    #[test]
+    fn with_nothing_focused_the_last_active_ordinary_window_is_the_parent() {
+        assert_eq!(floating_parent(None, Some(1), |_| false), Some(1));
+        assert_eq!(floating_parent::<u32>(None, None, |_| false), None);
     }
 }
