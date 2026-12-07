@@ -285,6 +285,7 @@ pub struct Bridge {
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub(crate) gpu_access: crate::gpu_access::GpuAccess,
+    pub(crate) windows_installer: Option<(u64, crate::windows_updates::Held)>,
     pub hidden: crate::hidden_windows::HiddenWindows,
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
     pub control_wait_cap: Option<std::time::Duration>,
@@ -3021,6 +3022,7 @@ impl AppCoordinator {
     }
 
     pub fn request_quit(&self) {
+        self.disarm_held_update("another quit was asked for");
         if let Some(attempt) = self.claim_quit_attempt(false) {
             self.continue_quit(attempt);
         }
@@ -3059,6 +3061,9 @@ impl AppCoordinator {
         if from_system {
             self.system_quit.lock().bind_app(id);
         }
+        if fresh {
+            self.drop_held_update_if(|held_for, _| held_for != id, "a new quit began");
+        }
         fresh.then_some(id)
     }
 
@@ -3087,8 +3092,155 @@ impl AppCoordinator {
         };
         if let Some(ended) = ended {
             self.effect(ShellEffect::DismissQuitQuestion { attempt: ended.id });
+            self.drop_update_held_for(ended.id);
         }
         ended
+    }
+
+    fn drop_update_held_for(&self, attempt: u64) {
+        self.drop_held_update_if(
+            |held_for, _| held_for == attempt,
+            "the quit ended without quitting",
+        );
+    }
+
+    fn drop_held_update_if(
+        &self,
+        drops: impl FnOnce(u64, &crate::windows_updates::Held) -> bool,
+        why: &str,
+    ) -> bool {
+        let dropped = self
+            .bridge
+            .lock()
+            .windows_installer
+            .take_if(|(held_for, held)| drops(*held_for, held));
+        if dropped.is_none() {
+            return false;
+        }
+        log::info!("[updater] {why}, so the held update won't install");
+        crate::updater::held_update_dropped();
+        true
+    }
+
+    pub(crate) fn disarm_held_update(&self, why: &str) -> bool {
+        self.drop_held_update_if(|_, _| true, why)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn drop_held_update_off_channel(&self, channel: ardia_ui::host::UpdateChannel) {
+        self.drop_held_update_if(
+            |_, held| held.channel() != channel,
+            "the update channel changed",
+        );
+    }
+
+    pub(crate) fn take_update_for_committed_quit(
+        &self,
+        channel: ardia_ui::host::UpdateChannel,
+    ) -> Option<crate::windows_updates::Held> {
+        let committed = self
+            .quit_attempt
+            .lock()
+            .as_ref()
+            .filter(|attempt| attempt.handed_to_engine)
+            .map(|attempt| attempt.id);
+        let (held_for, held) = self.bridge.lock().windows_installer.take()?;
+        if committed != Some(held_for) {
+            log::info!(
+                "[updater] Ardia is stopping without the quit the update asked for, so it won't install"
+            );
+            return None;
+        }
+        if held.channel() != channel {
+            log::info!("[updater] the held update is from another channel, so it won't install");
+            return None;
+        }
+        Some(held)
+    }
+
+    pub(crate) fn start_held_update_unless_engine_reports_cancel(&self, attempt: u64) -> bool {
+        let held_for_this_quit = self
+            .bridge
+            .lock()
+            .windows_installer
+            .as_ref()
+            .is_some_and(|(held_for, _)| *held_for == attempt);
+        if !held_for_this_quit
+            || self
+                .engine()
+                .is_some_and(|engine| engine.reports_quit_cancelled())
+        {
+            return false;
+        }
+        let held = self
+            .bridge
+            .lock()
+            .windows_installer
+            .take_if(|(held_for, _)| *held_for == attempt);
+        let Some((_, held)) = held else {
+            return false;
+        };
+        log::info!(
+            "[updater] this engine doesn't report a cancelled quit, so the installer starts now and gives up by itself if Ardia stays open"
+        );
+        crate::windows_updates::start_held(held).ok();
+        true
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn show_update_notice(&self, message: String) -> bool {
+        let state = self.store().snapshot();
+        let Some(window) = crate::approval_notices::notice_window(&state) else {
+            return false;
+        };
+        let now = ardia_state::store::now_ms();
+        self.dispatch_quietly(ardia_state::Action::PushToast {
+            window,
+            toast: ardia_state::windows::Toast {
+                id: ardia_ui::popovers::toast::next_toast_id(),
+                kind: ardia_state::windows::ToastKind::Error,
+                message,
+                action: None,
+                icon: None,
+                created_at: now,
+                expires_at: Some(now + ardia_ui::popovers::toast::TOAST_MS),
+            },
+        });
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn commit_quit_for_test(&self) -> u64 {
+        let attempt = self.claim_quit_attempt(false).unwrap_or_default();
+        self.mark_quit_handed(attempt);
+        attempt
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn hold_update_for_quit(
+        &self,
+        held: crate::windows_updates::Held,
+        active_channel: ardia_ui::host::UpdateChannel,
+    ) -> bool {
+        if held.channel() != active_channel {
+            log::info!(
+                "[updater] the channel changed while build {} was checked, so it won't install",
+                held.ready().offer.build
+            );
+            crate::updater::held_update_dropped();
+            return false;
+        }
+        let Some(attempt) = self.claim_quit_attempt(false) else {
+            log::info!(
+                "[updater] another quit is already under way, so build {} stays ready for Update",
+                held.ready().offer.build
+            );
+            crate::updater::held_update_dropped();
+            return false;
+        };
+        self.bridge.lock().windows_installer = Some((attempt, held));
+        self.continue_quit(attempt);
+        true
     }
 
     pub(crate) fn quit_attempt_is_live(&self, id: u64) -> bool {
@@ -3307,6 +3459,7 @@ impl AppCoordinator {
         };
         if !attempt.from_system {
             self.mark_quit_handed(attempt.id);
+            self.start_held_update_unless_engine_reports_cancel(attempt.id);
             let ended = self.system_quit.lock().committed_by_app();
             if ended.app != Some(attempt.id) {
                 self.engine_quit_ended(ended.app);

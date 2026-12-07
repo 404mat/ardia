@@ -25,9 +25,37 @@ its packaging, installer, `windows-alpha` feed and `windows.yml`; the last tree 
 Windows engine still builds (x64 on CI's engine workflows, ARM64 on `mini`, `spec/engine/build-windows.md`) from
 `scripts/windows/engine/`, and its native layer, the WebUI host included, stays until the GPUI port decides what it
 keeps. `scripts/windows/engine/inputs` contains the icon and `EngineApi.h` used by the Windows build and engine key.
-`ardia-sync-vectors` keeps the legacy Windows wordlist as a test fixture. `scripts/windows/sign-update.mjs` and
-`scripts/windows/windows-update.pem` stay for the update core's tests (`rust.yml`). The Release workflow has no Windows
-job until then.
+`ardia-sync-vectors` keeps the legacy Windows wordlist as a test fixture.
+
+## Updates (GPUI)
+
+An installed GPUI build (`unins000.exe` beside `Ardia.exe`, and an `Ardia.build.json` naming this CPU's `gpui` shell)
+updates itself (`crates/ardia-app/src/windows_updates.rs`, wired into `updater.rs` as the Windows platform); a folder
+build or a scratch data folder shows "Updates aren't set up for this build". It checks on the GPUI app's own cadence
+(`update_cadence.rs`) and on Check Now, Update or a channel switch: it reads one signed envelope,
+`windows-update-stable.feed` or `windows-update-nightly.feed`, from `releases/latest/download/`, following redirects only
+over HTTPS to GitHub's release hosts (none for an `ARDIA_UPDATE_FEED` test feed). `ardia-update-core` verifies it against
+the pinned key (`WINDOWS_UPDATE_PUBLIC_KEY`, the same key as `windows-update.pem`), and an offer needs both a newer
+build and a newer version. A newer build for this CPU is downloaded (with automatic updates on, or when asked) into
+`<data dir>\Updates\Ardia-Setup-<build>.exe` through a uniquely named staging file, capped at the signed size and kept
+only when its size and SHA-256 match. Update reopens it as a single-link plain file, never through a link, read-only
+with only read sharing, holds its `Updates` folder too (no delete sharing, the file its direct child by final path),
+hashes it again through that handle and asks Ardia to quit; the handles stay held, so nothing can change the file or
+move the folder, until that quit is committed on the channel the file was verified for, when Ardia starts it as
+`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+/relaunch=1`, before the profile writers drain. A quit that ends without quitting (the engine's `quitCancelled` too, which `main.cc` sends when a page
+or download keeps Chromium from closing), any other quit or a channel switch drops it. An engine whose `host.info` doesn't say `reportsQuitCancelled`
+(every Windows engine before the one that sends `quitCancelled`) gets the installer as the app hands the quit to
+Chromium instead, so nothing stays armed: if Chromium then keeps a window open, Ardia stays running and the installer
+gives up after its 30 s wait. An installer Windows refuses to start leaves a note in the update settings, and the next
+launch says so in a toast. It never starts while
+Windows is ending the session (`SM_SHUTTINGDOWN`). `Ardia.iss` waits up to 30 s for Ardia to exit, stops without changing
+anything when it is still running, and otherwise installs and starts it again. The automatic toggle, the channel and
+the check times live in `<data dir>\update-settings.json`, written in order by a writer thread through a uniquely named
+staging file and flushed when Ardia stops. Builds before this one have no updater, so they need one manual install. The installers carry no
+Authenticode signature yet (#7402, #2109): they are trusted through the pinned Ed25519 key and SHA-256 only. The Release
+workflow's `windows-sign` job signs the feed and `publish.sh` uploads it (the release skill, step 5e). Watch
+`windows_update_checks`, `_check_failures`, `_downloads`, `_download_failures`, `_installs` and `_install_failures`.
 
 ## The engine in the app
 

@@ -16,6 +16,7 @@ done
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(git -C "$here" rev-parse --show-toplevel)"
 . "$root/scripts/lib/releases.sh"
+. "$root/scripts/release/windows-feeds.sh"
 arch="$(mac_arch)" || exit 1
 export ARDIA_ARCH="$arch"
 stem="$(mac_asset_stem "$version" "$arch")"
@@ -34,6 +35,8 @@ channel="$(channel_of "$version")"
 dmg="$dist/$stem.dmg"
 zip="$dist/$stem.zip"
 feed="$dist/$feed_name"
+windows_feed_build=""
+windows_nightly_feed=()
 
 assets=()
 for file in "$dmg" "$zip" "$feed"; do
@@ -120,6 +123,13 @@ elif [ -d "$windows" ]; then
     || die "the Windows files in $windows don't match their .sha256 files"
   for file in "${windows_assets[@]}"; do assets+=("$windows/$file" "$windows/$file.sha256"); done
   echo "PASS  the Windows installers and their engine's source join the release"
+  if [ -f "$windows/windows-update.feed" ]; then
+    windows_feed_build="$(windows_feed_field "$windows/windows-update.feed" build)" || die "$windows/windows-update.feed isn't a signed Windows update envelope"
+    [ "$(windows_feed_field "$windows/windows-update.feed" version)" = "$version" ] || die "$windows/windows-update.feed isn't $version's"
+    echo "PASS  the signed Windows update feed (build $windows_feed_build) is ready"
+  else
+    echo "note: no signed windows-update.feed in $windows: installed Windows apps won't update themselves to $version"
+  fi
 else
   echo "note: no $windows: the release ships without the Windows installers"
 fi
@@ -235,6 +245,8 @@ elif [ "$channel" = stable ]; then
   echo "PASS  $version is above the latest stable release ($latest_version)"
 fi
 
+[ "$arch" != arm64 ] || plan_windows_feeds
+
 if [ "$channel" = nightly ]; then
   release_flags=(--prerelease --latest=false)
 else
@@ -290,13 +302,20 @@ elif [ "$channel" = nightly ]; then
   run gh release upload nightly -R "$REPO" --clobber "$work/Ardia-Nightly.dmg"
   run gh release edit nightly -R "$REPO" --notes "$nightly_notes"
   run gh release upload "$stable_tag" -R "$REPO" --clobber "$merged"
+  if [ ${#windows_nightly_feed[@]} -gt 0 ]; then
+    run gh release upload "$stable_tag" -R "$REPO" --clobber "${windows_nightly_feed[@]}"
+  fi
 fi
+
+windows_feeds_live=1
+[ "$dry" = 1 ] || [ "$arch" != arm64 ] || check_windows_feeds
 
 tap() {
   [ "$arch" = arm64 ] || { echo "note: the Homebrew tap's cask is the Apple Silicon app's, so the $arch publish leaves it alone"; return 0; }
   [ "${PUBLISH_TAP:-1}" = 0 ] && { echo "note: the Homebrew tap is left alone (PUBLISH_TAP=0): run update-tap.sh $version"; return 0; }; "$here/update-tap.sh" "$@"; }
 [ "$dry" = 1 ] && { tap "$version" --dry-run || true; echo "dry run: nothing published"; exit 0; }
 status=0
+[ "$windows_feeds_live" = 1 ] || status=1
 for url in "$LATEST_DOWNLOAD_URL/$feed_name" "https://ardia.dev/$feed_name"; do
   for _ in $(seq 1 18); do
     xml="$(curl -fsSL --max-time 20 "$url" 2>/dev/null || true)"

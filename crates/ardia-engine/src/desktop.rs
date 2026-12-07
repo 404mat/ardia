@@ -3077,6 +3077,16 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         self.transport.has_host_calls()
     }
 
+    fn reports_quit_cancelled(&self) -> bool {
+        match self.sync("host.info", json!({}), 0) {
+            Ok(info) => info
+                .get("reportsQuitCancelled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            Err(_) => true,
+        }
+    }
+
     fn set_tab_slot(
         &self,
         window: EngineWindowId,
