@@ -15,7 +15,7 @@ ARDIA_DATA_DIR) under the requested architecture (x86_64 runs under Rosetta 2) a
 hello, status (a started window), new_tab + list_tabs on a loopback page, a native injected click reaching the page,
 the process running as the requested architecture, Ardia never becoming the frontmost app, and a clean quit.
 A distribution-signed build asks the user before an unsigned program (node) may drive it, so the launch runs an ad hoc
-re-signed copy in <data>-app (pass --as-signed to launch the given app itself). With --claim-token the check writes
+re-signed copy in <data>/lab-app inside the claimed data dir (pass --as-signed to launch the given app itself). With --claim-token the check writes
 the token to <data>/.ardia-lab-claim, so a wrapper can tell the directories this run created from ones it refused. --data must not exist yet: the check
 creates it (0700) under a real directory in your home and refuses an existing or symlinked path, so it can never write
 into a live profile. Writes results.json (status pass, skip or fail, plus anything left unverified) and macos-check.md
@@ -83,7 +83,6 @@ export function claimScratch(data, home = homedir(), token = "") {
   const target = join(parent, basename(data));
   checkDataDir(target, realHome);
   if (exists(target)) throw new Error(`the scratch data dir ${target} already exists; pass a fresh path, never an existing profile`);
-  if (exists(`${target}-app`)) throw new Error(`${target}-app already exists; pass a fresh scratch path`);
   mkdirSync(target, { mode: 0o700 });
   if (token) writeFileSync(join(target, CLAIM_FILE), token, { mode: 0o600, flag: "wx" });
   return target;
@@ -183,7 +182,7 @@ export async function runCheck(options) {
     pass(`claimed a fresh private scratch data dir ${options.data}`);
     let launched = options.app;
     if (!options.asSigned) {
-      launched = prepareApp(options.app, `${options.data}-app`, { adhoc: true, entitlements: INJECTION_ENTITLEMENTS });
+      launched = prepareApp(options.app, join(options.data, "lab-app"), { adhoc: true, entitlements: INJECTION_ENTITLEMENTS });
       pass(`launching an ad hoc re-signed scratch copy (${launched}) so the control socket admits this same-user test client`);
     }
     launched = checkAppPath(launched);

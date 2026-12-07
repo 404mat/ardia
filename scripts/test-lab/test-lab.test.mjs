@@ -77,7 +77,7 @@ test("macos-check claims only a fresh private scratch dir, never an existing pro
   assert.equal(claimed, join(home, "lab", "run1"));
   assert.equal(statSync(claimed).mode & 0o777, 0o700);
   mkdirSync(join(home, "lab", "run2-app"));
-  assert.throws(() => claimScratch(join(home, "lab", "run2"), home), /run2-app already exists/);
+  assert.equal(claimScratch(join(home, "lab", "run2"), home), join(home, "lab", "run2"));
   const outside = realpathSync(mkdtempSync(join(scratch, "outside-")));
   symlinkSync(outside, join(home, "escape"));
   assert.throws(() => claimScratch(join(home, "escape", "run"), home), /must resolve under/);
@@ -105,8 +105,8 @@ test("a refused run-macos.sh run never deletes directories it didn't create", on
   const data = join(home, ".ardia-lab", "existing");
   mkdirSync(data, { recursive: true });
   writeFileSync(join(data, "session.json"), "keep me");
-  mkdirSync(`${data}-app`);
-  writeFileSync(join(`${data}-app`, "marker"), "keep me too");
+  mkdirSync(join(home, ".ardia-lab", "example-app"));
+  writeFileSync(join(home, ".ardia-lab", "example-app", "marker"), "keep me too");
   const app = join(home, "Fake.app");
   mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
   symlinkSync(realpathSync(process.execPath), join(app, "Contents/MacOS/fake"));
@@ -116,9 +116,26 @@ test("a refused run-macos.sh run never deletes directories it didn't create", on
   assert.notEqual(res.status, 0);
   assert.match(readFileSync(join(home, "out/macos-check/results.json"), "utf8"), /already exists/);
   assert.equal(readFileSync(join(data, "session.json"), "utf8"), "keep me");
-  assert.equal(readFileSync(join(`${data}-app`, "marker"), "utf8"), "keep me too");
   const runs = readdirSync(join(home, "lab/runs"));
   assert.deepEqual(readdirSync(join(home, "lab/runs", runs[0])), [], "the run's own mktemp work dir is gone");
+  const claimed = run("run-macos.sh", ["--app", app, "--arch", arch, "--no-launch-check", "--out", join(home, "out2")], { HOME: home, ARDIA_LAB_ROOT: join(home, "lab"), ARDIA_LAB_DATA_NAME: "example" });
+  assert.notEqual(claimed.status, 0);
+  assert.match(readFileSync(join(home, "out2/macos-check/results.json"), "utf8"), /claimed a fresh private scratch data dir/);
+  assert.ok(!existsSync(join(home, ".ardia-lab", "example")), "the run removed the dir it claimed");
+  assert.equal(readFileSync(join(home, ".ardia-lab", "example-app", "marker"), "utf8"), "keep me too");
+});
+
+test("launch() refuses a symlink that resolves into /Applications before it creates anything", onMac, async (t) => {
+  const dir = mkdtempSync(join(scratch, "link-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const installed = readdirSync("/Applications").find((name) => name.endsWith(".app"));
+  assert.ok(installed, "this Mac has an app in /Applications");
+  const link = join(dir, "Ardia.app");
+  symlinkSync(join("/Applications", installed), link);
+  const data = join(dir, "data");
+  await assert.rejects(launch(link, { data }), /never an installed app/);
+  assert.ok(!existsSync(data), "no scratch state was created");
+  assert.throws(() => checkAppPath(link), /never an installed app/);
 });
 
 test("the release download lock serializes runs and frees itself when its holder is killed", async () => {

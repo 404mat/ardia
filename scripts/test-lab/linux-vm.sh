@@ -5,7 +5,7 @@ set -euo pipefail
 usage="usage: linux-vm.sh <command> [args]   (runs on the Mac that hosts the Tart VM)
   up                 clone ARDIA_LAB_LINUX_IMAGE (default ghcr.io/cirruslabs/ubuntu:latest) into the VM if missing, boot it
                      headless with the Rosetta share, pin the guest's ssh host key in ARDIA_LAB_ROOT/known_hosts/<vm> (read
-                     through the Tart guest agent; a fresh clone gets a fresh pin), install the key ARDIA_LAB_VM_KEY, and
+                     only through the Tart guest agent, never trusted off the network; a fresh clone gets a fresh pin), install the key ARDIA_LAB_VM_KEY, and
                      turn off password logins
   provision          run linux-guest-provision.sh in the guest (X11 + Wayland + amd64 GPUI runtime + Node)
   ssh-config         add a 'Host <alias>' block (default alias linux-vm, ARDIA_LAB_VM_ALIAS) to ~/.ssh/config that
@@ -27,40 +27,43 @@ ssh_opts=(-i "$linux_vm_key" "${host_opts[@]}" -o LogLevel=ERROR -o ConnectTimeo
 pass_opts=("${host_opts[@]}" -o LogLevel=ERROR -o ConnectTimeout=5 -o PreferredAuthentications=password -o PubkeyAuthentication=no)
 
 pin_host_key() {
-  local addr="$1" key
+  local key attempt
   [ -s "$known_hosts" ] && return 0
   mkdir -p "$(dirname "$known_hosts")"
   chmod 700 "$(dirname "$known_hosts")"
-  if key="$(tart exec "$linux_vm" cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null)" && [[ "$key" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+ ]]; then
-    (umask 077; echo "$linux_vm ${BASH_REMATCH[0]}" >"$known_hosts")
-    note "pinned $linux_vm's ssh host key from the guest agent"
-    return 0
-  fi
-  note "the guest agent can't read $linux_vm's host key; pinning the key it presents on first connect"
-  ssh -o "HostKeyAlias=$linux_vm" -o "UserKnownHostsFile=$known_hosts" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 \
-    -o PreferredAuthentications=none "$linux_vm_user@$addr" true >/dev/null 2>&1 || true
-  [ -s "$known_hosts" ] || die "couldn't record $linux_vm's ssh host key"
+  for attempt in $(seq 1 60); do
+    if key="$(tart exec "$linux_vm" cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null)" && [[ "$key" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+ ]]; then
+      (umask 077; echo "$linux_vm ${BASH_REMATCH[0]}" >"$known_hosts")
+      note "pinned $linux_vm's ssh host key from the guest agent"
+      return 0
+    fi
+    [ "$attempt" != 1 ] || note "waiting for $linux_vm's guest agent to read its ssh host key"
+    sleep 2
+  done
+  die "the Tart guest agent never returned $linux_vm's ssh host key in 120 s; the lab never trusts a key it only saw over the network"
 }
 
 need_tart() { command -v tart >/dev/null || die "tart isn't installed (https://github.com/cirruslabs/tart/releases)"; }
 exists() { tart list --quiet 2>/dev/null | grep -x "$linux_vm" >/dev/null; }
 state() { tart list --format json 2>/dev/null | python3 -I -c 'import json,sys; n=sys.argv[1]; print(next((v["State"] for v in json.load(sys.stdin) if v["Name"]==n), "missing"))' "$linux_vm"; }
 guest_ip() { tart ip "$linux_vm" --wait "${1:-120}"; }
-key_works() { pin_host_key "$1" && ssh "${ssh_opts[@]}" "$linux_vm_user@$1" true 2>/dev/null; }
-guest() { local addr; addr="$(guest_ip)" && pin_host_key "$addr" && echo "$addr"; }
+key_works() { pin_host_key && ssh "${ssh_opts[@]}" "$linux_vm_user@$1" true 2>/dev/null; }
+guest() { local addr; addr="$(guest_ip)" && pin_host_key && echo "$addr"; }
 gssh() { local addr; addr="$(guest)" || exit 1; ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" "$@"; }
 
 install_key() {
-  local addr="$1" attempt
+  local addr="$1" attempt bootstrap=1
   [ -f "$linux_vm_key" ] || ssh-keygen -q -t ed25519 -N "" -C ardia-test-lab-vm -f "$linux_vm_key"
-  key_works "$addr" && return 0
-  command -v sshpass >/dev/null || die "the guest has no key yet and sshpass isn't installed (brew install hudochenkov/sshpass/sshpass)"
+  command -v sshpass >/dev/null || bootstrap=0
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
     key_works "$addr" && return 0
-    SSHPASS="${ARDIA_LAB_VM_PASSWORD:-admin}" sshpass -e ssh-copy-id -f -i "$linux_vm_key.pub" "${pass_opts[@]}" "$linux_vm_user@$addr" >/dev/null 2>&1 && key_works "$addr" && return 0
+    if [ "$bootstrap" = 1 ]; then
+      SSHPASS="${ARDIA_LAB_VM_PASSWORD:-admin}" sshpass -e ssh-copy-id -f -i "$linux_vm_key.pub" "${pass_opts[@]}" "$linux_vm_user@$addr" >/dev/null 2>&1 && key_works "$addr" && return 0
+    fi
     note "waiting for the guest's sshd (attempt $attempt)"
     sleep 3
   done
+  [ "$bootstrap" = 1 ] || die "$linux_vm never took $linux_vm_key; a guest without it needs sshpass to bootstrap it (brew install hudochenkov/sshpass/sshpass)"
   die "couldn't install $linux_vm_key.pub in $linux_vm"
 }
 
@@ -97,8 +100,7 @@ case "$cmd" in
       nohup tart run "$linux_vm" --no-graphics --rosetta=rosetta >"$vm_log" 2>&1 &
     fi
     addr="$(guest_ip 180)" || die "$linux_vm got no address in 180 s (log: $vm_log)"
-    for _ in $(seq 1 60); do tart exec "$linux_vm" true >/dev/null 2>&1 && break; nc -z -G 2 "$addr" 22 >/dev/null 2>&1 && break; sleep 2; done
-    pin_host_key "$addr"
+    pin_host_key
     install_key "$addr"
     keys_only "$addr" || die "couldn't turn off password logins in $linux_vm"
     ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" 'uname -srm'

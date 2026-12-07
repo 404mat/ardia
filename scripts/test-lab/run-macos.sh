@@ -102,7 +102,7 @@ cleanup() {
   [ -z "$mount_point" ] || hdiutil detach -quiet -force "$mount_point" >/dev/null 2>&1 || true
   [ "$keep" = 1 ] && return 0
   rm -rf "$work_dir"
-  if claimed_by_this_run "$data_dir"; then rm -rf "$data_dir" "$data_dir-app"; fi
+  if claimed_by_this_run "$data_dir"; then rm -rf "$data_dir"; fi
 }
 trap cleanup EXIT
 
