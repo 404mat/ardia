@@ -552,6 +552,7 @@ fn recreate_asks_in_settings_when_no_browser_window_is_open(cx: &mut TestAppCont
     );
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_cloud_drive_turned_off_offers_its_settings_instead(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
@@ -567,6 +568,24 @@ fn a_cloud_drive_turned_off_offers_its_settings_instead(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert!(shown(cx, handle, "sync-open-icloud"));
     assert!(!shown(cx, handle, "sync-recreate"));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn an_icloud_folder_never_offers_icloud_settings_off_the_mac(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let handle = open(cx, &host);
+    let mut status = on(SyncState::Offline);
+    status.engine.folder_info = Some(FolderInfo {
+        exists: false,
+        in_icloud: true,
+        icloud_available: false,
+        ..folder()
+    });
+    host.set_sync_status(status);
+    cx.run_until_parked();
+    assert!(!shown(cx, handle, "sync-open-icloud"));
+    assert!(shown(cx, handle, "sync-recreate"));
 }
 
 #[test]
