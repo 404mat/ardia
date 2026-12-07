@@ -284,17 +284,17 @@ class CliSession : public content::WebContentsObserver {
                       bool screenshot,
                       Reply out,
                       CdpResult result) {
-    if (!result.has_value()) {
-      if (CdpReplyOverCap(result.error())) {
-        return RefuseTooLarge(std::move(out), result.error());
-      }
-      return out.Error(result.error());
-    }
     if (!self) {
       return out.Error("the session ended");
     }
     if (self->RefusedTarget(out)) {
       return;
+    }
+    if (!result.has_value()) {
+      if (CdpReplyOverCap(result.error())) {
+        return RefuseTooLarge(std::move(out), result.error());
+      }
+      return out.Error(result.error());
     }
     if (screenshot && CliAnyFrameRefused(self->web_contents())) {
       return out.Error("a frame in this tab can't be captured");

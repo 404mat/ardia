@@ -3,6 +3,7 @@ pub mod cdp;
 pub mod chrome;
 pub mod clipboard;
 pub mod fs;
+pub mod fs_guard;
 pub mod net;
 pub mod process;
 pub mod secrets;

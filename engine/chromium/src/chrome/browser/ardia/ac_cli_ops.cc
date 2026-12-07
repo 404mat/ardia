@@ -117,11 +117,28 @@ bool CliRefusedUrl(const GURL& url) {
 }
 
 bool CliPluginRefusedUrl(const GURL& url) {
-  return CliRefusedUrl(url) || url.SchemeIs("ardia") ||
-         url.SchemeIs("chrome-native") || url.SchemeIs("chrome-extension") ||
-         url.SchemeIs("view-source") || url.SchemeIs("javascript") ||
-         url.SchemeIs("filesystem") || url.SchemeIs("blob") ||
-         url.SchemeIs("data");
+  GURL current = url;
+  for (int depth = 0; depth < 8; ++depth) {
+    if (current.SchemeIs("blob") && current.spec().size() > 5) {
+      current = GURL(current.spec().substr(5));
+      if (current.SchemeIsFile()) {
+        return true;
+      }
+      continue;
+    }
+    if (current.SchemeIs("filesystem") && current.spec().size() > 11) {
+      current = GURL(current.spec().substr(11));
+      if (current.SchemeIsFile()) {
+        return true;
+      }
+      continue;
+    }
+    return CliRefusedUrl(current) || current.SchemeIs("ardia") ||
+           current.SchemeIs("chrome-native") ||
+           current.SchemeIs("chrome-extension") ||
+           current.SchemeIs("view-source");
+  }
+  return true;
 }
 
 bool CliShowsPluginRefusedUrl(content::WebContents* contents) {

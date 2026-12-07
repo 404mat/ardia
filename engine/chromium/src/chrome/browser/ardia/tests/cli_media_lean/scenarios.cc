@@ -90,11 +90,17 @@ bool CliRefusedUrl(const GURL& url) {
          url.SchemeIs("devtools") || url.SchemeIs("chrome-search");
 }
 bool CliPluginRefusedUrl(const GURL& url) {
+  if (url.SchemeIs("blob") && url.spec().size() > 5) {
+    GURL inner(url.spec().substr(5));
+    return inner.SchemeIsFile() || CliPluginRefusedUrl(inner);
+  }
+  if (url.SchemeIs("filesystem") && url.spec().size() > 11) {
+    GURL inner(url.spec().substr(11));
+    return inner.SchemeIsFile() || CliPluginRefusedUrl(inner);
+  }
   return CliRefusedUrl(url) || url.SchemeIs("ardia") ||
          url.SchemeIs("chrome-native") || url.SchemeIs("chrome-extension") ||
-         url.SchemeIs("view-source") || url.SchemeIs("javascript") ||
-         url.SchemeIs("filesystem") || url.SchemeIs("blob") ||
-         url.SchemeIs("data");
+         url.SchemeIs("view-source");
 }
 bool CliShowsPluginRefusedUrl(content::WebContents* contents) {
   return contents && !contents->IsBeingDestroyed() &&
@@ -1431,6 +1437,45 @@ void TestPluginDevtoolsOpenChecksLiveUrls() {
     std::move(*done).Run(base::DictValue().Set("value", std::string("secret")));
     CHECK(!sent.has_value());
     CHECK(failed.has_value());
+  }
+
+  ardia::CloseAllCliDevToolsSessions();
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+
+  contents.visible_url = GURL("https://example.com/a");
+  contents.committed_url = GURL("https://example.com/b");
+  std::optional<int> err_session;
+  {
+    ardia::ArgsCall open;
+    open.args_.Set("owner", std::string("plugin-owner"))
+        .Set("tab", 42)
+        .Set("scope", std::string("full"))
+        .Set("localFiles", false);
+    open.reply_.on_ok = [&](base::DictValue v) {
+      err_session = v.FindInt("session");
+    };
+    ac_cli_devtools_open(open);
+    CHECK(err_session.has_value());
+  }
+  {
+    ardia::CdpSession::HoldNext() = true;
+    std::optional<base::DictValue> sent;
+    std::optional<std::string> failed;
+    ardia::ArgsCall call;
+    call.args_.Set("owner", std::string("plugin-owner"))
+        .Set("session", *err_session)
+        .Set("method", std::string("Runtime.evaluate"));
+    call.reply_.on_ok = [&](base::DictValue v) { sent = std::move(v); };
+    call.reply_.on_err = [&](std::string e) { failed = std::move(e); };
+    ac_cli_devtools_send(call);
+    CHECK(ardia::CdpSession::Held().has_value());
+
+    contents.visible_url = GURL("ardia://settings");
+    auto done = std::exchange(ardia::CdpSession::Held(), std::nullopt);
+    std::move(*done).Run(base::unexpected(std::string("sensitive cdp error")));
+    CHECK(!sent.has_value());
+    CHECK(failed.has_value());
+    CHECK(*failed != "sensitive cdp error");
   }
 
   ardia::CloseAllCliDevToolsSessions();

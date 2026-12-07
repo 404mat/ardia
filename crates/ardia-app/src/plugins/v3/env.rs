@@ -96,11 +96,32 @@ pub fn shows_local_file(url: &str) -> bool {
 }
 
 fn shows_privileged_page(url: &str) -> bool {
-    let trimmed = url.trim_start();
-    super::host::browser::disallowed_url(trimmed)
-        || trimmed.split_once(':').is_some_and(|(scheme, _)| {
-            scheme.eq_ignore_ascii_case(ardia_state::omnibox::url::APP_SCHEME)
-        })
+    let mut current = url.trim_start();
+    for _ in 0..8 {
+        let Some((scheme, rest)) = current.split_once(':') else {
+            return false;
+        };
+        let lower = scheme.to_ascii_lowercase();
+        if lower == "blob" || lower == "filesystem" {
+            if shows_local_file(rest) {
+                return true;
+            }
+            current = rest.trim_start();
+            continue;
+        }
+        return lower == ardia_state::omnibox::url::APP_SCHEME
+            || matches!(
+                lower.as_str(),
+                "view-source"
+                    | "chrome"
+                    | "chrome-untrusted"
+                    | "chrome-search"
+                    | "chrome-native"
+                    | "chrome-extension"
+                    | "devtools"
+            );
+    }
+    true
 }
 
 pub fn open_refusal(tab: Option<&ardia_state::tabs::Tab>) -> Option<&'static str> {
@@ -458,6 +479,14 @@ mod tests {
             open_refusal(Some(&tab(normal.clone(), "https://example.com/file:x"))),
             None
         );
+        assert_eq!(
+            open_refusal(Some(&tab(normal.clone(), "data:text/html,hello"))),
+            None
+        );
+        assert_eq!(
+            open_refusal(Some(&tab(normal.clone(), "blob:https://example.com/1234"))),
+            None
+        );
         for url in [
             "ardia://settings",
             "ARDIA://plugins",
@@ -465,6 +494,8 @@ mod tests {
             "chrome://settings",
             "chrome-untrusted://terminal",
             "chrome-extension://abcdefghijklmnopabcdefghijklmnop/bg.html",
+            "blob:chrome-extension://abcdefghijklmnopabcdefghijklmnop/1234",
+            "blob:file:///etc/passwd",
             "devtools://devtools/bundled/inspector.html",
             "view-source:https://example.com/",
         ] {

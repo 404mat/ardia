@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -9,6 +9,7 @@ use base64::Engine as _;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use super::fs_guard;
 use super::{PluginCtx, STOPPED, number_arg, options_arg, text_arg};
 
 pub const MODULE: &str = "ardia/fs";
@@ -17,61 +18,6 @@ pub const MAX_LISTED: usize = 10_000;
 pub const MAX_WATCHES: usize = 32;
 pub const WATCH_EVERY: Duration = Duration::from_millis(400);
 pub const MAX_WATCHED_ENTRIES: usize = 4096;
-
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() && !out.has_root() {
-                    out.push(component);
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-fn resolve_real(path: &Path) -> PathBuf {
-    let normalized = normalize_lexical(path);
-    if let Ok(real) = std::fs::canonicalize(&normalized) {
-        return real;
-    }
-    let mut suffix = Vec::new();
-    let mut probe = normalized.as_path();
-    while let Some(name) = probe.file_name() {
-        suffix.push(name.to_os_string());
-        let Some(parent) = probe.parent() else {
-            break;
-        };
-        if let Ok(mut real_parent) = std::fs::canonicalize(parent) {
-            for part in suffix.into_iter().rev() {
-                real_parent.push(part);
-            }
-            return real_parent;
-        }
-        probe = parent;
-    }
-    normalized
-}
-
-pub fn path_refusal(candidate: &Path, storage_dir: &Path, plugin_dir: &Path) -> Option<String> {
-    let real = resolve_real(candidate);
-    let storage_real = resolve_real(storage_dir);
-    let plugin_real = resolve_real(plugin_dir);
-    if real.starts_with(&plugin_real) {
-        return Some("plugins can't access plugin installation folders".into());
-    }
-    if let Some(data_dir) = storage_dir.parent().and_then(Path::parent) {
-        let data_real = resolve_real(data_dir);
-        if real.starts_with(&data_real) && !real.starts_with(&storage_real) {
-            return Some("plugins can't access Ardia's internal data folder".into());
-        }
-    }
-    None
-}
 
 pub fn resolve(ctx: &PluginCtx, raw: &str) -> Result<PathBuf, String> {
     if raw.is_empty() || raw.len() > 4096 || raw.contains('\0') {
@@ -88,10 +34,7 @@ pub fn resolve(ctx: &PluginCtx, raw: &str) -> Result<PathBuf, String> {
             ctx.storage_dir.join(given)
         }
     };
-    if let Some(refusal) = path_refusal(&path, &ctx.storage_dir, &ctx.dir) {
-        return Err(refusal);
-    }
-    Ok(path)
+    fs_guard::path_refusal(&path, &ctx.storage_dir, &ctx.dir)
 }
 
 fn io_error(path: &Path, error: std::io::Error) -> String {
@@ -124,12 +67,7 @@ pub fn stat(path: &Path) -> Result<Value, String> {
     }))
 }
 
-pub fn read(path: &Path, encoding: &str) -> Result<Value, String> {
-    read_capped(path, encoding, MAX_READ_BYTES)
-}
-
-fn read_capped(path: &Path, encoding: &str, cap: u64) -> Result<Value, String> {
-    use crate::fs_modes::OpenFlags as _;
+fn read_file(file: std::fs::File, path: &Path, encoding: &str, cap: u64) -> Result<Value, String> {
     use std::io::Read as _;
     let too_big = || {
         format!(
@@ -138,11 +76,6 @@ fn read_capped(path: &Path, encoding: &str, cap: u64) -> Result<Value, String> {
             cap.div_ceil(1024 * 1024)
         )
     };
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .open_flags(crate::fs_modes::NO_WAIT)
-        .open(path)
-        .map_err(|error| io_error(path, error))?;
     let meta = file.metadata().map_err(|error| io_error(path, error))?;
     if !meta.is_file() {
         return Err(format!("{} isn't a regular file", path.display()));
@@ -165,7 +98,28 @@ fn read_capped(path: &Path, encoding: &str, cap: u64) -> Result<Value, String> {
     }
 }
 
-pub fn write(path: &Path, data: &str, encoding: &str, append: bool) -> Result<(), String> {
+#[cfg(test)]
+pub fn read(path: &Path, encoding: &str) -> Result<Value, String> {
+    read_capped(path, encoding, MAX_READ_BYTES)
+}
+
+#[cfg(test)]
+fn read_capped(path: &Path, encoding: &str, cap: u64) -> Result<Value, String> {
+    use crate::fs_modes::OpenFlags as _;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .open_flags(crate::fs_modes::NO_WAIT)
+        .open(path)
+        .map_err(|error| io_error(path, error))?;
+    read_file(file, path, encoding, cap)
+}
+
+fn write_file(
+    mut file: std::fs::File,
+    path: &Path,
+    data: &str,
+    encoding: &str,
+) -> Result<(), String> {
     use std::io::Write as _;
     let bytes = match encoding {
         "base64" => base64::engine::general_purpose::STANDARD
@@ -173,15 +127,20 @@ pub fn write(path: &Path, data: &str, encoding: &str, append: bool) -> Result<()
             .map_err(|_| "data isn't base64".to_owned())?,
         _ => data.as_bytes().to_vec(),
     };
-    let mut file = std::fs::OpenOptions::new()
+    file.write_all(&bytes)
+        .map_err(|error| io_error(path, error))
+}
+
+#[cfg(test)]
+pub fn write(path: &Path, data: &str, encoding: &str, append: bool) -> Result<(), String> {
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .append(append)
         .truncate(!append)
         .open(path)
         .map_err(|error| io_error(path, error))?;
-    file.write_all(&bytes)
-        .map_err(|error| io_error(path, error))
+    write_file(file, path, data, encoding)
 }
 
 pub fn list(path: &Path) -> Result<Value, String> {
@@ -305,12 +264,18 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         .async_fn(
             "readText",
             Signature::new().param("path", "string").returns("string"),
-            path_call(ctx, |_, path, _| read(&path, "utf8")),
+            path_call(ctx, |ctx, path, _| {
+                let file = fs_guard::open_read(&path, &ctx.storage_dir, &ctx.dir)?;
+                read_file(file, &path, "utf8", MAX_READ_BYTES)
+            }),
         )
         .async_fn(
             "readBase64",
             Signature::new().param("path", "string").returns("string"),
-            path_call(ctx, |_, path, _| read(&path, "base64")),
+            path_call(ctx, |ctx, path, _| {
+                let file = fs_guard::open_read(&path, &ctx.storage_dir, &ctx.dir)?;
+                read_file(file, &path, "base64", MAX_READ_BYTES)
+            }),
         )
         .async_fn(
             "writeText",
@@ -319,12 +284,14 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .param("text", "string")
                 .param("options", "{ append?: boolean }")
                 .returns("void"),
-            path_call(ctx, |_, path, args| {
+            path_call(ctx, |ctx, path, args| {
                 let append = options_arg(args, 2)
                     .get("append")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                write(&path, &text_arg(args, 1, "text")?, "utf8", append).map(|()| Value::Null)
+                let text = text_arg(args, 1, "text")?;
+                let file = fs_guard::open_write(&path, &ctx.storage_dir, &ctx.dir, append)?;
+                write_file(file, &path, &text, "utf8").map(|()| Value::Null)
             }),
         )
         .async_fn(
@@ -333,8 +300,10 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .param("path", "string")
                 .param("data", "string")
                 .returns("void"),
-            path_call(ctx, |_, path, args| {
-                write(&path, &text_arg(args, 1, "data")?, "base64", false).map(|()| Value::Null)
+            path_call(ctx, |ctx, path, args| {
+                let data = text_arg(args, 1, "data")?;
+                let file = fs_guard::open_write(&path, &ctx.storage_dir, &ctx.dir, false)?;
+                write_file(file, &path, &data, "base64").map(|()| Value::Null)
             }),
         )
         .async_fn(
@@ -384,20 +353,13 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .param("path", "string")
                 .param("options", "{ recursive?: boolean }")
                 .returns("void"),
-            path_call(ctx, |_, path, args| {
+            path_call(ctx, |ctx, path, args| {
                 let recursive = options_arg(args, 1)
                     .get("recursive")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let meta = std::fs::symlink_metadata(&path).map_err(|error| io_error(&path, error))?;
-                let removed = match (meta.is_dir(), recursive) {
-                    (true, true) => std::fs::remove_dir_all(&path),
-                    (true, false) => std::fs::remove_dir(&path),
-                    (false, _) => std::fs::remove_file(&path),
-                };
-                removed
+                fs_guard::remove_validated(&path, recursive, &ctx.storage_dir, &ctx.dir)
                     .map(|()| Value::Null)
-                    .map_err(|error| io_error(&path, error))
             }),
         )
         .async_fn(
@@ -408,9 +370,8 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("void"),
             path_call(ctx, |ctx, from, args| {
                 let to = resolve(ctx, &text_arg(args, 1, "to")?)?;
-                std::fs::rename(&from, &to)
+                fs_guard::rename_validated(&from, &to, &ctx.storage_dir, &ctx.dir)
                     .map(|()| Value::Null)
-                    .map_err(|error| io_error(&from, error))
             }),
         )
         .async_fn(
@@ -509,69 +470,6 @@ mod tests {
             changes(&after, &gone)
                 .iter()
                 .any(|(path, kind)| path.ends_with("x") && *kind == "removed")
-        );
-    }
-
-    #[test]
-    fn resolve_refuses_ardia_data_dir_grants_and_other_plugins_but_allows_own_storage() {
-        let dir = tempfile::tempdir().unwrap();
-        let data_dir = dir.path().join("data");
-        let grants_dir = data_dir.join("PluginsV3");
-        let other_plugin = data_dir.join("Plugins").join("victim");
-        let own_plugin = data_dir.join("Plugins").join("mine");
-        let own_storage = data_dir.join("PluginStorage").join("mine");
-        let other_storage = data_dir.join("PluginStorage").join("victim");
-        let outside = dir.path().join("workspace");
-        for path in [
-            &grants_dir,
-            &other_plugin,
-            &own_plugin,
-            &own_storage,
-            &other_storage,
-            &outside,
-        ] {
-            std::fs::create_dir_all(path).unwrap();
-        }
-        let grants_file = grants_dir.join("grants.json");
-        std::fs::write(&grants_file, "{}").unwrap();
-        assert!(path_refusal(&grants_file, &own_storage, &own_plugin).is_some());
-        assert!(
-            path_refusal(
-                &grants_dir.join("grants.json.tmp"),
-                &own_storage,
-                &own_plugin
-            )
-            .is_some()
-        );
-        assert!(path_refusal(&other_plugin.join("main.ts"), &own_storage, &own_plugin).is_some());
-        assert!(path_refusal(&own_plugin.join("main.ts"), &own_storage, &own_plugin).is_some());
-        assert!(path_refusal(&other_storage.join("kv.json"), &own_storage, &own_plugin).is_some());
-        assert!(
-            path_refusal(
-                &own_storage.join("../../PluginsV3/grants.json"),
-                &own_storage,
-                &own_plugin
-            )
-            .is_some()
-        );
-        #[cfg(unix)]
-        {
-            let ext_link = outside.join("grants-link");
-            std::os::unix::fs::symlink(&grants_file, &ext_link).unwrap();
-            assert!(path_refusal(&ext_link, &own_storage, &own_plugin).is_some());
-            let inner_link = own_storage.join("escape");
-            std::os::unix::fs::symlink(&grants_dir, &inner_link).unwrap();
-            assert!(
-                path_refusal(&inner_link.join("grants.json"), &own_storage, &own_plugin).is_some()
-            );
-        }
-        assert_eq!(
-            path_refusal(&own_storage.join("notes.txt"), &own_storage, &own_plugin),
-            None
-        );
-        assert_eq!(
-            path_refusal(&outside.join("readme.md"), &own_storage, &own_plugin),
-            None
         );
     }
 }

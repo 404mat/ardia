@@ -20,11 +20,17 @@ bool CliRefusedUrl(const GURL& url) {
 }
 
 bool CliPluginRefusedUrl(const GURL& url) {
+  if (url.SchemeIs("blob") && url.spec().size() > 5) {
+    GURL inner(url.spec().substr(5));
+    return inner.SchemeIsFile() || CliPluginRefusedUrl(inner);
+  }
+  if (url.SchemeIs("filesystem") && url.spec().size() > 11) {
+    GURL inner(url.spec().substr(11));
+    return inner.SchemeIsFile() || CliPluginRefusedUrl(inner);
+  }
   return CliRefusedUrl(url) || url.SchemeIs("ardia") ||
          url.SchemeIs("chrome-native") || url.SchemeIs("chrome-extension") ||
-         url.SchemeIs("view-source") || url.SchemeIs("javascript") ||
-         url.SchemeIs("filesystem") || url.SchemeIs("blob") ||
-         url.SchemeIs("data");
+         url.SchemeIs("view-source");
 }
 
 bool CliFrameRefused(content::RenderFrameHost*) {
@@ -333,6 +339,14 @@ void TestPluginCdpAttachmentRefusesPrivilegedUrls() {
 
   Check(session->MayAttachToURL(GURL("https://example.com/"), false),
         "allows normal https url");
+  Check(session->MayAttachToURL(GURL("data:text/html,hello"), false),
+        "allows embedded data document");
+  Check(session->MayAttachToURL(GURL("blob:https://example.com/1234"), false),
+        "allows web blob document");
+  Check(!session->MayAttachToURL(
+            GURL("blob:chrome-extension://abcdefghijklmnopabcdefghijklmnop/1"),
+            false),
+        "refuses extension blob document");
   Check(!session->MayAttachToURL(
             GURL("chrome-extension://abcdefghijklmnopabcdefghijklmnop/bg.html"),
             false),
