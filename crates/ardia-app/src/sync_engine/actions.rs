@@ -81,7 +81,7 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             SyncAnswer::Done
         }
         SyncAction::FolderInfo(path) => SyncAnswer::Folder(
-            path.filter(|path| !path.is_empty())
+            ardia_ui::sync_api::chosen_folder(ardia_ui::platform_copy::PLATFORM, path)
                 .or_else(|| engine.default_folder_path())
                 .map(|path| engine.folder_info(Some(&path))),
         ),

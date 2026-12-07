@@ -82,6 +82,12 @@ fn sync_settings_ignore_a_stale_icloud_default_on_windows_and_linux(cx: &mut Tes
         })),
     );
     assert_clean(&rendered);
+    assert!(rendered.choose, "the Choose… button is missing");
+    assert!(
+        !rendered.detail.contains("CloudDocs"),
+        "{}",
+        rendered.detail
+    );
 }
 
 #[gpui::test]

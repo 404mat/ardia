@@ -363,8 +363,20 @@ pub fn starts_folder_sync(platform: Platform) -> bool {
 }
 
 pub fn needs_folder(info: Option<&FolderInfo>) -> bool {
-    info.is_none_or(|info| info.path.is_empty())
+    needs_folder_on(PLATFORM, info)
 }
+
+pub fn needs_folder_on(platform: Platform, info: Option<&FolderInfo>) -> bool {
+    info.is_none_or(|info| {
+        crate::sync_api::chosen_folder(platform, Some(info.path.clone())).is_none()
+    })
+}
+
+pub fn offers_folder_prompt(platform: Platform, info: Option<&FolderInfo>) -> bool {
+    !platform.is_mac() && needs_folder_on(platform, info)
+}
+
+pub const NO_FOLDER_LABEL: &str = "No sync folder chosen";
 
 pub const CHOOSE_FOLDER_TITLE: &str = "Choose a sync folder";
 
@@ -394,8 +406,11 @@ fn turn_on(
     path: Option<String>,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    let Some(folder) = path.or_else(|| info_of(&view.sync_status, &view.sync).map(|i| i.path))
-    else {
+    let Some(folder) = path.or_else(|| {
+        info_of(&view.sync_status, &view.sync)
+            .filter(|info| !needs_folder(Some(info)))
+            .map(|info| info.path)
+    }) else {
         return;
     };
     view.sync.turning_on = true;
@@ -623,8 +638,8 @@ pub fn run(
                 change: PhraseChange::ChooseThenReenter,
                 ..
             }) => {
-                choose_then(view, cx, |view, _, cx| {
-                    let reply = view.host.sync_action(SyncAction::FolderInfo(None));
+                choose_then(view, cx, |view, picked, cx| {
+                    let reply = view.host.sync_action(SyncAction::FolderInfo(Some(picked)));
                     cx.spawn(async move |this, cx| {
                         let folder = match reply.await {
                             Ok(SyncAnswer::Folder(info)) => info,
@@ -634,7 +649,7 @@ pub fn run(
                             view.sync.folder = folder.clone();
                             view.sync.sheet = Some(SyncSheet::Phrase {
                                 folder,
-                                change: PhraseChange::None,
+                                change: PhraseChange::ChooseThenReenter,
                                 busy: false,
                                 error: None,
                             });
@@ -851,6 +866,9 @@ fn submit_phrase(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowV
     else {
         return;
     };
+    if needs_folder(Some(&folder)) {
+        return;
+    }
     let Some(input) = view.sync.phrase_input.clone() else {
         return;
     };
@@ -1173,7 +1191,9 @@ fn phrase_sheet(
                 })
                 .child(SharedString::from(word_counter(count))),
         );
-    let folder_row = folder.as_ref().map(|info| {
+    let chosen = folder.as_ref().filter(|info| !needs_folder(Some(info)));
+    let folder_label = chosen.map(label_of);
+    let folder_row = (chosen.is_some() || change != PhraseChange::None).then(|| {
         div()
             .debug_selector(|| "sync-phrase-folder".into())
             .mt(px(space::ML - PHRASE_FOLDER_LIFT))
@@ -1197,13 +1217,21 @@ fn phrase_sheet(
                     .truncate()
                     .text_size(px(type_size::caption()))
                     .text_color(p.text_secondary)
-                    .child(SharedString::from(label_of(info))),
+                    .child(SharedString::from(
+                        folder_label
+                            .clone()
+                            .unwrap_or_else(|| NO_FOLDER_LABEL.to_owned()),
+                    )),
             )
             .when(change != PhraseChange::None, |this| {
                 this.child(button(
                     view,
                     "sync-phrase-change",
-                    "Change…",
+                    if folder_label.is_some() {
+                        "Change…"
+                    } else {
+                        "Choose…"
+                    },
                     ButtonKind::Link,
                     false,
                     cmd("phraseChange"),
@@ -1238,7 +1266,7 @@ fn phrase_sheet(
                     "sync-phrase-connect",
                     if busy { "Connecting…" } else { "Connect" },
                     ButtonKind::Primary,
-                    busy || count != WORDS || folder.is_none(),
+                    busy || count != WORDS || chosen.is_none(),
                     cmd("phraseConnect"),
                 ),
             ],
@@ -1512,8 +1540,13 @@ pub fn stop_subtitle() -> String {
 }
 
 pub fn stop_subtitle_on(platform: Platform) -> String {
+    let fresh_start = if starts_folder_sync(platform) {
+        "You can also set up sync from scratch in an empty folder."
+    } else {
+        "To start over, turn on sync on a Mac or Linux computer first, then choose the same folder here."
+    };
     format!(
-        "Syncing will stop on this device. To sync with your other devices again, you’ll need one that is still syncing, or the recovery phrase from your Recovery Kit. You can also set up sync from scratch in an empty folder. Everything on this {} stays as it is.",
+        "Syncing will stop on this device. To sync with your other devices again, you’ll need one that is still syncing, or the recovery phrase from your Recovery Kit. {fresh_start} Everything on this {} stays as it is.",
         crate::platform_copy::computer(platform)
     )
 }
@@ -1727,7 +1760,7 @@ pub fn off_detail_on(platform: Platform, info: Option<&FolderInfo>) -> String {
             crate::platform_copy::computer(platform)
         );
     }
-    match info.filter(|info| !info.path.is_empty()) {
+    match info.filter(|info| !needs_folder_on(platform, Some(info))) {
         Some(info) => format!(
             "End-to-end encrypted through {}.",
             label_of_on(platform, info)
@@ -1976,7 +2009,9 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                     ),
                 ],
             ));
-        } else if needs_folder(info.as_ref()) && !crate::sync_api::google_drive_offered() {
+        } else if offers_folder_prompt(PLATFORM, info.as_ref())
+            && !crate::sync_api::google_drive_offered()
+        {
             rows.push(row(
                 &p,
                 None,
@@ -2343,6 +2378,55 @@ mod tests {
         }
         assert!(!starts_folder_sync(Platform::Windows));
         assert!(starts_folder_sync(Platform::Linux) && starts_folder_sync(Platform::Mac));
+    }
+
+    #[test]
+    fn a_legacy_icloud_default_counts_as_no_folder_off_the_mac() {
+        let stale = [
+            "Library/Mobile Documents/com~apple~CloudDocs\\Ardia Sync",
+            "/home/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync",
+            "Library/Mobile Documents/com~apple~CloudDocs/Netnyahoo Sync",
+        ];
+        for platform in [Platform::Windows, Platform::Linux] {
+            for path in stale {
+                let info = FolderInfo {
+                    path: path.into(),
+                    ..FolderInfo::default()
+                };
+                assert!(needs_folder_on(platform, Some(&info)), "{path}");
+                assert!(offers_folder_prompt(platform, Some(&info)), "{path}");
+                assert_eq!(
+                    off_detail_on(Platform::Linux, Some(&info)),
+                    "End-to-end encrypted through a synced folder you choose."
+                );
+            }
+            let chosen = FolderInfo {
+                path: "/home/me/Dropbox/Ardia Sync".into(),
+                ..FolderInfo::default()
+            };
+            assert!(!needs_folder_on(platform, Some(&chosen)));
+        }
+        let mac = FolderInfo {
+            path: "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync".into(),
+            ..FolderInfo::default()
+        };
+        assert!(!needs_folder_on(Platform::Mac, Some(&mac)));
+        assert!(!offers_folder_prompt(Platform::Mac, None));
+        assert!(offers_folder_prompt(Platform::Linux, None));
+    }
+
+    #[test]
+    fn stopping_on_windows_points_a_fresh_start_at_a_mac_or_linux_computer() {
+        let windows = stop_subtitle_on(Platform::Windows);
+        assert!(
+            !windows.contains("from scratch in an empty folder"),
+            "{windows}"
+        );
+        assert!(
+            windows.contains("on a Mac or Linux computer first"),
+            "{windows}"
+        );
+        assert!(stop_subtitle_on(Platform::Linux).contains("from scratch in an empty folder"));
     }
 
     #[test]

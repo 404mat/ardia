@@ -864,10 +864,10 @@ pub const fn daily_count_short(platform: Platform) -> &'static str {
             "Either way, Ardia sends one anonymous “opened today” count a day, with its version and macOS version and no persistent ID."
         }
         Platform::Windows => {
-            "Either way, Ardia sends one anonymous “opened today” count a day, with its version and Windows version and no persistent ID."
+            "Either way, Ardia sends one anonymous “opened today” count a day, with its version, that it runs on Windows, and no OS version or persistent ID."
         }
         Platform::Linux => {
-            "Either way, Ardia sends one anonymous “opened today” count a day, with its version and Linux version and no persistent ID."
+            "Either way, Ardia sends one anonymous “opened today” count a day, with its version, that it runs on Linux, and no OS version or persistent ID."
         }
     }
 }
@@ -1116,6 +1116,10 @@ mod tests {
                 );
             }
         }
+        for platform in [Platform::Windows, Platform::Linux] {
+            assert!(daily_count_short(platform).contains("no OS version"));
+        }
+        assert!(daily_count_short(Platform::Mac).contains("macOS version"));
         assert_eq!(
             sharing_footnote(Platform::Mac).matches("this Mac").count(),
             1

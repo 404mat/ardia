@@ -39,6 +39,29 @@ pub fn google_drive_location(account: &str) -> String {
     format!("{GOOGLE_DRIVE_PREFIX}{account}")
 }
 
+pub const STALE_ICLOUD_DEFAULTS: [&str; 2] = [
+    "Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync",
+    "Library/Mobile Documents/com~apple~CloudDocs/Netnyahoo Sync",
+];
+
+pub fn stale_icloud_default(platform: crate::platform_copy::Platform, path: &str) -> bool {
+    if platform.is_mac() {
+        return false;
+    }
+    let path = path.replace('\\', "/");
+    let path = path.trim_end_matches('/');
+    STALE_ICLOUD_DEFAULTS
+        .iter()
+        .any(|stale| path == *stale || path.ends_with(&format!("/{stale}")))
+}
+
+pub fn chosen_folder(
+    platform: crate::platform_copy::Platform,
+    path: Option<String>,
+) -> Option<String> {
+    path.filter(|path| !path.is_empty() && !stale_icloud_default(platform, path))
+}
+
 pub fn google_drive_offered() -> bool {
     cfg!(target_os = "macos")
         && option_env!("ARDIA_GOOGLE_DRIVE_MAC_LAB") == Some("1")
