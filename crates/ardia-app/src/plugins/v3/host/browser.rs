@@ -490,6 +490,75 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
         .event("closed", "{ id: string }")
 }
 
+pub(crate) fn prepare_browser_call(
+    method: &str,
+    mut params: Value,
+    state: Option<&BrowserState>,
+    cdp: bool,
+    private_windows: bool,
+) -> Result<Value, String> {
+    if let Some(refusal) = call_refusal(method, cdp) {
+        return Err(refusal);
+    }
+    if matches!(method, "windows.get" | "windows.focus") {
+        let state = state.ok_or(STOPPED)?;
+        let raw = params
+            .get("window")
+            .or_else(|| params.get("windowId"))
+            .and_then(Value::as_str);
+        match raw {
+            Some(raw) => {
+                let window = WindowId::new(raw);
+                if !window_visible(state, &window, private_windows) {
+                    return Err(format!("there's no window {raw}"));
+                }
+            }
+            None => {
+                if focused_window(state, private_windows).is_none() {
+                    return Err("there's no browser window open".into());
+                }
+            }
+        }
+    }
+    if !private_windows
+        && method.starts_with("tabs.")
+        && let Some(state) = state
+    {
+        if let Some(raw) = params
+            .get("window")
+            .or_else(|| params.get("windowId"))
+            .and_then(Value::as_str)
+            && !window_visible(state, &WindowId::new(raw), false)
+        {
+            return Err(format!("there's no window {raw}"));
+        }
+        if let Some(raw) = params
+            .get("tab")
+            .or_else(|| params.get("tabId"))
+            .and_then(Value::as_str)
+            && state
+                .tab(raw)
+                .is_some_and(|tab| !window_visible(state, &tab.window_id, false))
+        {
+            return Err(format!("there's no tab {raw}"));
+        }
+    }
+    if method == "tabs.navigate"
+        && let Some(raw) = params.get("url").and_then(Value::as_str)
+    {
+        let resolved = plugin_openable_url(raw)?;
+        if let Some(map) = params.as_object_mut() {
+            map.insert("url".into(), Value::String(resolved));
+        }
+    }
+    if PAGE_METHODS.contains(&method)
+        && state.is_some_and(|state| target_tab_is_local_file(state, &params, private_windows))
+    {
+        return Err("plugins can't read local or privileged tabs".into());
+    }
+    Ok(params)
+}
+
 pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
     let call_ctx = Arc::clone(ctx);
     let windows_ctx = Arc::clone(ctx);
@@ -509,31 +578,17 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
                     Ok(method) => method,
                     Err(problem) => return responder.reject(problem),
                 };
-                if let Some(refusal) =
-                    call_refusal(&method, call_ctx.manifest.capabilities.cdp)
-                {
-                    return responder.reject(refusal);
-                }
-                let params = args.get(1).cloned().unwrap_or(json!({}));
-                if method == "tabs.navigate"
-                    && params
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .is_some_and(|url| !plugin_may_open(url))
-                {
-                    return responder.reject("plugins can't open local or privileged URLs");
-                }
-                if PAGE_METHODS.contains(&method.as_str())
-                    && call_ctx.env.state().is_some_and(|state| {
-                        target_tab_is_local_file(
-                            &state,
-                            &params,
-                            call_ctx.effective.private_windows,
-                        )
-                    })
-                {
-                    return responder.reject("plugins can't read local or privileged tabs");
-                }
+                let state = call_ctx.env.state();
+                let params = match prepare_browser_call(
+                    &method,
+                    args.get(1).cloned().unwrap_or(json!({})),
+                    state.as_deref(),
+                    call_ctx.manifest.capabilities.cdp,
+                    call_ctx.effective.private_windows,
+                ) {
+                    Ok(params) => params,
+                    Err(problem) => return responder.reject(problem),
+                };
                 call_ctx.env.control(
                     &method,
                     params,

@@ -1013,8 +1013,82 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
     );
     if state.focus_order.first() == Some(&private) {
         assert_eq!(focused_window(&state, true), Some(private.clone()));
-        assert_ne!(focused_window(&state, false), Some(private));
+        assert_ne!(focused_window(&state, false), Some(private.clone()));
     }
+    let main = state
+        .window_order
+        .iter()
+        .find(|window| *window != &private)
+        .expect("a normal window")
+        .clone();
+    let normal_tab = state
+        .active_tab(main.as_str())
+        .expect("the normal window has a tab")
+        .id
+        .to_string();
+    for method in ["windows.get", "windows.focus"] {
+        assert!(
+            super::host::browser::prepare_browser_call(
+                method,
+                json!({ "window": private.as_str() }),
+                Some(&state),
+                false,
+                false,
+            )
+            .is_err(),
+            "{method} hides private windows without the grant"
+        );
+        assert!(
+            super::host::browser::prepare_browser_call(
+                method,
+                json!({ "window": private.as_str() }),
+                Some(&state),
+                false,
+                true,
+            )
+            .is_ok(),
+            "{method} allows private windows with the grant"
+        );
+        assert!(
+            super::host::browser::prepare_browser_call(
+                method,
+                json!({ "window": main.as_str() }),
+                Some(&state),
+                false,
+                false,
+            )
+            .is_ok()
+        );
+    }
+    assert!(
+        super::host::browser::prepare_browser_call(
+            "tabs.get",
+            json!({ "tab": tab }),
+            Some(&state),
+            false,
+            false,
+        )
+        .is_err()
+    );
+    let forwarded = super::host::browser::prepare_browser_call(
+        "tabs.navigate",
+        json!({ "tab": normal_tab, "url": "ABOUT:BLANK" }),
+        Some(&state),
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(forwarded["url"], json!("about:blank"));
+    assert!(
+        super::host::browser::prepare_browser_call(
+            "tabs.navigate",
+            json!({ "tab": normal_tab, "url": "chrome-untrusted://media-app" }),
+            Some(&state),
+            false,
+            false,
+        )
+        .is_err()
+    );
 }
 
 #[test]

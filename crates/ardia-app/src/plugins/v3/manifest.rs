@@ -87,17 +87,46 @@ impl ManifestV3 {
     pub fn capability_hash(&self) -> String {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
+        let feed = |hasher: &mut Sha256, text: &str| {
+            hasher.update((text.len() as u64).to_le_bytes());
+            hasher.update(text.as_bytes());
+        };
         for identity in [&self.id, &self.name, &self.description] {
-            hasher.update((identity.len() as u64).to_le_bytes());
-            hasher.update(identity.as_bytes());
+            feed(&mut hasher, identity);
         }
         hasher.update(serde_json::to_vec(&self.capabilities).unwrap_or_default());
+        hasher.update((self.docks.len() as u64).to_le_bytes());
         for dock in &self.docks {
-            hasher.update(dock.edge.as_str().as_bytes());
+            feed(&mut hasher, &dock.id);
+            feed(&mut hasher, &dock.title);
+            feed(&mut hasher, dock.edge.as_str());
+            feed(&mut hasher, &dock.view);
+            feed(&mut hasher, &dock.export);
         }
+        hasher.update((self.slots.len() as u64).to_le_bytes());
         for slot in &self.slots {
-            hasher.update(slot.slot.as_str().as_bytes());
+            feed(&mut hasher, slot.slot.as_str());
             hasher.update([slot.mode as u8]);
+            feed(&mut hasher, &slot.view);
+            feed(&mut hasher, &slot.export);
+            hasher.update(slot.priority.to_le_bytes());
+        }
+        hasher.update((self.shortcuts.len() as u64).to_le_bytes());
+        for shortcut in &self.shortcuts {
+            feed(&mut hasher, &shortcut.command);
+            feed(&mut hasher, &shortcut.keys);
+            match &shortcut.when {
+                Some(when) => {
+                    hasher.update([1]);
+                    feed(&mut hasher, when);
+                }
+                None => hasher.update([0]),
+            }
+        }
+        hasher.update((self.commands.len() as u64).to_le_bytes());
+        for command in &self.commands {
+            feed(&mut hasher, &command.id);
+            feed(&mut hasher, &command.title);
         }
         let digest = hasher.finalize();
         digest.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -713,6 +742,63 @@ mod tests {
         for spoofed in [&renamed, &redescribed] {
             assert!(super::super::grants::needs_review(spoofed, book.get("a")));
             assert!(!super::super::grants::effective(spoofed, book.get("a").unwrap()).enabled);
+        }
+    }
+
+    #[test]
+    fn shortcut_rebinds_and_contributes_changes_need_a_fresh_review() {
+        let base = parse(
+            r#"{"manifest":3,"id":"a","name":"A","main":"m.ts",
+                "capabilities":{"shortcuts":true,"chrome":true},
+                "contributes":{
+                    "docks":[{"id":"chat","title":"Chat","edge":"right","view":"p.tsx"}],
+                    "shortcuts":[{"command":"a.open","keys":"Cmd+Shift+P"}],
+                    "commands":[{"id":"a.open","title":"Open"}]
+                }}"#,
+        )
+        .unwrap();
+        let rebound = parse(
+            r#"{"manifest":3,"id":"a","name":"A","main":"m.ts",
+                "capabilities":{"shortcuts":true,"chrome":true},
+                "contributes":{
+                    "docks":[{"id":"chat","title":"Chat","edge":"right","view":"p.tsx"}],
+                    "shortcuts":[{"command":"a.open","keys":"Cmd+Shift+L"}],
+                    "commands":[{"id":"a.open","title":"Open"}]
+                }}"#,
+        )
+        .unwrap();
+        let scoped = parse(
+            r#"{"manifest":3,"id":"a","name":"A","main":"m.ts",
+                "capabilities":{"shortcuts":true,"chrome":true},
+                "contributes":{
+                    "docks":[{"id":"chat","title":"Chat","edge":"right","view":"p.tsx"}],
+                    "shortcuts":[{"command":"a.open","keys":"Cmd+Shift+P","when":"omnibox"}],
+                    "commands":[{"id":"a.open","title":"Open"}]
+                }}"#,
+        )
+        .unwrap();
+        let renamed_dock = parse(
+            r#"{"manifest":3,"id":"a","name":"A","main":"m.ts",
+                "capabilities":{"shortcuts":true,"chrome":true},
+                "contributes":{
+                    "docks":[{"id":"chat","title":"Settings","edge":"right","view":"p.tsx"}],
+                    "shortcuts":[{"command":"a.open","keys":"Cmd+Shift+P"}],
+                    "commands":[{"id":"a.open","title":"Open"}]
+                }}"#,
+        )
+        .unwrap();
+        let renamed_command = parse(
+            r#"{"manifest":3,"id":"a","name":"A","main":"m.ts",
+                "capabilities":{"shortcuts":true,"chrome":true},
+                "contributes":{
+                    "docks":[{"id":"chat","title":"Chat","edge":"right","view":"p.tsx"}],
+                    "shortcuts":[{"command":"a.open","keys":"Cmd+Shift+P"}],
+                    "commands":[{"id":"a.open","title":"Sign In"}]
+                }}"#,
+        )
+        .unwrap();
+        for changed in [&rebound, &scoped, &renamed_dock, &renamed_command] {
+            assert_ne!(base.capability_hash(), changed.capability_hash());
         }
     }
 
