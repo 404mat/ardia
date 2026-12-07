@@ -1413,6 +1413,25 @@ fn opencode_side_chat_streams_follows_the_active_tab_and_leaves_no_process_behin
 
 #[test]
 fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
+    let legacy: super::grants::Grants = serde_json::from_value(json!({
+        "approved": "old-hash", "enabled": true
+    }))
+    .unwrap();
+    assert!(legacy.scripts);
+    let revoked: super::grants::Grants = serde_json::from_value(json!({
+        "approved": "old-hash", "enabled": true, "scripts": false
+    }))
+    .unwrap();
+    assert!(!revoked.scripts);
+    assert!(!super::grants::Grants::default().scripts);
+    #[cfg(unix)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("bundle.crx");
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(super::extension_access::permissions(&path, true).is_err());
+    }
     let world = World::new();
     let dir = world.plugin(
         "page-access",

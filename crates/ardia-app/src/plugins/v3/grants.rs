@@ -22,7 +22,12 @@ pub struct Grants {
     pub tab_viewport: bool,
     pub webview_origins: bool,
     pub extensions: bool,
+    #[serde(default = "legacy_script_access")]
     pub scripts: bool,
+}
+
+fn legacy_script_access() -> bool {
+    true
 }
 
 impl Grants {

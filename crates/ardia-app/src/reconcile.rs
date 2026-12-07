@@ -3532,6 +3532,44 @@ mod little_frame_tests {
 
     #[test]
     fn shared_profile_shortcuts_private_replies_download_settings_and_tab_binding() {
+        use crate::plugins::v3::env::{CoordinatorV3Env, V3Env};
+
+        let (shared, mock) = coordinator_with_mock();
+        let loaded = shared.store().snapshot().profile_order[0].clone();
+        let alias = create_profile(&shared, "Unloaded alias");
+        share_profile(&shared, &alias, &loaded);
+        let mut state = (*shared.store().snapshot()).clone();
+        state.profile_order = vec![alias.clone(), loaded.clone()];
+        let folder = canonical_profile_folder(&state, &loaded);
+        shared.store().replace_settled(state);
+        assert!(shared.engine_profile(&alias).is_none());
+        let directory = shared.service_profile_dir(&loaded).unwrap();
+        mock.set_service_handler("ac_extensions_list", |directory, _| {
+            Ok(serde_json::json!({"directory": directory}))
+        });
+        let env = CoordinatorV3Env::new(Arc::downgrade(&shared));
+        for expected in [
+            Ok(serde_json::json!({"directory": directory})),
+            Err("the extension's profile is no longer loaded".into()),
+        ] {
+            let (send, receive) = std::sync::mpsc::channel();
+            env.engine_call(
+                &folder,
+                "ac_extensions_list",
+                serde_json::json!({}),
+                Box::new(move |reply| send.send(reply).unwrap()),
+            );
+            shared.pump();
+            assert_eq!(
+                receive
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap(),
+                expected
+            );
+            shared.forget_profile_binding(&loaded);
+            shared.forget_profile_binding(&alias);
+        }
+
         let (app, engine) = coordinator_with_mock();
         let default = app.store().snapshot().profile_order[0].clone();
         let work = create_profile(&app, "Work");

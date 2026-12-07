@@ -1,6 +1,8 @@
 use std::io::Read;
 use std::path::Path;
 
+use crate::fs_modes::OpenFlags;
+
 use serde_json::Value;
 
 use super::manifest::{MAX_MANIFEST_BYTES, ManifestV3};
@@ -8,9 +10,16 @@ use super::manifest::{MAX_MANIFEST_BYTES, ManifestV3};
 pub fn permissions(path: &Path, crx: bool) -> Result<Vec<String>, String> {
     let text = if crx {
         let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .map_err(|error| error.to_string())?
-            .take(super::staging::MAX_STAGE_BYTES + 1)
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .open_flags(crate::fs_modes::NO_WAIT | crate::fs_modes::NO_FOLLOW)
+            .open(path)
+            .map_err(|error| error.to_string())?;
+        let metadata = file.metadata().map_err(|error| error.to_string())?;
+        if !metadata.is_file() || metadata.len() > super::staging::MAX_STAGE_BYTES {
+            return Err("the extension package must be a bounded regular file".into());
+        }
+        file.take(super::staging::MAX_STAGE_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
         if bytes.len() as u64 > super::staging::MAX_STAGE_BYTES {

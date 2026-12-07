@@ -359,6 +359,7 @@ impl V3Env for CoordinatorV3Env {
                 .profile_order
                 .iter()
                 .filter(|id| !id.is_incognito() && state.profiles.contains_key(*id))
+                .filter(|id| c.engine_profile(id).is_some())
                 .find(|id| crate::reconcile::canonical_profile_folder(&state, id) == profile)
                 .and_then(|id| c.service_profile_dir(id));
             let Some(directory) = directory else {
