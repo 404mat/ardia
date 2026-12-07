@@ -5,7 +5,9 @@ symlink target and bytes already match, so siso rebuilds only what the change to
   sync_tree.py --src <chromium src> --base <series base> --platform mac|linux [--cpu arm64|x64]
 
 1. Refuses a series with a patch series.py can't inventory (one that deletes, renames, copies or only changes a mode:
-   series.py reads only +++ lines, so capture-base and check can't cover it either).
+   series.py reads only +++ lines, so capture-base and check can't cover it either), and, before it writes anything,
+   a tree or base where a directory it would write in is a symlink out of it or reaches the real ~/chromium-build
+   without the chromium lock (pathguard.py), so a write never lands in a linked checkout.
 2. Adds to the base each file the series now changes that the base lacks and the series never touched on this tree
    (not in the ledger; a seed captures every file its series touched), copied from the tree, where it is still as step
    3 left it. A warm tree's base was captured for the series it was seeded with, so a newer patch's file would
@@ -15,7 +17,8 @@ symlink target and bytes already match, so siso rebuilds only what the change to
 4. Reconciles the tree over the union of what the series touches now, what it touched last time (the ledger,
    .ardia-ci-touched.json beside src) and what sits under the layers' directories: writes a path only when it differs,
    removes what the series no longer makes there, and puts a path the series stopped touching back to the base (or
-   chromium's git HEAD), or removes it when neither has it.
+   chromium's git HEAD), or removes it when neither has it. A directory under a layer's own directories left empty
+   and not in the series goes too, so dropping a layer subdirectory leaves nothing for check to trip on.
 5. Runs series.py check (the tree must equal the series from the base, byte for byte), then writes the ledger.
 """
 
@@ -38,6 +41,7 @@ UNSUPPORTED = re.compile(r"^(?:\+\+\+ /dev/null(?:\s|$)|(?:rename|copy) (?:from|
 
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "engine" / "patches" / "build"))
+import pathguard  # noqa: E402
 import series_inventory  # noqa: E402
 from target_config import configuration  # noqa: E402
 
@@ -90,6 +94,36 @@ def remove(target):
         os.unlink(target)
 
 
+def written_dirs(inventory, previous):
+    dirs = set(inventory["dirs"])
+    for rel in set(inventory["files"]) | set(previous["paths"] if previous else ()):
+        parent = os.path.dirname(rel)
+        if parent:
+            dirs.add(parent)
+    return sorted(dirs)
+
+
+def guard_writes(tree, base, inventory, previous):
+    pathguard.require_tree_writable(str(tree), written_dirs(inventory, previous), "sync_tree.py")
+    pathguard.require_tree_writable(str(base), written_dirs({"files": inventory["files"], "dirs": []}, None),
+                                    "sync_tree.py")
+
+
+def prune_empty_dirs(tree, want, owned):
+    pruned = []
+    for rel_root in owned:
+        top = pathlib.Path(tree, rel_root)
+        if not top.is_dir() or top.is_symlink():
+            continue
+        for dirpath, _, _ in sorted(os.walk(top), key=lambda entry: entry[0].count(os.sep), reverse=True):
+            rel = str(pathlib.Path(dirpath).relative_to(tree))
+            if os.listdir(dirpath) or pathlib.Path(want, rel).is_dir():
+                continue
+            os.rmdir(dirpath)
+            pruned.append(rel + "/")
+    return pruned
+
+
 def reconcile(tree, want, inventory, previous, original_of):
     desired = set(inventory["files"]) | files_under(want, inventory["dirs"])
     owned_now = files_under(tree, inventory["dirs"])
@@ -114,6 +148,7 @@ def reconcile(tree, want, inventory, previous, original_of):
         elif not same(original, target):
             place(original, target)
             restored.append(rel)
+    removed += prune_empty_dirs(tree, want, inventory["dirs"])
     return {"paths": sorted(desired), "changed": changed, "removed": removed, "restored": restored}
 
 
@@ -193,6 +228,7 @@ def main():
             sys.exit(f"sync: {patch} deletes, renames, copies or changes a mode, which series.py can't inventory")
     check_base_target(base, target_os, target_cpu)
     previous = json.loads(ledger.read_text()) if ledger.exists() else None
+    guard_writes(src, base, inventory, previous)
     had_complete_ledger = previous is not None and previous.get("complete", True)
     hydrated = hydrate_base(
         src,
