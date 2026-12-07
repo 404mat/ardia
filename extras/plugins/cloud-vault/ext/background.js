@@ -38,7 +38,6 @@ async function focused(tab) {
 
 const handle = relay({
   request: (topic, payload) => bridge.request(topic, payload),
-  send: (topic, payload) => bridge.send(topic, payload),
   focused,
 });
 
@@ -62,5 +61,4 @@ bridge.on("autofill.offer", async (payload) => {
 });
 
 setInterval(() => bridge.send("tick", {}), TICK_MS);
-bridge.send("hello", { version: chrome.runtime.getManifest().version });
 cryptoLoop();

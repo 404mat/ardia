@@ -2,7 +2,7 @@ import { Elysia } from "elysia";
 import type { Auth } from "./auth.ts";
 import type { VaultRepository } from "./repository.ts";
 import { vaultRoutes } from "./routes.ts";
-import { RateLimiter, bounded, clientIp, corsHeaders, json, secured } from "./security.ts";
+import { DEFAULT_CLIENT_IP_HEADER, RateLimiter, bounded, clientIp, corsHeaders, forwardedHeaders, json, secured } from "./security.ts";
 
 export type AppOptions = {
   auth: Auth;
@@ -10,6 +10,7 @@ export type AppOptions = {
   secret: string;
   baseURL: string;
   allowedOrigins: string[];
+  clientIpHeader?: string;
   perUserPerMinute?: number;
   perIpPerMinute?: number;
   now?: () => number;
@@ -23,6 +24,7 @@ export function createApp(options: AppOptions): VaultApp {
   const perIp = new RateLimiter(options.perIpPerMinute ?? 600, 60_000, now);
   const allowed = new Set(options.allowedOrigins);
   const https = options.baseURL.startsWith("https://");
+  const ipHeader = options.clientIpHeader ?? DEFAULT_CLIENT_IP_HEADER;
 
   const app = new Elysia({ normalize: false })
     .onError(({ code }) => {
@@ -40,9 +42,10 @@ export function createApp(options: AppOptions): VaultApp {
   const fetch = async (request: Request): Promise<Response> => {
     const cors = corsHeaders(request.headers.get("origin"), allowed);
     if (request.method === "OPTIONS") return secured(new Response(null, { status: cors ? 204 : 403 }), cors, https);
-    const limited = perIp.take(clientIp(request));
+    const ip = clientIp(request, ipHeader);
+    const limited = perIp.take(ip ?? "unknown");
     if (!limited.ok) return secured(json(429, { error: "too many requests" }, { "retry-after": String(limited.retryAfter) }), cors, https);
-    const checked = await bounded(request);
+    const checked = await bounded(request, forwardedHeaders(request.headers, ip));
     if (!checked) return secured(json(413, { error: "the request is too large" }), cors, https);
     let response: Response;
     try {

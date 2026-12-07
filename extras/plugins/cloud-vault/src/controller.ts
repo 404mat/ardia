@@ -73,7 +73,7 @@ export class Controller {
     this.api = new VaultApi(DEFAULT_SERVER, deps.http);
     this.auth = new AuthClient(this.api, deps.backend, deps.secrets);
     this.broker = new AutofillBroker({
-      unlocked: () => this.vault?.unlocked ?? false,
+      unlocked: () => this.unlockedNow(),
       activeUrl: () => deps.activeUrl(),
       logins: () => this.vault?.list() ?? [],
       totp: (item) => this.totpFor(item),
@@ -131,6 +131,15 @@ export class Controller {
     }
   }
 
+  private idle(): boolean {
+    return this.deps.now() - this.lastActivity > this.settings.idleMinutes * 60_000;
+  }
+
+  unlockedNow(): boolean {
+    if (this.vault?.unlocked && this.idle()) this.lock();
+    return this.vault?.unlocked ?? false;
+  }
+
   touch(): void {
     this.lastActivity = this.deps.now();
   }
@@ -168,7 +177,7 @@ export class Controller {
     const vault = await Vault.load(this.deps.backend, this.deps.storage, signed.session.server, signed.session.userId, this.deps.now);
     const record = create ? null : await this.api.getKey();
     if (record) {
-      await vault.adoptKey(record, signed.keys);
+      await vault.adoptKey(record, signed.keys, signed.kdf);
     } else {
       const made = await vault.create(signed.keys, signed.kdf);
       const keyVersion = await this.api.putKey(0, made.wrappedKey);
@@ -262,7 +271,7 @@ export class Controller {
     if (!this.vault || !item || item.kind !== "login") return;
     const login = item.data as Login;
     if (login.lastUsedAt && this.deps.now() - login.lastUsedAt < 24 * 60 * 60 * 1000) return;
-    await this.vault.save("login", { ...login, lastUsedAt: this.deps.now() }, id);
+    await this.vault.save("login", { ...login, lastUsedAt: this.deps.now() }, id, false);
   }
 
   async totpFor(item: VaultItem): Promise<string | null> {
@@ -340,11 +349,8 @@ export class Controller {
   async tick(): Promise<void> {
     const now = this.deps.now();
     await this.clearClipboard();
-    if (this.vault?.unlocked && now - this.lastActivity > this.settings.idleMinutes * 60_000) {
-      this.lock();
-      return;
-    }
-    if (this.vault?.unlocked && !this.busy && (this.lastSyncAt === null || now - this.lastSyncAt >= SYNC_EVERY_MS)) {
+    if (!this.unlockedNow()) return;
+    if (!this.busy && (this.lastSyncAt === null || now - this.lastSyncAt >= SYNC_EVERY_MS)) {
       await this.syncQuietly();
       this.changed();
     }

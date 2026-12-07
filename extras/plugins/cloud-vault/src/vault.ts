@@ -82,13 +82,13 @@ export class Vault {
     return { wrappedKey, keyVersion: 1 };
   }
 
-  async adoptKey(record: KeyRecord, keys: AccountKeys): Promise<void> {
+  async adoptKey(record: KeyRecord, keys: AccountKeys, kdf: KeyRecord["kdf"]): Promise<void> {
     try {
       this.vaultKey = await unwrapVaultKey(this.backend, keys.wrapKey, record.wrappedKey, this.state.userId, record.keyVersion);
     } finally {
       wipe(keys.authKey, keys.wrapKey);
     }
-    this.state.key = record;
+    this.state.key = { keyVersion: record.keyVersion, wrappedKey: record.wrappedKey, kdf };
     await this.persist();
     await this.decryptAll();
   }
@@ -171,12 +171,12 @@ export class Vault {
     return pending;
   }
 
-  async save(kind: Kind, raw: unknown, existingId?: string): Promise<VaultItem> {
+  async save(kind: Kind, raw: unknown, existingId?: string, edited = true): Promise<VaultItem> {
     const id = existingId ?? (await this.newId());
     if (!validId(id)) throw new Error("the item id isn't valid");
     const current = this.state.envelopes[id];
     if (current && !current.deleted && current.kind !== kind) throw new Error("an item can't change its kind");
-    const stamped = { ...(raw as Record<string, unknown>), updatedAt: this.now() };
+    const stamped = edited ? { ...(raw as Record<string, unknown>), updatedAt: this.now() } : raw;
     const payload = normalizePayload(kind, stamped, this.now());
     const base = this.state.pending[id]?.baseVersion ?? current?.version ?? 0;
     const pending = await this.stage(id, kind, payload, base, payload.updatedAt);

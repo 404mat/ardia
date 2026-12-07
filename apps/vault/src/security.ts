@@ -1,4 +1,8 @@
+import { isIP } from "node:net";
+
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
+export const MAX_RATE_KEYS = 50_000;
+export const DEFAULT_CLIENT_IP_HEADER = "x-forwarded-for";
 
 export const SECURITY_HEADERS: Record<string, string> = {
   "cache-control": "no-store",
@@ -15,21 +19,30 @@ export class RateLimiter {
   limit: number;
   windowMs: number;
   now: () => number;
+  maxKeys: number;
   hits = new Map<string, { start: number; count: number }>();
 
-  constructor(limit: number, windowMs: number, now: () => number = Date.now) {
+  constructor(limit: number, windowMs: number, now: () => number = Date.now, maxKeys = MAX_RATE_KEYS) {
     this.limit = limit;
     this.windowMs = windowMs;
     this.now = now;
+    this.maxKeys = maxKeys;
+  }
+
+  private makeRoom(now: number): void {
+    for (const [known, entry] of this.hits) if (now - entry.start >= this.windowMs) this.hits.delete(known);
+    for (const known of this.hits.keys()) {
+      if (this.hits.size < this.maxKeys) return;
+      this.hits.delete(known);
+    }
   }
 
   take(key: string): { ok: boolean; retryAfter: number } {
     const now = this.now();
-    if (this.hits.size > 50_000) {
-      for (const [known, entry] of this.hits) if (now - entry.start >= this.windowMs) this.hits.delete(known);
-    }
     const entry = this.hits.get(key);
     if (!entry || now - entry.start >= this.windowMs) {
+      this.hits.delete(key);
+      if (this.hits.size >= this.maxKeys) this.makeRoom(now);
       this.hits.set(key, { start: now, count: 1 });
       return { ok: true, retryAfter: 0 };
     }
@@ -39,10 +52,17 @@ export class RateLimiter {
   }
 }
 
-export function clientIp(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  const first = forwarded?.split(",")[0]?.trim();
-  return first && first.length <= 64 ? first : "unknown";
+export function clientIp(request: Request, header = DEFAULT_CLIENT_IP_HEADER): string | null {
+  const hops = (request.headers.get(header) ?? "").split(",").map((hop) => hop.trim()).filter(Boolean);
+  const nearest = hops[hops.length - 1];
+  return nearest && isIP(nearest) ? nearest : null;
+}
+
+export function forwardedHeaders(headers: Headers, ip: string | null): Headers {
+  const out = new Headers(headers);
+  out.delete("x-forwarded-for");
+  if (ip) out.set("x-forwarded-for", ip);
+  return out;
 }
 
 export function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -73,8 +93,8 @@ export function secured(response: Response, extra: Record<string, string> | null
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-export async function bounded(request: Request, max = MAX_BODY_BYTES): Promise<Request | null> {
-  if (request.method === "GET" || request.method === "HEAD" || !request.body) return request;
+export async function bounded(request: Request, headers: Headers = request.headers, max = MAX_BODY_BYTES): Promise<Request | null> {
+  if (request.method === "GET" || request.method === "HEAD" || !request.body) return new Request(request.url, { method: request.method, headers });
   const declared = Number(request.headers.get("content-length") ?? "NaN");
   if (Number.isFinite(declared) && declared > max) return null;
   const reader = request.body.getReader();
@@ -96,5 +116,5 @@ export async function bounded(request: Request, max = MAX_BODY_BYTES): Promise<R
     body.set(chunk, at);
     at += chunk.byteLength;
   }
-  return new Request(request.url, { method: request.method, headers: request.headers, body });
+  return new Request(request.url, { method: request.method, headers, body });
 }

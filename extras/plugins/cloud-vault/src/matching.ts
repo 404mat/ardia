@@ -23,6 +23,8 @@ const MULTI_LABEL_SUFFIXES = new Set([
   "cloudfront.net", "fly.dev", "onrender.com", "glitch.me", "repl.co", "s3.amazonaws.com",
 ]);
 
+const GENERIC_SECOND_LEVELS = new Set(["ac", "co", "com", "edu", "go", "gob", "gov", "govt", "ltd", "mil", "ne", "net", "or", "org", "plc", "sch"]);
+
 const DEFAULT_PORTS: Record<string, number> = { http: 80, https: 443 };
 const ORIGIN_PATTERN = /^(https?):\/\/(?:[^@/?#]*@)?(\[[0-9a-f:.]+\]|[^:/?#[\]@]+)(?::(\d{1,5}))?(?:[/?#]|$)/i;
 
@@ -46,6 +48,11 @@ export function isLoopback(host: string): boolean {
   return host === "localhost" || host.endsWith(".localhost") || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host);
 }
 
+function looksLikeSuffix(labels: string[]): boolean {
+  const top = labels[labels.length - 1];
+  return /^[a-z]{2}$/.test(top) && GENERIC_SECOND_LEVELS.has(labels[labels.length - 2]);
+}
+
 export function registrableDomain(host: string): string | null {
   if (isIpAddress(host) || isLoopback(host)) return null;
   const labels = host.split(".");
@@ -53,7 +60,7 @@ export function registrableDomain(host: string): string | null {
   const lastTwo = labels.slice(-2).join(".");
   const lastThree = labels.slice(-3).join(".");
   if (MULTI_LABEL_SUFFIXES.has(lastThree)) return labels.length >= 4 ? labels.slice(-4).join(".") : null;
-  if (MULTI_LABEL_SUFFIXES.has(lastTwo)) return labels.length >= 3 ? lastThree : null;
+  if (MULTI_LABEL_SUFFIXES.has(lastTwo) || looksLikeSuffix(labels)) return labels.length >= 3 ? lastThree : null;
   return lastTwo;
 }
 

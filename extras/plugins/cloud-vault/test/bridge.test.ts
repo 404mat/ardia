@@ -77,7 +77,6 @@ test("background requests query, fill and capture through the broker", async () 
 test("ticks from the companion drive idle lock", async () => {
   const { controller, time } = await unlockedController();
   const { queue, out } = harness();
-  await handleMessage(message("activity", {}, "background", null), controller, queue, out);
   time.advance(16 * 60 * 1000);
   await handleMessage(message("tick", {}, "background", null), controller, queue, out);
   assert.equal(controller.phase, "locked");
@@ -89,22 +88,19 @@ test("the companion stamps each page request with the browser's own sender facts
   assert.equal(senderOf({ url: "not a url", frameId: 0 }, true), null);
   assert.deepEqual(senderOf({ url: "https://x.example/" }, false), { url: "https://x.example/", frameId: -1, tabActive: false });
   const requests: [string, unknown][] = [];
-  const sent: string[] = [];
   const handle = relay({
     request: async (topic: string, payload: unknown) => {
       requests.push([topic, payload]);
       return { ok: true };
     },
-    send: (topic: string) => sent.push(topic),
     focused: async () => true,
   });
   const tab = { active: true, windowId: 1 };
   await handle({ type: "fill", itemId: "abc", url: "https://evil.example" }, { url: "https://github.com/login", frameId: 0, tab });
   await handle({ type: "capture", username: "octo", password: "p".repeat(9000) }, { url: "https://github.com/login", frameId: 0, tab });
   assert.deepEqual(await handle({ type: "steal" }, { url: "https://github.com/login", frameId: 0, tab }), { ok: false, reason: "unknown request" });
-  await handle({ type: "activity" }, { url: "https://github.com/login", frameId: 0, tab });
+  assert.deepEqual(await handle({ type: "activity" }, { url: "https://github.com/login", frameId: 0, tab }), { ok: false, reason: "unknown request" });
   assert.deepEqual(requests[0], ["autofill.fill", { sender: SENDER, itemId: "abc" }]);
   assert.equal(((requests[1][1] as { password: string }).password).length, 4096);
-  assert.deepEqual(sent, ["activity"]);
   assert.deepEqual(await handle(null, { url: "https://github.com", frameId: 0, tab }), { ok: false, reason: "unknown request" });
 });

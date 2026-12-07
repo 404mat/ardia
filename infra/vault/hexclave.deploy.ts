@@ -23,6 +23,7 @@ export const deploy = ({ secret, service }: any) => ({
         BETTER_AUTH_SECRET: secret(SECRETS.vaultBetterAuthSecret),
         BETTER_AUTH_URL: VAULT_URL,
         VAULT_DB_POOL: "10",
+        VAULT_CLIENT_IP_HEADER: "fly-client-ip",
       },
     },
 

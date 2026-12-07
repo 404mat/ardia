@@ -124,7 +124,8 @@ Every item row on the server is `(user_id, item_id, kind, version, revision, del
 - **Client**: edits are sealed immediately into an encrypted pending queue in plugin storage (offline-safe),
   pushed with `expectedVersion = baseVersion`. On conflict the newer `updatedAt` wins; a losing local edit is
   dropped and the panel says so; a winning one is re-sealed on top of the server's version and pushed again (3
-  attempts). An envelope older than the version this device has already seen raises `RollbackError`; one that
+  attempts). Recording a fill (`lastUsedAt`) keeps the item's `updatedAt`, so using a login on one device never
+  outranks a real edit made on another. An envelope older than the version this device has already seen raises `RollbackError`; one that
   fails to open is set aside as damaged while the rest of the vault keeps working.
 
 ## 5. Sessions (Better Auth)
@@ -139,7 +140,9 @@ Every item row on the server is `(user_id, item_id, kind, version, revision, del
 - `GET /api/v1/vault/devices` lists the account's sessions without tokens; `DELETE /api/v1/vault/devices/:id`
   revokes one through Better Auth.
 - Sessions last 30 days and refresh daily; cookies are `httpOnly`, `sameSite=strict` and secure on https.
-  Better Auth rate limits sign-in to 5 a minute and sign-up to 5 an hour per address, stored in Postgres.
+  Better Auth rate limits sign-in to 5 a minute and sign-up to 5 an hour per client address, stored in Postgres.
+  The service rewrites `x-forwarded-for` to the one address its proxy vouches for before Better Auth reads it
+  (see §7), so a client that writes its own forwarded hops can't dodge the limit or share a bucket with others.
 
 ## 6. Plugin architecture (Plugins v3, manifest 3)
 
@@ -172,7 +175,8 @@ detail (fill, copy username, password, code, card number), an editor with the ge
 status and Lock. All hooks live in the top view because nested function components share its hook list.
 
 **Lifecycle.** The VM has no timers, so the companion sends a `tick` every 15 s; ticks expire crypto jobs,
-clear the clipboard, lock after 15 idle minutes and sync every minute while unlocked.
+clear the clipboard, lock after 15 idle minutes and sync every minute while unlocked. Every fill, query and
+capture checks the idle deadline too, so a vault whose companion stops ticking still locks before it answers.
 
 ## 7. Service and deployment
 
@@ -186,7 +190,9 @@ clear the clipboard, lock after 15 idle minutes and sync every minute while unlo
   advisory lock, so several instances can start at once.
 - Every vault query is scoped by `user_id = $1` (asserted in tests). Envelopes must be base64url, version 1 and
   at least 29 bytes; wrapped keys 40–512 characters. Bodies over 2 MB get `413`; 300 requests a minute per user
-  and 600 per address get `429`. Every response is `Cache-Control: no-store`, `nosniff`, `DENY`, a `none` CSP and
+  and 600 per client address get `429`, with the limiter's buckets capped. The client address is the header
+  named by `VAULT_CLIENT_IP_HEADER` (`fly-client-ip` on Hexclave; otherwise only the last `x-forwarded-for` hop,
+  the one the proxy added), and it must parse as an IP. Every response is `Cache-Control: no-store`, `nosniff`, `DENY`, a `none` CSP and
   HSTS on https. CORS answers only `VAULT_ALLOWED_ORIGINS`. Nothing logs bodies, tokens or secrets.
 - Tests run on an in-memory repository and on PGlite (real Postgres in WebAssembly), so CI needs no database.
 
@@ -194,7 +200,7 @@ clear the clipboard, lock after 15 idle minutes and sync every minute while unlo
 
 | Service | Type | Notes |
 | --- | --- | --- |
-| `ardia-vault` | serverless, public, port 3000, 2–4 instances | Built from `apps/vault/Dockerfile`; `PG*` env to the database, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=https://vault.ardia.dev` |
+| `ardia-vault` | serverless, public, port 3000, 2–4 instances | Built from `apps/vault/Dockerfile`; `PG*` env to the database, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=https://vault.ardia.dev`, `VAULT_CLIENT_IP_HEADER=fly-client-ip` |
 | `ardia-vault-db` | server, private, port 5432, 10 GB volume | `postgres:17.7-alpine` pinned by digest |
 
 Hexclave has no managed Postgres or health-check field, so the database is a `server` service with a volume and
@@ -209,4 +215,5 @@ the image carries a `HEALTHCHECK` on `/healthz`. Two instances give rolling depl
 - Filling WebKit tabs (the companion is a Chromium extension), inline card and address fill, and passkey
   creation; passkey records are metadata only.
 - Pruning old tombstones, and a full Public Suffix List for the optional site-wide match mode (the built-in list
-  covers common multi-label suffixes and hosting platforms; the default exact-origin mode needs none).
+  covers common multi-label suffixes and hosting platforms, and treats any two-letter country code under a
+  generic second level such as `co`, `com` or `org` as a suffix; the default exact-origin mode needs none).

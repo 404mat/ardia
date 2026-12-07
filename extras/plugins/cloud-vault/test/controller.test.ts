@@ -8,13 +8,15 @@ import { backend, clock, fromFetch, memoryClipboard, memorySecrets, memoryStorag
 
 const PASSWORD = "correct horse battery staple";
 
-function app(server: FakeServer, shared?: { secrets: ReturnType<typeof memorySecrets>; storage: ReturnType<typeof memoryStorage> }) {
+type Shared = { secrets: ReturnType<typeof memorySecrets>; storage: ReturnType<typeof memoryStorage> };
+
+function app(server: FakeServer, shared?: Shared, fetch: (request: Request) => Promise<Response> = server.fetch) {
   const time = clock();
   const clipboard = memoryClipboard();
   const secrets = shared?.secrets ?? memorySecrets();
   const storage = shared?.storage ?? memoryStorage();
   const active = { url: "https://github.com/login" as string | null };
-  const controller = new Controller({ http: fromFetch(server.fetch), backend, secrets, storage, clipboard, activeUrl: () => active.url, now: time.now });
+  const controller = new Controller({ http: fromFetch(fetch), backend, secrets, storage, clipboard, activeUrl: () => active.url, now: time.now });
   return { controller, time, clipboard, secrets, storage, active };
 }
 
@@ -154,4 +156,59 @@ test("generated passwords come from the crypto engine and respect options", asyn
   const generated = await controller.generate({ length: 24, symbols: false });
   assert.equal(generated.length, 24);
   assert.match(generated, /^[A-Za-z0-9]+$/);
+});
+
+test("filling a login never outranks a real edit made on another device", async () => {
+  const server = new FakeServer();
+  const first = await ready(server);
+  const saved = await first.controller.save("login", { title: "GitHub", username: "octo", password: "old-pass", urls: ["https://github.com"] });
+  const second = app(server);
+  await second.controller.start();
+  await second.controller.configure("https://vault.test");
+  await second.controller.signIn("me@example.com", PASSWORD);
+  second.time.advance(60_000);
+  const login = second.controller.item(saved!.id)?.data as Login;
+  await second.controller.vault!.save("login", { ...login, password: "new-pass" }, saved!.id);
+  first.time.advance(120_000);
+  const fill = await first.controller.broker.fill({ url: "https://github.com/login", frameId: 0, tabActive: true }, saved!.id);
+  assert.equal(fill.ok, true);
+  const used = first.controller.item(saved!.id)?.data as Login;
+  assert.equal(used.updatedAt, login.updatedAt);
+  assert.ok((used.lastUsedAt ?? 0) > login.updatedAt);
+  await first.controller.sync();
+  await second.controller.sync();
+  assert.equal((second.controller.item(saved!.id)?.data as Login).password, "new-pass");
+  await first.controller.sync();
+  assert.equal((first.controller.item(saved!.id)?.data as Login).password, "new-pass");
+});
+
+test("an idle vault refuses to fill and locks itself even when the companion stops ticking", async () => {
+  const server = new FakeServer();
+  const { controller, time } = await ready(server);
+  const saved = await controller.save("login", { title: "GitHub", username: "octo", password: "gh-pass", urls: ["https://github.com"] });
+  time.advance(16 * 60 * 1000);
+  const sender = { url: "https://github.com/login", frameId: 0, tabActive: true };
+  assert.deepEqual(await controller.broker.fill(sender, saved!.id), { ok: false, reason: "Cloud Vault is locked" });
+  assert.equal(controller.phase, "locked");
+  assert.equal(controller.vault?.vaultKey, null);
+});
+
+test("a device keeps the key settings it proved with the master password, not what the key endpoint claims", async () => {
+  const server = new FakeServer();
+  await ready(server);
+  const tampering = async (request: Request): Promise<Response> => {
+    const response = await server.fetch(request);
+    if (request.method !== "GET" || new URL(request.url).pathname !== "/api/v1/vault/key" || response.status !== 200) return response;
+    const body = (await response.json()) as { kdf: { iterations: number } };
+    return new Response(JSON.stringify({ ...body, kdf: { ...body.kdf, iterations: 700_000 } }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const second = app(server, undefined, tampering);
+  await second.controller.start();
+  await second.controller.configure("https://vault.test");
+  await second.controller.signIn("me@example.com", PASSWORD);
+  assert.equal(second.controller.error, null);
+  assert.equal(second.controller.vault?.state.key?.kdf.iterations, 600_000);
+  second.controller.lock();
+  await second.controller.unlock(PASSWORD);
+  assert.equal(second.controller.phase, "unlocked");
 });

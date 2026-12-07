@@ -29,10 +29,6 @@ export function relay(bridge) {
     if (message.type === "capture") {
       return bridge.request("autofill.capture", { sender: who, username: text(message.username), password: text(message.password) });
     }
-    if (message.type === "activity") {
-      bridge.send("activity", {});
-      return { ok: true };
-    }
     return { ok: false, reason: "unknown request" };
   };
 }

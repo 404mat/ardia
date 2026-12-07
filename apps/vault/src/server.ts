@@ -21,7 +21,7 @@ async function main(): Promise<void> {
     rateLimitStorage: "database",
   });
   const repo = new PostgresRepository(pool);
-  const { fetch } = createApp({ auth, repo, secret: config.secret, baseURL: config.baseURL, allowedOrigins: config.allowedOrigins });
+  const { fetch } = createApp({ auth, repo, secret: config.secret, baseURL: config.baseURL, allowedOrigins: config.allowedOrigins, clientIpHeader: config.clientIpHeader });
   const server = serve({ fetch, port: config.port, hostname: config.host, silent: true, gracefulShutdown: false });
   await server.ready();
   console.log(`[vault] listening on ${config.host}:${config.port}`);

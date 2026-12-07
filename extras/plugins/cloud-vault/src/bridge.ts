@@ -38,9 +38,6 @@ export async function handleMessage(event: BridgeMessage, controller: Controller
       queue.expire();
       await controller.tick();
       return;
-    case "activity":
-      controller.touch();
-      return;
     case "autofill.query":
       answer(controller.broker.query(payload.sender));
       return;

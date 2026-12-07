@@ -5,6 +5,7 @@ export type Config = {
   secret: string;
   baseURL: string;
   allowedOrigins: string[];
+  clientIpHeader: string;
   poolSize: number;
   migrateOnStart: boolean;
 };
@@ -32,6 +33,8 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const port = Number(env.PORT ?? "3000");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ConfigError("PORT must be a port number");
   const poolSize = Number(env.VAULT_DB_POOL ?? "10");
+  const clientIpHeader = (env.VAULT_CLIENT_IP_HEADER || "x-forwarded-for").toLowerCase();
+  if (!/^[a-z0-9-]{1,64}$/.test(clientIpHeader)) throw new ConfigError("VAULT_CLIENT_IP_HEADER must be a header name like fly-client-ip");
   return {
     port,
     host: env.HOST ?? "0.0.0.0",
@@ -39,6 +42,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     secret,
     baseURL,
     allowedOrigins: origins(env.VAULT_ALLOWED_ORIGINS),
+    clientIpHeader,
     poolSize: Number.isInteger(poolSize) && poolSize > 0 && poolSize <= 100 ? poolSize : 10,
     migrateOnStart: env.VAULT_MIGRATE_ON_START !== "0",
   };

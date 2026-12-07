@@ -37,6 +37,11 @@ test("site mode reaches subdomains of the same registrable domain and never acro
   assert.equal(matchTier("https://example.co.uk", "https://shop.example.co.uk", "site"), "site");
   assert.equal(matchTier("https://a.co.uk", "https://b.co.uk", "site"), null);
   assert.equal(matchTier("https://alice.github.io", "https://mallory.github.io", "site"), null);
+  assert.equal(matchTier("https://shop.co.at", "https://bank.co.at", "site"), null);
+  assert.equal(matchTier("https://a.com.pl", "https://b.com.pl", "site"), null);
+  assert.equal(matchTier("https://login.example.co.at", "https://shop.example.co.at", "site"), "site");
+  assert.equal(registrableDomain("bank.org.ng"), "bank.org.ng");
+  assert.equal(registrableDomain("org.ng"), null);
   assert.equal(matchTier("https://10.0.0.1", "https://10.0.0.2", "site"), null);
   assert.equal(registrableDomain("a.b.example.com"), "example.com");
   assert.equal(registrableDomain("co.uk"), null);

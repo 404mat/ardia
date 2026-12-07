@@ -77,7 +77,7 @@ export type Harness = {
   close: () => Promise<void>;
 };
 
-export async function harness(store: Store, options: { perUserPerMinute?: number; perIpPerMinute?: number; allowedOrigins?: string[] } = {}): Promise<Harness> {
+export async function harness(store: Store, options: { perUserPerMinute?: number; perIpPerMinute?: number; allowedOrigins?: string[]; authRateLimit?: boolean; clientIpHeader?: string } = {}): Promise<Harness> {
   const clock = { now: Date.parse("2026-12-07T12:00:00Z") };
   const now = () => clock.now;
   let pool: (SqlPool & { queries: string[] }) | null = null;
@@ -94,8 +94,8 @@ export async function harness(store: Store, options: { perUserPerMinute?: number
     repo = new MemoryRepository(() => tables.user as { id: string; email: string; kdf?: string }[], now);
   }
   const allowedOrigins = options.allowedOrigins ?? ["https://allowed.example"];
-  const auth = createAuth({ database, secret: SECRET, baseURL: BASE, trustedOrigins: allowedOrigins, rateLimit: false, rateLimitStorage: "memory" });
-  const { fetch } = createApp({ auth, repo, secret: SECRET, baseURL: BASE, allowedOrigins, now, perUserPerMinute: options.perUserPerMinute, perIpPerMinute: options.perIpPerMinute });
+  const auth = createAuth({ database, secret: SECRET, baseURL: BASE, trustedOrigins: allowedOrigins, rateLimit: options.authRateLimit ?? false, rateLimitStorage: "memory" });
+  const { fetch } = createApp({ auth, repo, secret: SECRET, baseURL: BASE, allowedOrigins, now, perUserPerMinute: options.perUserPerMinute, perIpPerMinute: options.perIpPerMinute, clientIpHeader: options.clientIpHeader });
   return { store, fetch, repo, pool, clock, close: async () => pool?.end() };
 }
 

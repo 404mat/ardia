@@ -17,7 +17,8 @@
     "voice-files": "the Talk to Me voice files a lab build names with ArdiaTalkToMeModels (the checked download later), copied into the app's private store before Phonon's Rust parsers read them",
     "voice-download": "the Talk to Me voice pack Android downloads from the pinned GitHub release address (or a lab build's ArdiaTalkToMeVoiceUrl), with every server it is redirected to, and the ZIP's entries",
     "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text",
-    "plugin-extension": "a plugin's bundled Chrome extension or its synthesized page-script extension, connecting to the plugin over the loopback bridge; its content scripts run beside pages a site controls"
+    "plugin-extension": "a plugin's bundled Chrome extension or its synthesized page-script extension, connecting to the plugin over the loopback bridge; its content scripts run beside pages a site controls",
+    "vault-client": "any client on the internet reaching the Cloud Vault service, which writes its own headers, forwarded hops and request bodies"
   },
   "customEvents": {
     "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -3097,6 +3098,19 @@
         "extras/plugins/cloud-vault/src/crypto.ts#export async function openItem(",
         "extras/plugins/cloud-vault/src/vault.ts#checkRollback(",
         "extras/plugins/cloud-vault/src/vault.ts#this.damaged.add("
+      ],
+      "detected": false
+    },
+    {
+      "id": "cloud-vault:service-requests",
+      "source": "vault-client",
+      "guard": "The Cloud Vault service trusts only the client address its proxy adds: the configured header (fly-client-ip on Hexclave, else the last x-forwarded-for hop) must parse as an IP, becomes the only x-forwarded-for value before Better Auth sees the request, and keys both the per-address limiter and Better Auth's sign-in limits, so a client that writes its own forwarded hops neither dodges a limit nor lands in a shared bucket; limiter buckets are capped, bodies over 2 MB are refused while streaming, every vault route needs a session and scopes each query to its user id, and prelogin answers an unknown email with stable decoy key settings",
+      "checks": [
+        "apps/vault/src/security.ts#export function clientIp(",
+        "apps/vault/src/security.ts#export function forwardedHeaders(",
+        "apps/vault/src/security.ts#private makeRoom(",
+        "apps/vault/src/security.ts#export async function bounded(",
+        "apps/vault/src/routes.ts#decoyKdf(deps.secret, email)"
       ],
       "detected": false
     }

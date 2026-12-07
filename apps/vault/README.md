@@ -34,6 +34,8 @@ pnpm -C apps/vault start
 Migrations also run on start (set `VAULT_MIGRATE_ON_START=0` to skip). Instead of `DATABASE_URL` you can set
 `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE`. `VAULT_ALLOWED_ORIGINS` is a comma-separated
 CORS allow-list (empty by default; the plugin doesn't need CORS). `VAULT_DB_POOL` sets the pool size.
+`VAULT_CLIENT_IP_HEADER` names the header your proxy sets to the client's address (default `x-forwarded-for`,
+of which only the last hop, the one your proxy added, counts); rate limits and Better Auth both key on it.
 
 Then install the plugin (copy `extras/plugins/cloud-vault` to `~/.config/ardia/plugins/cloud-vault`), turn it
 on, and enter `http://localhost:3000` as the server on its sign-in screen. Only loopback addresses may use http.

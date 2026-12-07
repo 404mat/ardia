@@ -14,7 +14,8 @@
   const visible = (input) => {
     const box = input.getBoundingClientRect();
     const style = getComputedStyle(input);
-    return box.width > 0 && box.height > 0 && style.visibility !== "hidden" && style.display !== "none" && !input.disabled && !input.readOnly;
+    const shown = typeof input.checkVisibility !== "function" || input.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true });
+    return shown && box.width > 1 && box.height > 1 && style.visibility !== "hidden" && style.display !== "none" && Number(style.opacity) > 0.1 && !input.disabled && !input.readOnly;
   };
 
   const passwordsIn = (scope) => [...scope.querySelectorAll("input[type=password]")].filter(visible);
