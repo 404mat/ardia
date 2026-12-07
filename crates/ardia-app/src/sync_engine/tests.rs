@@ -1178,3 +1178,32 @@ fn only_the_mac_defaults_to_an_icloud_drive_sync_folder() {
         assert!(!info.path.contains("com~apple~CloudDocs"));
     }
 }
+
+#[test]
+fn a_pending_drive_cleanup_shows_even_without_a_folder() {
+    use ardia_ui::sync_api::FolderInfo;
+    assert_eq!(super::folder_answer_with(None, false, false), None);
+    let cleanup = super::folder_answer_with(None, true, false).expect("a cleanup answer");
+    assert!(cleanup.drive_cleanup_pending && cleanup.path.is_empty() && !cleanup.exists);
+    let chosen = FolderInfo {
+        path: "/home/me/Dropbox/Ardia Sync".into(),
+        drive_cleanup_pending: true,
+        ..FolderInfo::default()
+    };
+    assert_eq!(
+        super::folder_answer_with(Some(chosen.clone()), true, false),
+        Some(chosen)
+    );
+    let machine = mac("Folder Answer");
+    let scratch = machine
+        .engine
+        .folder_answer(None)
+        .expect("the scratch default folder");
+    assert!(!scratch.path.is_empty() && !scratch.drive_cleanup_pending);
+    let stale = "Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync".to_owned();
+    let answered = machine
+        .engine
+        .folder_answer(Some(stale.clone()))
+        .expect("a folder");
+    assert_eq!(answered.path == stale, cfg!(target_os = "macos"));
+}

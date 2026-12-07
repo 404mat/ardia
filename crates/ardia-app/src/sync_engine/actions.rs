@@ -80,11 +80,7 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             engine.set_folder(&path);
             SyncAnswer::Done
         }
-        SyncAction::FolderInfo(path) => SyncAnswer::Folder(
-            ardia_ui::sync_api::chosen_folder(ardia_ui::platform_copy::PLATFORM, path)
-                .or_else(|| engine.default_folder_path())
-                .map(|path| engine.folder_info(Some(&path))),
-        ),
+        SyncAction::FolderInfo(path) => SyncAnswer::Folder(engine.folder_answer(path)),
         SyncAction::AddRemoteProfile(sync_id) => {
             SyncAnswer::Flag(engine.add_remote_profile(&sync_id).is_some())
         }
