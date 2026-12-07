@@ -922,9 +922,8 @@ fn wait_pump(
     socket.get_ref().wait_io(timeout, want_write);
 }
 
-#[cfg(not(unix))]
-fn wait_pump(
-    _socket: &Socket,
+#[cfg(any(not(unix), test))]
+fn wait_outgoing_slice(
     outgoing: &Receiver<Outgoing>,
     outbox: &mut Outbox,
     timeout: Duration,
@@ -935,6 +934,10 @@ fn wait_pump(
     } else {
         timeout
     };
+    if outbox.buffered.is_some() {
+        std::thread::park_timeout(slice);
+        return;
+    }
     match outgoing.recv_timeout(slice) {
         Ok(next) => outbox.buffered = Some(next),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -942,6 +945,17 @@ fn wait_pump(
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
     }
+}
+
+#[cfg(not(unix))]
+fn wait_pump(
+    _socket: &Socket,
+    outgoing: &Receiver<Outgoing>,
+    outbox: &mut Outbox,
+    timeout: Duration,
+    want_write: bool,
+) {
+    wait_outgoing_slice(outgoing, outbox, timeout, want_write);
 }
 
 fn run_socket_pump(
@@ -1640,6 +1654,7 @@ mod tests {
     struct Gate {
         open: Arc<AtomicBool>,
         written: Arc<AtomicUsize>,
+        bytes: Arc<Mutex<Vec<u8>>>,
     }
 
     impl Read for Gate {
@@ -1654,6 +1669,7 @@ mod tests {
                 return Err(std::io::ErrorKind::WouldBlock.into());
             }
             self.written.fetch_add(buf.len(), Ordering::AcqRel);
+            self.bytes.lock().extend_from_slice(buf);
             Ok(buf.len())
         }
 
@@ -1882,11 +1898,74 @@ mod tests {
     }
 
     #[test]
+    fn wait_outgoing_slice_never_overwrites_a_buffered_message_under_backpressure() {
+        let gate = Gate::default();
+        let mut socket = tungstenite::WebSocket::from_raw_socket(
+            gate.clone(),
+            tungstenite::protocol::Role::Client,
+            Some(socket_config()),
+        );
+        let (outgoing, incoming) = channel();
+        let queued = AtomicUsize::new(0);
+        let big = "x".repeat(MAX_WS_SEND_MESSAGE_BYTES);
+        let big_charge = Outgoing::Text(big.clone()).charge();
+        for _ in 0..3 {
+            queued.fetch_add(big_charge, Ordering::AcqRel);
+            outgoing.send(Outgoing::Text(big.clone())).unwrap();
+        }
+        let mut outbox = Outbox::default();
+        let control = SocketControl::default();
+        assert_eq!(
+            send_outgoing(&mut socket, 11, &incoming, &queued, &mut outbox, &control),
+            None
+        );
+        assert!(outbox.pending.is_some());
+
+        for label in ["first", "second"] {
+            let msg = Outgoing::Text(label.into());
+            queued.fetch_add(msg.charge(), Ordering::AcqRel);
+            outgoing.send(msg).unwrap();
+        }
+        wait_outgoing_slice(&incoming, &mut outbox, Duration::from_millis(5), true);
+        wait_outgoing_slice(&incoming, &mut outbox, Duration::from_millis(5), true);
+        assert!(matches!(outbox.buffered, Some(Outgoing::Text(ref t)) if t == "first"));
+
+        gate.open.store(true, Ordering::Release);
+        for _ in 0..6 {
+            assert_eq!(
+                send_outgoing(&mut socket, 11, &incoming, &queued, &mut outbox, &control),
+                None
+            );
+        }
+        assert!(outbox.pending.is_none());
+        assert!(outbox.buffered.is_none());
+        assert!(!outbox.needs_flush);
+        assert_eq!(queued.load(Ordering::Acquire), 0);
+
+        let captured = gate.bytes.lock().clone();
+        let mut server = tungstenite::WebSocket::from_raw_socket(
+            std::io::Cursor::new(captured),
+            tungstenite::protocol::Role::Server,
+            Some(socket_config()),
+        );
+        let mut texts = Vec::new();
+        while let Ok(frame) = server.read() {
+            if let tungstenite::Message::Text(text) = frame {
+                texts.push(text.to_string());
+            }
+        }
+        assert_eq!(texts.len(), 5);
+        assert_eq!(texts[3], "first");
+        assert_eq!(texts[4], "second");
+    }
+
+    #[test]
     fn closing_an_in_flight_write_exits_at_the_deadline_with_code_1000() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let stop = Arc::new(AtomicBool::new(false));
         let draining = Arc::clone(&stop);
+        let (seen_tx, seen_rx) = std::sync::mpsc::sync_channel(1);
         let server = std::thread::spawn(move || {
             let Ok((stream, _)) = listener.accept() else {
                 return;
@@ -1897,10 +1976,17 @@ mod tests {
             let mut raw = ws.into_inner();
             let _ = raw.set_read_timeout(Some(Duration::from_millis(50)));
             let mut byte = [0u8; 1];
+            let mut notified = false;
             while !draining.load(Ordering::Acquire) {
                 match raw.read(&mut byte) {
                     Ok(0) => return,
-                    Ok(_) => std::thread::sleep(Duration::from_millis(25)),
+                    Ok(_) => {
+                        if !notified {
+                            let _ = seen_tx.try_send(());
+                            notified = true;
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
                     Err(error)
                         if matches!(
                             error.kind(),
@@ -1936,10 +2022,11 @@ mod tests {
         ready.store(true, Ordering::Release);
         let payload = "w".repeat(MAX_WS_SEND_MESSAGE_BYTES);
         let charge = Outgoing::Text(payload.clone()).charge();
-        for _ in 0..8 {
+        for _ in 0..24 {
             live_queued.fetch_add(charge, Ordering::AcqRel);
             tx.send(Outgoing::Text(payload.clone())).unwrap();
         }
+        let initial_queued = live_queued.load(Ordering::Acquire);
         let worker = {
             let kept = Arc::clone(&live);
             let control = Arc::clone(&live_control);
@@ -1959,9 +2046,23 @@ mod tests {
                 outcome
             })
         };
-        std::thread::sleep(Duration::from_millis(40));
+        seen_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server started reading the in-flight write");
+        let wait_started = Instant::now();
+        while live_queued.load(Ordering::Acquire) == initial_queued
+            && wait_started.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let remaining = live_queued.load(Ordering::Acquire);
+        assert!(
+            remaining > 0 && remaining < initial_queued,
+            "write should be stalled mid-burst under backpressure (remaining={remaining}, initial={initial_queued})"
+        );
+        let budget = Duration::from_millis(200);
         let closing_at = Instant::now();
-        assert!(live.close_one_within(live_id, Duration::from_millis(150)));
+        assert!(live.close_one_within(live_id, budget));
         let outcome = worker.join().unwrap();
         let elapsed = closing_at.elapsed();
         stop.store(true, Ordering::Release);
@@ -1969,8 +2070,8 @@ mod tests {
         assert_eq!(outcome, json!({ "id": live_id, "code": 1000 }));
         assert!(!live.holds(live_id), "worker released its own slot");
         assert!(
-            elapsed < Duration::from_secs(2),
-            "slow-draining write kept close worker alive for {elapsed:?}"
+            elapsed < budget * 4,
+            "slow-draining write kept close worker alive for {elapsed:?} (budget {budget:?})"
         );
     }
 
