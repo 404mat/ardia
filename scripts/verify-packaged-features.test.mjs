@@ -14,6 +14,7 @@ import {
   UBO_ID,
   checkExtensionsPage,
   classify,
+  gapOf,
   connectControl,
   connectFirst,
   controlEndpoints,
@@ -97,9 +98,9 @@ test("hostPlatform maps Node's platform names", () => {
 test("every known gap names a real check and an issue", () => {
   const ids = CHECKS.map((check) => check.id);
   for (const [platform, gaps] of Object.entries(KNOWN_GAPS)) {
-    for (const [id, issue] of Object.entries(gaps)) {
+    for (const [id, entry] of Object.entries(gaps)) {
       assert.ok(ids.includes(id), `${platform} lists unknown check ${id}`);
-      assert.match(issue, /^#\d+$/, `${platform} ${id} names no issue`);
+      assert.match(gapOf(entry).issue, /^#\d+$/, `${platform} ${id} names no issue`);
     }
   }
   assert.deepEqual(KNOWN_GAPS.macos, {}, "macOS ships every feature, so it enforces every check");
@@ -141,17 +142,17 @@ test("judgeUpdates fails a build that would say updates aren't set up", () => {
   assert.match(judgeUpdates(SET_UP, configured, "0.4.0").detail, /expected 0\.4\.0/);
   assert.match(judgeUpdates({ ...SET_UP, version: "" }, configured).detail, /no version/);
   assert.match(judgeUpdates({ ...SET_UP, channel: "beta" }, configured).detail, /channel "beta"/);
-  assert.equal(judgeUpdates(undefined, configured).symptom, false);
+  assert.equal(judgeUpdates(undefined, configured).symptom, null);
   const brokenBackend = judgeUpdates({ ...SET_UP, backendAvailable: false, buildNotSetUp: NOT_SET_UP }, configured);
   assert.equal(brokenBackend.ok, false, "a build with a feed whose Sparkle or Windows backend can't load fails");
   assert.match(brokenBackend.detail, /backend doesn't load/);
   const neverStarted = judgeUpdates({ started: false, buildConfigured: true, backendAvailable: true }, configured);
-  assert.deepEqual([neverStarted.ok, neverStarted.symptom], [false, false]);
-  assert.equal(judgeUpdates(NOT_CONFIGURED, configured).symptom, true);
+  assert.deepEqual([neverStarted.ok, neverStarted.symptom], [false, null]);
+  assert.equal(judgeUpdates(NOT_CONFIGURED, configured).symptom, "not-set-up");
   const versionOnly = judgeUpdates(SET_UP, configured, "9.9.9");
-  assert.deepEqual([versionOnly.ok, versionOnly.symptom], [false, false], "a version mismatch on a working updater is never the known gap");
+  assert.deepEqual([versionOnly.ok, versionOnly.symptom], [false, null], "a version mismatch on a working updater is never the known gap");
   const failedStart = judgeUpdates({ ...SET_UP, backendStart: "failed" }, configured);
-  assert.deepEqual([failedStart.ok, failedStart.symptom], [false, true]);
+  assert.deepEqual([failedStart.ok, failedStart.symptom], [false, "not-set-up"]);
   assert.match(failedStart.detail, /failed to start/);
 });
 
@@ -159,12 +160,12 @@ test("a platform that never starts its updater is judged from the build, as Sett
   const configured = { expect: "configured", why: "Linux packages" };
   const linux = { started: false, startsOnLaunch: false, buildConfigured: false, backendAvailable: false, backendStart: null, buildNotSetUp: NOT_SET_UP };
   const gap = judgeUpdates(linux, configured);
-  assert.deepEqual([gap.ok, gap.symptom], [false, true], "Linux's not-set-up Updates is the observed #7143 symptom");
+  assert.deepEqual([gap.ok, gap.symptom], [false, "not-set-up"], "Linux's not-set-up Updates is the observed #7143 symptom");
   assert.match(gap.detail, /never starts an updater/);
   const fixed = judgeUpdates({ ...linux, buildConfigured: true, backendAvailable: true, buildNotSetUp: null }, configured);
   assert.equal(fixed.ok, true, "once Linux carries a working updater the check passes, and its known gap turns XPASS");
   const starting = judgeUpdates({ ...linux, startsOnLaunch: true, buildNotSetUp: undefined }, configured);
-  assert.deepEqual([starting.ok, starting.symptom], [false, false], "an updater that should have started but didn't is a FAIL");
+  assert.deepEqual([starting.ok, starting.symptom], [false, null], "an updater that should have started but didn't is a FAIL");
 });
 
 test("judgeBlockerSettings fails whenever Settings would grey out Content Blocking", () => {
@@ -189,9 +190,9 @@ test("the extensions checks need uBlock Origin loaded and a finished, rendered e
   assert.equal(judgeExtensionsList([], [UBO_TARGET]).ok, true, "the component uBlock Origin runs though extensions.list leaves it out");
   assert.match(judgeExtensionsList([], [UBO_TARGET]).detail, /built-in component extension/);
   const empty = judgeExtensionsList([], []);
-  assert.deepEqual([empty.ok, empty.symptom], [false, true], "an empty list with no uBlock Origin never passes");
+  assert.deepEqual([empty.ok, empty.symptom], [false, "ubo-missing"], "an empty list with no uBlock Origin never passes");
   assert.equal(judgeExtensionsList([{ id: "a", name: "Dark Reader", enabled: true }], []).ok, false);
-  assert.equal(judgeExtensionsList({ error: "x" }).symptom, false);
+  assert.equal(judgeExtensionsList({ error: "x" }).symptom, null);
   const rendered = { url: "chrome://extensions/", title: "Extensions", readyState: "complete", manager: true, items: 0, textLength: 120, errorPage: false };
   assert.equal(judgeExtensionsPage(rendered).ok, true);
   assert.equal(judgeExtensionsPage({ ...rendered, manager: false }).ok, false);
@@ -199,17 +200,17 @@ test("the extensions checks need uBlock Origin loaded and a finished, rendered e
   assert.equal(judgeExtensionsPage({ ...rendered, url: "chrome-error://chromewebdata/", errorPage: true }).ok, false);
   assert.equal(judgeExtensionsPage({ ...rendered, url: "about:blank" }).ok, false);
   const loading = judgeExtensionsPage({ ...rendered, readyState: "loading" });
-  assert.deepEqual([loading.ok, loading.symptom], [false, false], "a page still loading never passes and is never the known gap");
-  assert.equal(judgeExtensionsPage({ ...rendered, manager: false }).symptom, true);
-  assert.equal(judgeExtensionsPage(null).symptom, false);
+  assert.deepEqual([loading.ok, loading.symptom], [false, null], "a page still loading never passes and is never the known gap");
+  assert.equal(judgeExtensionsPage({ ...rendered, manager: false }).symptom, "not-rendered");
+  assert.equal(judgeExtensionsPage(null).symptom, null);
 });
 
 test("known gaps turn a failure showing the known symptom into XFAIL, never an unanswered probe, and a pass into an XPASS", () => {
   const results = [
-    { id: "copy.platform", status: "FAIL", symptom: true, detail: "iCloud" },
-    { id: "extensions.page", status: "PASS", symptom: true, detail: "rendered" },
-    { id: "adblock.blocks", status: "FAIL", symptom: true, detail: "not blocked" },
-    { id: "updates.configured", status: "FAIL", symptom: false, detail: "features.status got no answer within 20 s" },
+    { id: "copy.platform", status: "FAIL", symptom: "wrong-platform", detail: "iCloud" },
+    { id: "extensions.page", status: "PASS", symptom: null, detail: "rendered" },
+    { id: "adblock.blocks", status: "FAIL", symptom: "not-blocked", detail: "not blocked" },
+    { id: "updates.configured", status: "FAIL", symptom: null, detail: "features.status got no answer within 20 s" },
   ];
   const classified = classify(results, { "copy.platform": "#7450", "extensions.page": "#7451", "updates.configured": "#7143" });
   assert.deepEqual(classified.map((result) => result.status), ["XFAIL", "XPASS", "FAIL", "FAIL"]);
@@ -218,7 +219,22 @@ test("known gaps turn a failure showing the known symptom into XFAIL, never an u
   assert.deepEqual(failed(classified).map((result) => result.id), ["extensions.page", "adblock.blocks", "updates.configured"]);
   assert.deepEqual(knownGaps("windows", { enforceAll: true }), {});
   assert.deepEqual(knownGaps("macos", { extra: ["extensions.page"] }), { "extensions.page": "--known" });
-  assert.equal(knownGaps("windows")["copy.platform"], "#7450");
+  assert.equal(gapOf(knownGaps("windows")["copy.platform"]).issue, "#7450");
+});
+
+test("a known gap that names its symptom excuses only that symptom", () => {
+  const gaps = { "adblock.blocks": { issue: "#7376", symptom: "ubo-missing" }, "adblock.settings": { issue: "#7376", symptom: "blocker-unavailable" } };
+  const missing = classify([{ id: "adblock.blocks", status: "FAIL", symptom: "ubo-missing", detail: "no uBO" }], gaps);
+  assert.equal(missing[0].status, "XFAIL");
+  const notBlocked = classify([{ id: "adblock.blocks", status: "FAIL", symptom: "not-blocked", detail: "ready but the ad loaded" }], gaps);
+  assert.equal(notBlocked[0].status, "FAIL", "an ad that loads after uBlock Origin reported ready isn't #7376");
+  assert.match(notBlocked[0].detail, /not the known gap #7376's symptom \(ubo-missing\)/);
+  const off = classify([{ id: "adblock.settings", status: "FAIL", symptom: "blocker-off", detail: "off" }], gaps);
+  assert.equal(off[0].status, "FAIL");
+  assert.equal(judgeBlockerSettings({ ...READY_BLOCKER, ready: false, error: "unavailable" }).symptom, "blocker-unavailable");
+  assert.equal(judgeBlockerSettings({ ...READY_BLOCKER, enabled: false }).symptom, "blocker-off");
+  assert.deepEqual(gapOf("#7450"), { issue: "#7450", symptom: null });
+  assert.deepEqual(gapOf(KNOWN_GAPS.linux["adblock.blocks"]), { issue: "#7376", symptom: "ubo-missing" });
 });
 
 test("markdown lists every check and says what is enforced", () => {
@@ -516,12 +532,16 @@ test("runFeatureChecks writes a report from features.status and extensions.list"
 
 test("a missing uBlock Origin is the known symptom only when DevTools answered", () => {
   const missing = judgeUboMissing({ ok: true, browser: "Chrome/140" }, [], "uBlock Origin wasn't ready within 90 s");
-  assert.deepEqual([missing.ok, missing.symptom], [false, true]);
-  assert.match(missing.detail, /isn't a loaded extension/);
+  assert.deepEqual([missing.ok, missing.symptom], [false, "ubo-missing"]);
+  assert.match(missing.detail, /listed 0 targets, none of them uBlock Origin/);
   const unreachable = judgeUboMissing({ ok: false, error: "ECONNREFUSED" }, [], "uBlock Origin wasn't ready within 90 s");
-  assert.deepEqual([unreachable.ok, unreachable.symptom], [false, false]);
+  assert.deepEqual([unreachable.ok, unreachable.symptom], [false, null]);
+  for (const broken of [{ error: "ECONNRESET" }, null, { targets: [] }]) {
+    const listFailed = judgeUboMissing({ ok: true, browser: "Chrome/140" }, broken, "uBlock Origin wasn't ready within 90 s");
+    assert.deepEqual([listFailed.ok, listFailed.symptom], [false, null], `a /json/list answer of ${JSON.stringify(broken)} never proves uBlock Origin is missing`);
+  }
   const notReady = judgeUboMissing({ ok: true, browser: "Chrome/140" }, [UBO_TARGET], "uBlock Origin wasn't ready within 90 s");
-  assert.deepEqual([notReady.ok, notReady.symptom], [false, false], "a loaded uBlock Origin that never readies isn't #7376");
+  assert.deepEqual([notReady.ok, notReady.symptom], [false, null], "a loaded uBlock Origin that never readies isn't #7376");
 });
 
 function frame(text) {
@@ -597,7 +617,7 @@ test("a connected DevTools page that stops answering Runtime.evaluate can't hold
     const took = Date.now() - started;
     assert.ok(devtools.seen.includes("Runtime.evaluate"), `the probe reached the page (${devtools.seen.join(", ")})`);
     assert.ok(took < 4000, `took ${took} ms, past the 1.5 s budget`);
-    assert.deepEqual([verdict.ok, verdict.symptom], [false, false]);
+    assert.deepEqual([verdict.ok, verdict.symptom], [false, null]);
   } finally {
     await devtools.close();
     rmSync(out, { recursive: true, force: true });
@@ -610,7 +630,7 @@ test("the extensions page probe ends at the shared deadline with no extra floor"
   try {
     const report = await runFeatureChecks({ control: { call: async () => [] }, cdpPort: 1, platform: "macos", out, only: ["extensions.page"], timeoutSeconds: 0.08 });
     assert.equal(report.results[0].status, "FAIL");
-    assert.equal(report.results[0].symptom, false, "no DevTools is never the known symptom");
+    assert.equal(report.results[0].symptom, null, "no DevTools is never the known symptom");
     assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
   } finally {
     rmSync(out, { recursive: true, force: true });

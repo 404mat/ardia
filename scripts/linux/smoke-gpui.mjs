@@ -1814,8 +1814,8 @@ export async function runSmoke(options) {
         known: options.featuresKnown,
       });
       for (const result of report.results) results.push(`${result.status.padEnd(5)} feature ${result.id}: ${result.detail}`);
+      if (exitInfo || !report.ok) process.stderr.write(featuresMarkdown(report));
       if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}, signal=${exitInfo.signal}) during the packaged feature checks`);
-      if (!report.ok) process.stderr.write(featuresMarkdown(report));
       if (!report.ok) throw new Error(`packaged feature checks failed: ${failedFeatures(report.results).map((result) => result.id).join(", ")} (features/features.md)`);
     }
 

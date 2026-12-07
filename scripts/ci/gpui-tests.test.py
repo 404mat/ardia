@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import re
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -776,6 +777,32 @@ class CacheTimeTest(unittest.TestCase):
                 self.assertEqual(cache.restore_times("commit", receipt), 1)
             self.assertEqual(source.stat().st_mtime_ns, restored)
             self.assertEqual(target.stat().st_mtime_ns, original_target_time)
+
+
+class CacheTimeAgreementTest(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("gpui_cache_times", Path(__file__).with_name("gpui-cache-times.py"))
+        self.cache = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.cache)
+
+    def test_a_source_keeps_a_cached_time_only_when_every_target_dir_built_the_same_blob(self):
+        pr_target = {"a.rs": ["pr blob", 300], "b.rs": ["same", 500], "c.rs": ["same", 100]}
+        main_clippy = {"a.rs": ["main blob", 900], "b.rs": ["same", 200], "d.rs": ["only here", 50]}
+        self.assertEqual(self.cache.agreed_times([pr_target, main_clippy]), {"b.rs": ["same", 200]})
+        self.assertEqual(self.cache.agreed_times([pr_target]), pr_target)
+        self.assertEqual(self.cache.agreed_times([]), {})
+
+    def test_a_missing_receipt_restores_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            present = Path(directory) / "present.json"
+            present.write_text('{"a.rs": ["blob", 1]}')
+            missing = Path(directory) / "missing.json"
+            with patch.object(self.cache, "restore_times") as restore, \
+                 patch.object(sys, "argv", ["gpui-cache-times.py", "restore", "commit", str(present), str(missing)]), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                self.cache.main()
+            restore.assert_not_called()
+            self.assertIn("Restored no timestamps", out.getvalue())
 
 
 class ScopeTest(unittest.TestCase):

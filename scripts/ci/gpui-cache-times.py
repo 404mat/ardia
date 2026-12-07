@@ -21,6 +21,17 @@ def tracked_entries(commit):
             yield os.fsdecode(path), metadata.decode()
 
 
+def agreed_times(receipts):
+    if not receipts:
+        return {}
+    agreed = {}
+    for path, first in receipts[0].items():
+        entries = [receipt.get(path) for receipt in receipts]
+        if all(entry and entry[0] == first[0] for entry in entries):
+            agreed[path] = [first[0], min(entry[1] for entry in entries)]
+    return agreed
+
+
 def restore_times(commit, cached):
     supports_symlinks = os.utime in os.supports_follow_symlinks
     count = 0
@@ -43,13 +54,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("restore", "record"))
     parser.add_argument("commit")
-    parser.add_argument("receipt", type=Path)
+    parser.add_argument("receipt", type=Path, nargs="+")
     args = parser.parse_args()
     if args.command == "restore":
-        if args.receipt.is_file():
-            count = restore_times(args.commit, json.loads(args.receipt.read_text()))
+        if all(receipt.is_file() for receipt in args.receipt):
+            agreed = agreed_times([json.loads(receipt.read_text()) for receipt in args.receipt])
+            count = restore_times(args.commit, agreed)
             print(f"Restored timestamps for {count} unchanged paths")
+        else:
+            missing = ", ".join(str(receipt) for receipt in args.receipt if not receipt.is_file())
+            print(f"Restored no timestamps: no receipt at {missing}")
     else:
+        if len(args.receipt) != 1:
+            parser.error("record takes one receipt")
+        args.receipt = args.receipt[0]
         recorded = {path: [identity, os.lstat(path).st_mtime_ns]
                     for path, identity in tracked_entries(args.commit)}
         args.receipt.write_text(json.dumps(recorded, separators=(",", ":")))

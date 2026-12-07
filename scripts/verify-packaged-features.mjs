@@ -71,11 +71,11 @@ export const KNOWN_GAPS = {
     "extensions.page": "#7451",
   },
   linux: {
-    "adblock.settings": "#7376",
-    "adblock.blocks": "#7376",
+    "adblock.settings": { issue: "#7376", symptom: "blocker-unavailable" },
+    "adblock.blocks": { issue: "#7376", symptom: "ubo-missing" },
     "copy.platform": "#7450",
     "updates.configured": "#7143",
-    "extensions.listed": "#7376",
+    "extensions.listed": { issue: "#7376", symptom: "ubo-missing" },
   },
 };
 
@@ -193,7 +193,7 @@ export function updatesExpectation({ platform, app, expect = "auto", exists = ex
   return { expect: "off", why: "a portable Windows copy (no unins000.exe) doesn't update itself; installer-check verifies the installed copy" };
 }
 
-const unanswered = (detail) => ({ ok: false, symptom: false, detail });
+const unanswered = (detail) => ({ ok: false, symptom: null, detail });
 
 export function judgeUpdates(row, { expect, why }, expectedVersion = "") {
   if (!row || typeof row !== "object") return unanswered("features.status answered no updates row");
@@ -201,9 +201,9 @@ export function judgeUpdates(row, { expect, why }, expectedVersion = "") {
   if (!row.started && row.startsOnLaunch !== false) return unanswered(`the updater never started, so Settings › Updates has nothing to show (${build})`);
   const notSetUp = row.buildNotSetUp ? `Settings › Updates would say "${row.buildNotSetUp}"` : null;
   if (!row.started) {
-    if (expect === "configured" && notSetUp) return { ok: false, symptom: true, detail: `${notSetUp}: this platform never starts an updater (${build}; ${why})` };
-    if (expect === "off" && !notSetUp) return { ok: false, symptom: false, detail: `the build updates itself, but this copy was expected not to (${build}; ${why})` };
-    return { ok: true, symptom: false, detail: `this platform starts no updater at launch (${build}; ${why})` };
+    if (expect === "configured" && notSetUp) return { ok: false, symptom: "not-set-up", detail: `${notSetUp}: this platform never starts an updater (${build}; ${why})` };
+    if (expect === "off" && !notSetUp) return { ok: false, symptom: null, detail: `the build updates itself, but this copy was expected not to (${build}; ${why})` };
+    return { ok: true, symptom: null, detail: `this platform starts no updater at launch (${build}; ${why})` };
   }
   const symptoms = [];
   const problems = [];
@@ -220,24 +220,25 @@ export function judgeUpdates(row, { expect, why }, expectedVersion = "") {
   }
   const state = `version ${row.version || "?"}, ${row.channel || "?"} channel, ${build}, this instance ${row.configured ? "set up" : "not set up (scratch)"}`;
   const all = [...symptoms, ...problems];
-  if (!all.length) return { ok: true, symptom: false, detail: `${state}; ${why}` };
-  return { ok: false, symptom: symptoms.length > 0 && problems.length === 0, detail: `${all.join("; ")} (${state}; ${why})` };
+  if (!all.length) return { ok: true, symptom: null, detail: `${state}; ${why}` };
+  return { ok: false, symptom: symptoms.length > 0 && problems.length === 0 ? "not-set-up" : null, detail: `${all.join("; ")} (${state}; ${why})` };
 }
 
 export function judgeBlockerSettings(row) {
   if (!row || typeof row !== "object") return unanswered("features.status answered no adBlocker row");
   const state = `loaded=${row.loaded}, ready=${row.ready}, enabled=${row.enabled}, settingsAvailable=${row.settingsAvailable}, lists ${row.enabledLists}/${row.lists}${row.failedLists ? ` (${row.failedLists} failed)` : ""}, ${row.networkFilters} network and ${row.cosmeticFilters} cosmetic filters${row.error ? `, error: ${row.error}` : ""}`;
   const ok = row.loaded && row.ready && row.enabled && row.settingsAvailable && row.enabledLists > 0 && !row.error;
-  return { ok: Boolean(ok), symptom: !ok, detail: ok ? state : `Settings › Content Blocking would be greyed out or off (${state})` };
+  const symptom = ok ? null : row.loaded && (!row.ready || row.error) ? "blocker-unavailable" : "blocker-off";
+  return { ok: Boolean(ok), symptom, detail: ok ? state : `Settings › Content Blocking would be greyed out or off (${state})` };
 }
 
 export function judgeCopy(texts, platform) {
   if (!Array.isArray(texts) || !texts.length) return unanswered("features.status answered no Sync copy");
-  if (platform === "macos") return { ok: true, symptom: false, detail: `${texts.length} Sync sentences; macOS copy names iCloud Drive and this Mac by design` };
+  if (platform === "macos") return { ok: true, symptom: null, detail: `${texts.length} Sync sentences; macOS copy names iCloud Drive and this Mac by design` };
   const hits = wrongPlatformCopy(texts, platform);
-  if (!hits.length) return { ok: true, symptom: false, detail: `${texts.length} Sync sentences name no other platform` };
+  if (!hits.length) return { ok: true, symptom: null, detail: `${texts.length} Sync sentences name no other platform` };
   const found = [...new Set(hits.map((hit) => hit.needle))].map((needle) => `"${needle}"`).join(", ");
-  return { ok: false, symptom: true, detail: `Settings › Sync on ${platform} shows ${found}: ${[...new Set(hits.map((hit) => JSON.stringify(hit.text)))].slice(0, 4).join("; ")}` };
+  return { ok: false, symptom: "wrong-platform", detail: `Settings › Sync on ${platform} shows ${found}: ${[...new Set(hits.map((hit) => JSON.stringify(hit.text)))].slice(0, 4).join("; ")}` };
 }
 
 export function judgeExtensionsList(list, targets = []) {
@@ -247,26 +248,32 @@ export function judgeExtensionsList(list, targets = []) {
   const running = Array.isArray(targets) && targets.some((target) => String(target.url).startsWith(`chrome-extension://${UBO_ID}/`));
   const shown = `${list.length} listed${names.length ? `: ${names.join(", ")}` : ""}`;
   if (listed || running) {
-    return { ok: true, symptom: false, detail: `${shown}; uBlock Origin ${listed ? "listed" : "loaded as a built-in component extension (DevTools target), which extensions.list leaves out as chrome://extensions does"}` };
+    return { ok: true, symptom: null, detail: `${shown}; uBlock Origin ${listed ? "listed" : "loaded as a built-in component extension (DevTools target), which extensions.list leaves out as chrome://extensions does"}` };
   }
-  return { ok: false, symptom: true, detail: `${shown}; the built-in uBlock Origin is neither listed nor running, so no extension loaded` };
+  return { ok: false, symptom: "ubo-missing", detail: `${shown}; the built-in uBlock Origin is neither listed nor running, so no extension loaded` };
 }
 
 export function judgeExtensionsPage(probe) {
   if (!probe) return unanswered("chrome://extensions never answered DevTools");
   const state = `url ${probe.url}, readyState ${probe.readyState}, title ${JSON.stringify(probe.title)}, extensions-manager ${probe.manager ? "present" : "missing"}, ${probe.items} items, ${probe.textLength} characters`;
-  if (probe.readyState !== "complete" && !probe.errorPage) return { ok: false, symptom: false, detail: `chrome://extensions never finished loading (${state})` };
+  if (probe.readyState !== "complete" && !probe.errorPage) return { ok: false, symptom: null, detail: `chrome://extensions never finished loading (${state})` };
   const ok = /^chrome:\/\/extensions\/?/.test(probe.url) && probe.manager && probe.textLength > 0 && !probe.errorPage;
-  return { ok: Boolean(ok), symptom: !ok, detail: ok ? state : `chrome://extensions didn't render (${state}${probe.errorPage ? ", an error page" : ""})` };
+  return { ok: Boolean(ok), symptom: ok ? null : "not-rendered", detail: ok ? state : `chrome://extensions didn't render (${state}${probe.errorPage ? ", an error page" : ""})` };
+}
+
+export function gapOf(entry) {
+  if (!entry) return null;
+  return typeof entry === "string" ? { issue: entry, symptom: null } : { issue: entry.issue, symptom: entry.symptom ?? null };
 }
 
 export function classify(results, gaps) {
   return results.map((result) => {
-    const issue = gaps[result.id];
-    if (!issue || result.status === "SKIP") return result;
+    const gap = gapOf(gaps[result.id]);
+    if (!gap || result.status === "SKIP") return result;
+    const { issue } = gap;
     if (result.status === "PASS") return { ...result, status: "XPASS", issue, detail: `${result.detail}; passes now, so take ${result.id} out of KNOWN_GAPS (${issue})` };
-    if (result.status === "FAIL" && result.symptom) return { ...result, status: "XFAIL", issue };
-    return { ...result, detail: `${result.detail}; not the known gap ${issue}'s symptom, so it fails` };
+    if (result.status === "FAIL" && result.symptom && (!gap.symptom || gap.symptom === result.symptom)) return { ...result, status: "XFAIL", issue };
+    return { ...result, detail: `${result.detail}; not the known gap ${issue}'s symptom${gap.symptom ? ` (${gap.symptom})` : ""}, so it fails` };
   });
 }
 
@@ -284,7 +291,7 @@ export function markdown(report) {
     ...report.results.map((result) => `| ${result.id} | ${result.status}${result.issue ? ` (${result.issue})` : ""} | ${String(result.detail).replaceAll("|", "\\|").replaceAll("\n", " ")} |`),
     "",
     report.devtools ? `DevTools on the instance: ${report.devtools.ok ? `answered (${report.devtools.browser})` : `didn't answer (${report.devtools.error})`}.` : "",
-    `Enforced on ${report.platform}: ${enforced.join(", ") || "none"}. Known gaps: ${Object.entries(report.knownGaps).map(([id, issue]) => `${id} (${issue})`).join(", ") || "none"}.`,
+    `Enforced on ${report.platform}: ${enforced.join(", ") || "none"}. Known gaps: ${Object.entries(report.knownGaps).map(([id, entry]) => `${id} (${gapOf(entry).issue})`).join(", ") || "none"}.`,
     `${report.ok ? "All enforced checks passed" : "Failed"} in ${(report.elapsedMs / 1000).toFixed(1)} s.`,
   ];
   return `${lines.join("\n")}\n`;
@@ -514,20 +521,21 @@ export function uboTargets(targets) {
 
 export function judgeUboMissing(reach, targets, waited) {
   if (!reach.ok) return unanswered(`${waited}; DevTools didn't answer (${reach.error}), so uBlock Origin couldn't be looked for`);
+  if (!Array.isArray(targets)) return unanswered(`${waited}; DevTools answered but its target list didn't (${targets?.error ?? JSON.stringify(targets)?.slice(0, 120)}), so uBlock Origin couldn't be looked for`);
   const ubo = uboTargets(targets);
   if (ubo.length) return unanswered(`${waited}; uBlock Origin runs (${ubo.map((target) => target.type).join(", ")}) but never reported ready`);
-  return { ok: false, symptom: true, detail: `${waited}; DevTools answered (${reach.browser}) and uBlock Origin isn't a loaded extension` };
+  return { ok: false, symptom: "ubo-missing", detail: `${waited}; DevTools answered (${reach.browser}) and listed ${targets.length} targets, none of them uBlock Origin` };
 }
 
 async function checkBlocking({ cdpPort, fixture, out, deadline }) {
   let ready;
   try {
     const { uboReady } = await devtoolsLib();
-    ready = await uboReady(cdpPort, { seconds: left(deadline) / 1000, until: deadline });
+    const until = deadline - Math.min(5000, Math.max(0, deadline - Date.now()) / 4);
+    ready = await uboReady(cdpPort, { seconds: left(until) / 1000, until });
   } catch (error) {
-    const after = Date.now() + 5000;
-    const reach = await devtoolsReach(cdpPort, after);
-    const targets = reach.ok ? await cdpJson(cdpPort, "/json/list", after).catch(() => []) : [];
+    const reach = await devtoolsReach(cdpPort, deadline);
+    const targets = reach.ok ? await cdpJson(cdpPort, "/json/list", deadline).catch((problem) => ({ error: problem.cause?.code ?? problem.message })) : null;
     return judgeUboMissing(reach, targets, error.message);
   }
   return attempt(deadline, 1000, async () => {
@@ -547,10 +555,10 @@ async function checkBlocking({ cdpPort, fixture, out, deadline }) {
       const [own, ad] = answer ?? [];
       const blocked = failures.find((text) => /ERR_BLOCKED_BY_CLIENT/.test(text));
       if (own === "loaded" && ad === "failed" && blocked) {
-        return { ok: true, symptom: false, detail: `uBlock Origin ready (${ready}); the fixture's first-party request loaded and its ad request was blocked (${blocked})` };
+        return { ok: true, symptom: null, detail: `uBlock Origin ready (${ready}); the fixture's first-party request loaded and its ad request was blocked (${blocked})` };
       }
       const file = await screenshot(page.session, join(out, "features-adblock.blocks.png"), deadline);
-      return { ok: false, symptom: own === "loaded" && ad === "loaded", detail: `the ad request wasn't blocked (first-party ${own}, ad ${ad}, network failures: ${failures.join(", ") || "none"})`, screenshot: file };
+      return { ok: false, symptom: own === "loaded" && ad === "loaded" ? "not-blocked" : null, detail: `the ad request wasn't blocked (first-party ${own}, ad ${ad}, network failures: ${failures.join(", ") || "none"})`, screenshot: file };
     } finally {
       await page.close();
     }
@@ -603,7 +611,7 @@ async function checkExtensionsListed({ control, cdpPort, deadline }) {
   }, { timeoutMs: left(deadline), everyMs: 1000, settled: (value) => judgeExtensionsList(value.list, value.targets ?? []).ok });
   if (!seen.value) return unanswered(`extensions.list didn't answer: ${seen.error?.message ?? "no reply"}`);
   const verdict = judgeExtensionsList(seen.value.list, seen.value.targets ?? []);
-  if (!verdict.ok && seen.value.targets === null) return { ...verdict, symptom: false, detail: `${verdict.detail}; DevTools didn't answer, so a running uBlock Origin couldn't be seen` };
+  if (!verdict.ok && seen.value.targets === null) return { ...verdict, symptom: null, detail: `${verdict.detail}; DevTools didn't answer, so a running uBlock Origin couldn't be seen` };
   return verdict;
 }
 
@@ -653,7 +661,7 @@ export async function runFeatureChecks({ control, cdpPort, platform, out, app = 
     return {
       id,
       status: verdict.ok ? "PASS" : "FAIL",
-      symptom: Boolean(verdict.symptom),
+      symptom: verdict.symptom ?? null,
       detail: verdict.detail,
       ...(verdict.screenshot ? { screenshot: basename(verdict.screenshot) } : {}),
     };
