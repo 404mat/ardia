@@ -9054,6 +9054,10 @@ void StartLinuxHost() {
   });
   ardia::SetLinuxOpenUrlsSink(std::move(open_urls));
   ardia::desktop::Platform().InstallReauth();
+  ardia::InstallCliTabInterceptors();
+  ardiacore::InstallLinuxAgentPermissionPrompts();
+  g_ardia_will_create_subresource_url_loader_factory =
+      &ardia::MaybeProxyLeanURLLoaderFactory;
   if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();
@@ -9190,9 +9194,6 @@ void StartLinuxHost() {
     if (ShellHostView* host = MemberHost(browser)) host->OnDevToolsDockChanged(inspected, devtools);
   };
   DevToolsWindow::RegisterLinuxDevToolsLifecycle();
-  ardia::InstallCliTabInterceptors();
-  g_ardia_will_create_subresource_url_loader_factory =
-      &ardia::MaybeProxyLeanURLLoaderFactory;
   content::WebUIConfigMap::GetInstance().AddWebUIConfig(std::make_unique<ShellConfig>());
   g_ardia_keeps_window_without_tabs = [](const BrowserWindowInterface* browser) {
     if (!browser) return false;

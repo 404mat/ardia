@@ -76,14 +76,15 @@
  struct InitialFrameSinkParams {
    pending_remote<viz.mojom.CompositorFrameSink> initial_frame_sink;
    pending_receiver<viz.mojom.CompositorFrameSinkClient>
-@@ -105,6 +174,19 @@
+@@ -105,6 +174,20 @@
  
    ForceRedrawAndReportPresentation() => (bool presented);
  
 +  CaptureArdiaPageSnapshot(int32 excluded_script_id,
 +                           uint32 max_frames,
 +                           uint32 max_dom_nodes,
-+                           uint32 max_ax_nodes)
++                           uint32 max_ax_nodes,
++                           array<string> allowed_frame_tokens)
 +      => (ArdiaPageSnapshot? snapshot);
 +
 +  RunArdiaHitProbe(double x,
@@ -106,7 +107,7 @@
  #include "third_party/blink/public/platform/web_input_event_result.h"
  #include "third_party/blink/public/platform/web_text_input_type.h"
  #include "third_party/blink/public/web/web_lifecycle_update.h"
-@@ -248,6 +249,23 @@
+@@ -248,6 +249,24 @@
                                 const gfx::Point& location) {}
    virtual void BindInputTargetClient(
        mojo::PendingReceiver<viz::mojom::blink::InputTargetClient> receiver) {}
@@ -115,6 +116,7 @@
 +      uint32_t max_frames,
 +      uint32_t max_dom_nodes,
 +      uint32_t max_ax_nodes,
++      const Vector<String>& allowed_frame_tokens,
 +      mojom::blink::Widget::CaptureArdiaPageSnapshotCallback callback) {
 +    std::move(callback).Run(nullptr);
 +  }
@@ -132,7 +134,7 @@
  }  // namespace blink
 --- a/third_party/blink/renderer/platform/widget/widget_base.h
 +++ b/third_party/blink/renderer/platform/widget/widget_base.h
-@@ -165,6 +165,19 @@
+@@ -165,6 +165,20 @@
    void ForceRedrawAndReportPresentation(
        mojom::blink::Widget::ForceRedrawAndReportPresentationCallback callback)
        override;
@@ -141,6 +143,7 @@
 +      uint32_t max_frames,
 +      uint32_t max_dom_nodes,
 +      uint32_t max_ax_nodes,
++      const Vector<String>& allowed_frame_tokens,
 +      mojom::blink::Widget::CaptureArdiaPageSnapshotCallback callback) override;
 +  void RunArdiaHitProbe(
 +      double x,
@@ -154,7 +157,7 @@
    void UpdateScreenRects(const gfx::Rect& widget_screen_rect,
 --- a/third_party/blink/renderer/platform/widget/widget_base.cc
 +++ b/third_party/blink/renderer/platform/widget/widget_base.cc
-@@ -486,6 +486,28 @@
+@@ -486,6 +486,29 @@
    client_->ScheduleAnimationForWebTests();
  }
  
@@ -163,10 +166,11 @@
 +    uint32_t max_frames,
 +    uint32_t max_dom_nodes,
 +    uint32_t max_ax_nodes,
++    const Vector<String>& allowed_frame_tokens,
 +    mojom::blink::Widget::CaptureArdiaPageSnapshotCallback callback) {
 +  client_->CaptureArdiaPageSnapshot(excluded_script_id, max_frames,
 +                                    max_dom_nodes, max_ax_nodes,
-+                                    std::move(callback));
++                                    allowed_frame_tokens, std::move(callback));
 +}
 +
 +void WidgetBase::RunArdiaHitProbe(
@@ -185,7 +189,7 @@
      mojo::PendingRemote<mojom::blink::WidgetInputHandlerHost> host,
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
-@@ -520,6 +520,19 @@
+@@ -520,6 +520,20 @@
        const cc::CompositorCommitData& commit_data) override;
    void ShowContextMenu(ui::mojom::blink::MenuSourceType source_type,
                         const gfx::Point& location) override;
@@ -194,6 +198,7 @@
 +      uint32_t max_frames,
 +      uint32_t max_dom_nodes,
 +      uint32_t max_ax_nodes,
++      const Vector<String>& allowed_frame_tokens,
 +      mojom::blink::Widget::CaptureArdiaPageSnapshotCallback callback) override;
 +  void RunArdiaHitProbe(
 +      double x,
@@ -242,7 +247,7 @@
  #include "third_party/blink/renderer/core/dom/focus_params.h"
  #include "third_party/blink/renderer/core/dom/layout_tree_builder_traversal.h"
  #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
-@@ -124,8 +134,22 @@
+@@ -124,8 +134,25 @@
  #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
  #include "third_party/blink/renderer/core/html/forms/text_control_element.h"
  #include "third_party/blink/renderer/core/html/html_element.h"
@@ -257,7 +262,10 @@
 +#include "third_party/blink/renderer/core/layout/hit_test_result.h"
 +#include "third_party/blink/renderer/core/layout/layout_view.h"
 +#include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
 +#include "third_party/blink/renderer/platform/wtf/hash_map.h"
++#include "third_party/blink/renderer/platform/wtf/hash_set.h"
++#include "third_party/blink/renderer/platform/wtf/text/ascii_ctype.h"
 +#include "ui/accessibility/ax_enums.mojom-blink.h"
 +#include "ui/accessibility/ax_mode.h"
 +#include "ui/accessibility/ax_node_data.h"
@@ -265,7 +273,7 @@
  #include "third_party/blink/renderer/core/html/plugin_document.h"
  #include "third_party/blink/renderer/core/input/context_menu_allowed_scope.h"
  #include "third_party/blink/renderer/core/input/event_handler.h"
-@@ -6295,4 +6319,506 @@
+@@ -6295,4 +6322,552 @@
  
  #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
  
@@ -275,19 +283,19 @@
 +  if (value.empty()) {
 +    return false;
 +  }
-+  String lowered = value.LowerASCII();
++  String lowered = value.ToAsciiLower();
 +  wtf_size_t pos = 0;
 +  while (pos < lowered.length()) {
-+    while (pos < lowered.length() && IsASCIISpace(lowered[pos])) {
++    while (pos < lowered.length() && IsAsciiSpace(lowered[pos])) {
 +      ++pos;
 +    }
 +    wtf_size_t start = pos;
-+    while (pos < lowered.length() && !IsASCIISpace(lowered[pos])) {
++    while (pos < lowered.length() && !IsAsciiSpace(lowered[pos])) {
 +      ++pos;
 +    }
 +    if (pos > start) {
-+      String token = lowered.Substring(start, pos - start);
-+      if (token.StartsWith("cc-") || token == "one-time-code" ||
++      String token = lowered.substr(start, pos - start);
++      if (token.starts_with("cc-") || token == "one-time-code" ||
 +          token == "current-password" || token == "new-password") {
 +        return true;
 +      }
@@ -298,6 +306,7 @@
 +
 +bool ArdiaHasNonExcludedListener(EventTarget& target,
 +                                 const AtomicString& type,
++                                 v8::Isolate* isolate,
 +                                 int32_t excluded_script_id,
 +                                 bool* saw_any_listener) {
 +  EventListenerVector* listeners = target.GetEventListeners(type);
@@ -309,9 +318,18 @@
 +  }
 +  for (const auto& registration : *listeners) {
 +    auto* js = DynamicTo<JSEventListener>(registration->Callback());
-+    if (!js || excluded_script_id < 0) {
++    if (!js) {
 +      return true;
 +    }
++    const DOMWrapperWorld& world = js->GetWorldForInspector();
++    if (world.IsIsolatedWorld() &&
++        world.NonMainWorldHumanReadableName() == "Ardia") {
++      continue;
++    }
++    if (!world.IsMainWorld() || excluded_script_id < 0 || !isolate) {
++      return true;
++    }
++    v8::HandleScope handle_scope(isolate);
 +    v8::Local<v8::Value> callback = js->GetListenerObject(target);
 +    if (callback.IsEmpty() || !callback->IsFunction()) {
 +      return true;
@@ -323,12 +341,11 @@
 +  return false;
 +}
 +
-+bool ArdiaNodeIsClickable(Node& node, int32_t excluded_script_id) {
++bool ArdiaNodeIsClickable(Node& node,
++                          v8::Isolate* isolate,
++                          int32_t excluded_script_id) {
 +  if (!node.WillRespondToMouseClickEvents()) {
 +    return false;
-+  }
-+  if (excluded_script_id < 0) {
-+    return true;
 +  }
 +  const AtomicString* click_types[] = {
 +      &event_type_names::kClick,       &event_type_names::kAuxclick,
@@ -339,7 +356,7 @@
 +  };
 +  bool saw_any = false;
 +  for (const AtomicString* type : click_types) {
-+    if (ArdiaHasNonExcludedListener(node, *type, excluded_script_id,
++    if (ArdiaHasNonExcludedListener(node, *type, isolate, excluded_script_id,
 +                                    &saw_any)) {
 +      return true;
 +    }
@@ -388,6 +405,7 @@
 +    uint32_t max_frames,
 +    uint32_t max_dom_nodes,
 +    uint32_t max_ax_nodes,
++    const Vector<String>& allowed_frame_tokens,
 +    mojom::blink::Widget::CaptureArdiaPageSnapshotCallback callback) {
 +  if (!LocalRootImpl() || !LocalRootImpl()->GetFrame() ||
 +      !LocalRootImpl()->GetFrame()->GetDocument()) {
@@ -410,6 +428,14 @@
 +    }
 +  }
 +
++  HashSet<String> allowed;
++  for (const String& token : allowed_frame_tokens) {
++    if (!token.empty()) {
++      allowed.insert(token);
++    }
++  }
++  const bool filter_frames = !allowed.empty();
++
 +  const uint32_t frame_limit = max_frames > 0 ? max_frames : 24;
 +  const uint32_t dom_limit = max_dom_nodes > 0 ? max_dom_nodes : 500000;
 +  const uint32_t ax_limit = max_ax_nodes > 0 ? max_ax_nodes : 300000;
@@ -424,12 +450,16 @@
 +      snapshot->frames_truncated = true;
 +      break;
 +    }
++    const String current_token = IdentifiersFactory::FrameId(current);
++    if (filter_frames && !allowed.Contains(current_token)) {
++      continue;
++    }
 +    frames.push_back(current);
 +    HeapVector<Member<LocalFrame>> children;
 +    for (Frame* child = current->Tree().FirstChild(); child;
 +         child = child->Tree().NextSibling()) {
 +      auto* local_child = DynamicTo<LocalFrame>(child);
-+      if (local_child && local_child->LocalFrameRoot() == root_frame) {
++      if (local_child && &local_child->LocalFrameRoot() == root_frame) {
 +        children.push_back(local_child);
 +      }
 +    }
@@ -446,6 +476,12 @@
 +      continue;
 +    }
 +    doc->UpdateStyleAndLayout(DocumentUpdateReason::kInspector);
++    v8::Isolate* isolate =
++        frame->DomWindow() ? frame->DomWindow()->GetIsolate() : nullptr;
++    const int32_t frame_excluded_script_id =
++        (frame == root_frame && root_frame->IsOutermostMainFrame())
++            ? excluded_script_id
++            : -1;
 +
 +    auto frame_snap = mojom::blink::ArdiaFrameSnapshot::New();
 +    frame_snap->frame_token = IdentifiersFactory::FrameId(frame);
@@ -495,14 +531,15 @@
 +              element->clientWidth(), element->clientHeight());
 +        }
 +      }
-+      dom_node->clickable = ArdiaNodeIsClickable(*node, excluded_script_id);
++      dom_node->clickable =
++          ArdiaNodeIsClickable(*node, isolate, frame_excluded_script_id);
 +      if (auto* element = DynamicTo<Element>(node)) {
 +        const AtomicString& type_attr =
 +            element->getAttribute(html_names::kTypeAttr);
 +        const AtomicString& auto_attr =
 +            element->getAttribute(html_names::kAutocompleteAttr);
 +        dom_node->sensitive =
-+            EqualIgnoringASCIICase(type_attr, "password") ||
++            EqualIgnoringAsciiCase(type_attr, "password") ||
 +            ArdiaSensitiveAutocomplete(auto_attr.GetString());
 +        if (auto* frame_owner = DynamicTo<HTMLFrameOwnerElement>(element)) {
 +          if (Frame* child_frame = frame_owner->ContentFrame()) {
@@ -704,6 +741,15 @@
 +  if (auto* owner = DynamicTo<HTMLFrameOwnerElement>(node)) {
 +    if (Frame* owned_frame = owner->ContentFrame()) {
 +      out->owned_frame_id = IdentifiersFactory::FrameId(owned_frame);
++      if (owned_frame->IsRemoteFrame()) {
++        if (has_target && target_backend_node_id == out->hit_backend_node_id) {
++          out->has_target_result = true;
++          out->occluded = false;
++          out->target_found = true;
++        }
++        std::move(callback).Run(std::move(out));
++        return;
++      }
 +    }
 +  }
 +
@@ -752,6 +798,14 @@
 +      &event_type_names::kPointerup,   &event_type_names::kTouchstart,
 +      &event_type_names::kTouchend,
 +  };
++  LocalFrame* hit_frame = node->GetDocument().GetFrame();
++  v8::Isolate* isolate =
++      hit_frame && hit_frame->DomWindow() ? hit_frame->DomWindow()->GetIsolate()
++                                          : nullptr;
++  const int32_t doc_excluded_script_id =
++      (&node->GetDocument() == document && root_frame->IsOutermostMainFrame())
++          ? excluded_script_id
++          : -1;
 +  Node* cur = node;
 +  for (int i = 0; cur && out->ancestors.size() < 32 && i < 4096; ++i) {
 +    if (auto* element = DynamicTo<Element>(cur)) {
@@ -759,8 +813,8 @@
 +      ancestor->backend_node_id = IdentifiersFactory::IntIdForNode(element);
 +      ancestor->node_name = element->nodeName();
 +      for (const AtomicString* type : click_types) {
-+        if (ArdiaHasNonExcludedListener(*element, *type, excluded_script_id,
-+                                        nullptr)) {
++        if (ArdiaHasNonExcludedListener(*element, *type, isolate,
++                                        doc_excluded_script_id, nullptr)) {
 +          ancestor->click_types.push_back(type->GetString());
 +        }
 +      }
@@ -782,19 +836,19 @@
  #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
  #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-forward.h"
  #include "ui/base/mojom/menu_source_type.mojom-forward.h"
-@@ -408,6 +409,27 @@
+@@ -408,6 +409,25 @@
    virtual void ForceRedrawAndNotifyPresentation(
        PresentationCallback callback) = 0;
  
 +  using ArdiaPageSnapshotCallback =
 +      base::OnceCallback<void(blink::mojom::ArdiaPageSnapshotPtr)>;
-+  virtual void CaptureArdiaPageSnapshot(int32_t excluded_script_id,
-+                                        uint32_t max_frames,
-+                                        uint32_t max_dom_nodes,
-+                                        uint32_t max_ax_nodes,
-+                                        ArdiaPageSnapshotCallback callback) {
-+    std::move(callback).Run(nullptr);
-+  }
++  virtual void CaptureArdiaPageSnapshot(
++      int32_t excluded_script_id,
++      uint32_t max_frames,
++      uint32_t max_dom_nodes,
++      uint32_t max_ax_nodes,
++      const std::vector<std::string>& allowed_frame_tokens,
++      ArdiaPageSnapshotCallback callback);
 +
 +  using ArdiaHitProbeCallback =
 +      base::OnceCallback<void(blink::mojom::ArdiaHitProbeResultPtr)>;
@@ -803,24 +857,24 @@
 +                                int32_t target_backend_node_id,
 +                                bool has_target,
 +                                int32_t excluded_script_id,
-+                                ArdiaHitProbeCallback callback) {
-+    std::move(callback).Run(nullptr);
-+  }
++                                ArdiaHitProbeCallback callback);
 +
    // Sets the timeout for the hung renderer detection.
    virtual void SetHungRendererDelay(const base::TimeDelta& delay) = 0;
  
 --- a/content/browser/renderer_host/render_widget_host_impl.h
 +++ b/content/browser/renderer_host/render_widget_host_impl.h
-@@ -352,6 +352,17 @@
+@@ -352,6 +352,19 @@
    void InsertVisualStateCallback(VisualStateCallback callback) override;
    void ForceRedrawAndNotifyPresentation(
        PresentationCallback callback) override;
-+  void CaptureArdiaPageSnapshot(int32_t excluded_script_id,
-+                                uint32_t max_frames,
-+                                uint32_t max_dom_nodes,
-+                                uint32_t max_ax_nodes,
-+                                ArdiaPageSnapshotCallback callback) override;
++  void CaptureArdiaPageSnapshot(
++      int32_t excluded_script_id,
++      uint32_t max_frames,
++      uint32_t max_dom_nodes,
++      uint32_t max_ax_nodes,
++      const std::vector<std::string>& allowed_frame_tokens,
++      ArdiaPageSnapshotCallback callback) override;
 +  void RunArdiaHitProbe(double x,
 +                        double y,
 +                        int32_t target_backend_node_id,
@@ -832,22 +886,52 @@
  
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -4650,6 +4650,38 @@
-       mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback), false));
+@@ -4640,6 +4640,25 @@
+   blink_widget_->ForceRedraw(base::DoNothing());
  }
  
++void RenderWidgetHost::CaptureArdiaPageSnapshot(
++    int32_t excluded_script_id,
++    uint32_t max_frames,
++    uint32_t max_dom_nodes,
++    uint32_t max_ax_nodes,
++    const std::vector<std::string>& allowed_frame_tokens,
++    ArdiaPageSnapshotCallback callback) {
++  std::move(callback).Run(blink::mojom::ArdiaPageSnapshotPtr());
++}
++
++void RenderWidgetHost::RunArdiaHitProbe(double x,
++                                        double y,
++                                        int32_t target_backend_node_id,
++                                        bool has_target,
++                                        int32_t excluded_script_id,
++                                        ArdiaHitProbeCallback callback) {
++  std::move(callback).Run(blink::mojom::ArdiaHitProbeResultPtr());
++}
++
+ void RenderWidgetHostImpl::ForceRedrawAndNotifyPresentation(
+     PresentationCallback callback) {
+   if (!blink_widget_) {
+@@ -4648,6 +4667,40 @@
+   }
+   blink_widget_->ForceRedrawAndReportPresentation(
+       mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback), false));
++}
++
 +void RenderWidgetHostImpl::CaptureArdiaPageSnapshot(
 +    int32_t excluded_script_id,
 +    uint32_t max_frames,
 +    uint32_t max_dom_nodes,
 +    uint32_t max_ax_nodes,
++    const std::vector<std::string>& allowed_frame_tokens,
 +    ArdiaPageSnapshotCallback callback) {
 +  if (!blink_widget_) {
-+    std::move(callback).Run(nullptr);
++    std::move(callback).Run(blink::mojom::ArdiaPageSnapshotPtr());
 +    return;
 +  }
 +  blink_widget_->CaptureArdiaPageSnapshot(
 +      excluded_script_id, max_frames, max_dom_nodes, max_ax_nodes,
++      allowed_frame_tokens,
 +      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
 +          std::move(callback), blink::mojom::ArdiaPageSnapshotPtr()));
 +}
@@ -859,21 +943,19 @@
 +                                            int32_t excluded_script_id,
 +                                            ArdiaHitProbeCallback callback) {
 +  if (!blink_widget_) {
-+    std::move(callback).Run(nullptr);
++    std::move(callback).Run(blink::mojom::ArdiaHitProbeResultPtr());
 +    return;
 +  }
 +  blink_widget_->RunArdiaHitProbe(
 +      x, y, target_backend_node_id, has_target, excluded_script_id,
 +      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
 +          std::move(callback), blink::mojom::ArdiaHitProbeResultPtr()));
-+}
-+
+ }
+ 
  void RenderWidgetHostImpl::SetIsDiscarding(bool is_discarding) {
-   if (is_discarding_ == is_discarding) {
-     return;
 --- a/content/test/mock_widget.h
 +++ b/content/test/mock_widget.h
-@@ -60,6 +60,18 @@
+@@ -60,6 +60,19 @@
    void ForceRedraw(ForceRedrawCallback callback) override;
    void ForceRedrawAndReportPresentation(
        ForceRedrawAndReportPresentationCallback callback) override;
@@ -882,6 +964,7 @@
 +      uint32_t max_frames,
 +      uint32_t max_dom_nodes,
 +      uint32_t max_ax_nodes,
++      const std::vector<std::string>& allowed_frame_tokens,
 +      CaptureArdiaPageSnapshotCallback callback) override;
 +  void RunArdiaHitProbe(double x,
 +                        double y,
@@ -894,7 +977,7 @@
  
 --- a/content/test/mock_widget.cc
 +++ b/content/test/mock_widget.cc
-@@ -59,6 +59,24 @@
+@@ -59,6 +59,25 @@
    force_redraw_presentation_callbacks_.push_back(std::move(callback));
  }
  
@@ -903,6 +986,7 @@
 +    uint32_t max_frames,
 +    uint32_t max_dom_nodes,
 +    uint32_t max_ax_nodes,
++    const std::vector<std::string>& allowed_frame_tokens,
 +    CaptureArdiaPageSnapshotCallback callback) {
 +  std::move(callback).Run(nullptr);
 +}

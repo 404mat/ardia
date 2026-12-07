@@ -25,30 +25,50 @@
 namespace ardia {
 namespace {
 
-constexpr base::TimeDelta kMojoHitDeadline = base::Seconds(3);
+constexpr base::TimeDelta kMojoHitDeadline = base::Milliseconds(800);
 constexpr int kMaxMojoHitProbesInFlight = 4;
+constexpr size_t kMaxHitAncestors = 32;
+constexpr size_t kMaxHitClickTypes = 16;
+constexpr size_t kMaxHitTokenBytes = 128;
+constexpr size_t kMaxHitErrorBytes = 512;
 
-MojoHitProbeData FromBlinkHitProbe(
-    const blink::mojom::ArdiaHitProbeResult& result) {
-  MojoHitProbeData out;
-  out.ok = result.ok;
-  out.error = result.error;
-  out.hit_backend_node_id = result.hit_backend_node_id;
-  out.hit_frame_id = result.hit_frame_id;
-  out.hit_node_name = result.hit_node_name;
-  out.owned_frame_id = result.owned_frame_id;
-  out.has_target_result = result.has_target_result;
-  out.occluded = result.occluded;
-  out.target_found = result.target_found;
-  out.ancestors.reserve(result.ancestors.size());
-  for (const auto& ancestor : result.ancestors) {
-    if (!ancestor) {
-      continue;
-    }
-    out.ancestors.push_back(
-        {ancestor->backend_node_id, ancestor->node_name, ancestor->click_types});
+std::string ClipHitField(const std::string& s, size_t max_bytes) {
+  return s.size() <= max_bytes ? s : cli_hit_probe_internal::Clipped(s, max_bytes);
+}
+
+bool ValidateAndConvertHitProbe(
+    const blink::mojom::ArdiaHitProbeResult& result,
+    MojoHitProbeData* out) {
+  if (result.ancestors.size() > kMaxHitAncestors) {
+    return false;
   }
-  return out;
+  out->ok = result.ok;
+  out->error = ClipHitField(result.error, kMaxHitErrorBytes);
+  out->hit_backend_node_id = result.hit_backend_node_id;
+  out->hit_frame_id = ClipHitField(result.hit_frame_id, kMaxHitTokenBytes);
+  out->hit_node_name = ClipHitField(result.hit_node_name, 64);
+  out->owned_frame_id = ClipHitField(result.owned_frame_id, kMaxHitTokenBytes);
+  out->has_target_result = result.has_target_result;
+  out->occluded = result.occluded;
+  out->target_found = result.target_found;
+  out->ancestors.reserve(result.ancestors.size());
+  for (const auto& ancestor : result.ancestors) {
+    if (!ancestor) continue;
+    if (ancestor->click_types.size() > kMaxHitClickTypes) {
+      return false;
+    }
+    std::vector<std::string> types;
+    types.reserve(ancestor->click_types.size());
+    for (const std::string& t : ancestor->click_types) {
+      if (t.size() <= 32) {
+        types.push_back(t);
+      }
+    }
+    out->ancestors.push_back(
+        {ancestor->backend_node_id, ClipHitField(ancestor->node_name, 64),
+         std::move(types)});
+  }
+  return true;
 }
 
 class MojoHitProbeRunner : public content::WebContentsObserver {
@@ -89,8 +109,8 @@ class MojoHitProbeRunner : public content::WebContentsObserver {
         GetDocumentPageScriptId(main).value_or(-1);
     deadline_.Start(
         FROM_HERE, kMojoHitDeadline,
-        base::BindOnce(&MojoHitProbeRunner::Fail, base::Unretained(this),
-                       std::string("ardia: the page didn't answer in time")));
+        base::BindOnce(&MojoHitProbeRunner::TriggerFallback,
+                       weak_factory_.GetWeakPtr()));
     rwh->RunArdiaHitProbe(
         x_, y_, target_.value_or(0), target_.has_value(), excluded_script_id,
         base::BindOnce(&MojoHitProbeRunner::OnResult,
@@ -136,8 +156,15 @@ class MojoHitProbeRunner : public content::WebContentsObserver {
     if (!result) {
       return TriggerFallback();
     }
-    MojoHitProbeData data = FromBlinkHitProbe(*result);
+    MojoHitProbeData data;
+    if (!ValidateAndConvertHitProbe(*result, &data)) {
+      return TriggerFallback();
+    }
     if (!data.ok) {
+      if (target_ &&
+          data.error == "ardia: there's no node with that backendNodeId") {
+        return TriggerFallback();
+      }
       return Fail(data.error.empty()
                       ? std::string("ardia: nothing is drawn at that point")
                       : data.error);

@@ -22,6 +22,8 @@ namespace ardia {
 
 void InstallCliTabInterceptors();
 
+void EnsureOwnedTabInterceptors(content::WebContents* contents);
+
 std::optional<bool> EvaluateAgentPermissionDecision(
     content::WebContents* contents,
     const std::vector<std::string_view>& kinds);

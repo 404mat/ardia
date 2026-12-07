@@ -81,6 +81,7 @@ void PageReader::Read(Done done) {
 }
 
 void PageReader::TryMojoSnapshot() {
+  RefreshSessions();
   std::vector<MojoPlannedFrame> frames;
   frames.reserve(planned_.size());
   for (const Planned& p : planned_) {
@@ -101,6 +102,11 @@ void PageReader::OnMojoSnapshot(MojoSnapshotOutcome outcome) {
   mojo_cancel_.ReplaceClosure(base::OnceClosure());
   if (!done_) return;
   if (outcome.status == MojoSnapshotOutcome::Status::kOk && outcome.model) {
+    RefreshSessions();
+    for (size_t i = 0; i < planned_.size() && i < outcome.model->frames.size(); ++i) {
+      outcome.model->frames[i].session = planned_[i].session;
+      outcome.model->frames[i].reachable = planned_[i].reachable;
+    }
     outcome.model->frames_truncated =
         outcome.model->frames_truncated || truncated_;
     return std::move(done_).Run(std::move(*outcome.model));
@@ -173,12 +179,7 @@ bool PageReader::RefreshSessions() {
 }
 
 void PageReader::NotifySessionAttached() {
-  if (!waiting_sessions_ || !done_) {
-    return;
-  }
-  if (!RefreshSessions()) {
-    return;
-  }
+  if (!waiting_sessions_ || !done_ || !RefreshSessions()) return;
   waiting_sessions_ = false;
   poll_.Stop();
   BeginRead();
@@ -238,9 +239,7 @@ void PageReader::LargeReadDone(CdpDone done, CdpResult result) {
   --large_in_flight_;
   base::WeakPtr<PageReader> self = weak_factory_.GetWeakPtr();
   std::move(done).Run(std::move(result));
-  if (self) {
-    PumpLargeReads();
-  }
+  if (self) PumpLargeReads();
 }
 
 void PageReader::GotMetrics(CdpResult result) {
@@ -513,9 +512,7 @@ void PageReader::GotTree(size_t frame, CdpResult result) {
 
 void PageReader::GotFrameOwner(size_t frame, CdpResult result) {
   --waiting_;
-  if (result.has_value()) {
-    frames_[frame].owner_dom = result->FindInt("backendNodeId").value_or(0);
-  }
+  if (result.has_value()) frames_[frame].owner_dom = result->FindInt("backendNodeId").value_or(0);
   Step();
 }
 
@@ -564,9 +561,7 @@ void PageReader::Finish() {
   std::string error;
   std::optional<PageModel> model =
       BuildPageModel(frames_, docs_, scale_, viewport_, &error);
-  if (!model) {
-    return Fail(error);
-  }
+  if (!model) return Fail(error);
   for (size_t i = 0; i < planned_.size() && i < model->frames.size(); ++i) {
     model->frames[i].local_root = planned_[i].local_root;
     model->frames[i].session = planned_[i].session;

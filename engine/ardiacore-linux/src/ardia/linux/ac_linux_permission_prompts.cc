@@ -285,6 +285,18 @@ class LinuxPermissionPrompt : public permissions::PermissionPrompt {
   base::WeakPtrFactory<LinuxPermissionPrompt> weak_factory_{this};
 };
 
+std::unique_ptr<permissions::PermissionPrompt> CreateAgentOnlyPrompt(
+    content::WebContents* contents,
+    permissions::PermissionPrompt::Delegate* delegate,
+    bool* default_handling) {
+  if (auto agent_prompt = ardia::MaybeCreateAgentPermissionPrompt(contents, delegate)) {
+    *default_handling = false;
+    return agent_prompt;
+  }
+  *default_handling = true;
+  return nullptr;
+}
+
 std::unique_ptr<permissions::PermissionPrompt> CreatePrompt(content::WebContents* contents,
                                                             permissions::PermissionPrompt::Delegate* delegate,
                                                             bool* default_handling) {
@@ -425,6 +437,18 @@ void InstallPermissionPrompts() {
     return tab.window ? tab.shown : -1;
   };
 }
+
+}
+
+namespace ardiacore {
+
+void InstallLinuxAgentPermissionPrompts() {
+  g_ardia_create_permission_prompt = &linux_page_prompts::CreateAgentOnlyPrompt;
+}
+
+}
+
+namespace ardiacore::linux_page_prompts {
 
 void RedeliverPermissions(content::WebContents* contents) {
   if (!contents) return;

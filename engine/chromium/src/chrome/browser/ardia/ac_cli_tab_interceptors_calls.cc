@@ -19,7 +19,9 @@
 #include "chrome/browser/ardia/ac_engine.h"
 #include "components/permissions/permission_prompt.h"
 #include "components/permissions/permission_request.h"
+#include "components/permissions/permission_util.h"
 #include "components/permissions/request_type.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 
 namespace ardia {
@@ -30,17 +32,10 @@ const char* PermissionKindName(permissions::RequestType type) {
   switch (type) {
     case RequestType::kNotifications:
       return "notifications";
-    case RequestType::kClipboard:
-      return "clipboard";
-    case RequestType::kMidiSysex:
-      return "midi";
     case RequestType::kMultipleDownloads:
       return "multipleDownloads";
     case RequestType::kIdleDetection:
       return "idleDetection";
-    case RequestType::kStorageAccess:
-    case RequestType::kTopLevelStorageAccess:
-      return "storageAccess";
     case RequestType::kWindowManagement:
       return "windowManagement";
     case RequestType::kSensors:
@@ -54,6 +49,20 @@ const char* PermissionKindName(permissions::RequestType type) {
     default:
       return nullptr;
   }
+}
+
+bool RequestsSupportTemporaryGrants(
+    permissions::PermissionPrompt::Delegate* delegate) {
+  if (!delegate || delegate->Requests().empty()) {
+    return false;
+  }
+  for (const auto& request : delegate->Requests()) {
+    if (!permissions::PermissionUtil::DoesSupportTemporaryGrants(
+            request->GetContentSettingsType())) {
+      return false;
+    }
+  }
+  return true;
 }
 
 class AgentPermissionPrompt : public permissions::PermissionPrompt {
@@ -95,10 +104,10 @@ class AgentPermissionPrompt : public permissions::PermissionPrompt {
       return;
     }
     const PromptOptions options(std::monostate{});
-    if (allow_) {
-      delegate_->Accept(options);
+    if (allow_ && RequestsSupportTemporaryGrants(delegate_)) {
+      delegate_->AcceptThisTime(options);
     } else {
-      delegate_->Deny(options);
+      delegate_->Dismiss(options);
     }
   }
 
@@ -127,6 +136,23 @@ content::WebContents* ValidTabForInterceptor(const base::DictValue& args,
 std::unique_ptr<permissions::PermissionPrompt> MaybeCreateAgentPermissionPrompt(
     content::WebContents* contents,
     permissions::PermissionPrompt::Delegate* delegate) {
+  if (!contents || contents->IsBeingDestroyed() ||
+      CliTabRefusal(contents).has_value()) {
+    return nullptr;
+  }
+  content::RenderFrameHost* main = contents->GetPrimaryMainFrame();
+  if (!main || CliFrameRefused(main)) {
+    return nullptr;
+  }
+  if (delegate) {
+    for (const auto& request : delegate->Requests()) {
+      content::RenderFrameHost* rfh =
+          content::RenderFrameHost::FromID(request->get_requesting_frame_id());
+      if (rfh && CliFrameRefused(rfh)) {
+        return std::make_unique<AgentPermissionPrompt>(delegate, false);
+      }
+    }
+  }
   std::vector<std::string_view> kinds;
   if (delegate) {
     kinds.reserve(delegate->Requests().size());

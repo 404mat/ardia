@@ -4,12 +4,12 @@
 
 #include <cstdint>
 #include <deque>
-#include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -20,17 +20,19 @@
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_owned_tabs.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors_policy.h"
-#include "chrome/browser/chrome_select_file_policy.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
 #include "components/download/content/public/all_download_item_notifier.h"
 #include "components/download/public/common/download_interrupt_reasons.h"
 #include "components/download/public/common/download_item.h"
+#include "components/enterprise/buildflags/buildflags.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/download_manager.h"
@@ -42,6 +44,10 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "third_party/blink/public/mojom/choosers/file_chooser.mojom.h"
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+#include "chrome/browser/enterprise/connectors/analysis/content_analysis_delegate.h"
+#endif
 
 namespace ardia {
 namespace {
@@ -69,6 +75,21 @@ const char* DownloadStateName(const download::DownloadItem& item) {
     default:
       return "in_progress";
   }
+}
+
+bool EnterpriseFileAttachedScanActive(content::WebContents* contents) {
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+  if (!contents) return false;
+  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  if (!profile) return false;
+  enterprise_connectors::ContentAnalysisDelegate::Data data;
+  return enterprise_connectors::ContentAnalysisDelegate::IsEnabled(
+      profile, contents->GetLastCommittedURL(), &data,
+      enterprise_connectors::AnalysisConnector::FILE_ATTACHED);
+#else
+  (void)contents;
+  return false;
+#endif
 }
 
 class TabInterceptorHost
@@ -111,17 +132,9 @@ class TabInterceptorHost
     EnsureDownloadNotifier();
   }
 
-  bool DialogActive() const {
-    return policy_.dialog.mode != DialogPolicyMode::kOff;
-  }
-
-  bool FileChooserActive() const {
-    return policy_.file_chooser.mode != FileChooserPolicyMode::kOff;
-  }
-
-  bool PermissionActive() const {
-    return policy_.permission.mode != PermissionPolicyMode::kOff;
-  }
+  bool DialogActive() const { return policy_.dialog.mode != DialogPolicyMode::kOff; }
+  bool FileChooserActive() const { return policy_.file_chooser.mode != FileChooserPolicyMode::kOff; }
+  bool PermissionActive() const { return policy_.permission.mode != PermissionPolicyMode::kOff; }
 
   bool AllowsPermissionKinds(const std::vector<std::string_view>& kinds) const {
     if (policy_.permission.mode != PermissionPolicyMode::kAllowlist ||
@@ -149,9 +162,11 @@ class TabInterceptorHost
     PendingDialog pending = std::move(it->second);
     pending_.erase(it);
     pending.timer->Stop();
-    MarkAnswered(id, accept, prompt_text, "answered");
+    const std::string clipped =
+        ClipUtf8Text(prompt_text, kMaxCapturedDialogTextBytes);
+    MarkAnswered(id, accept, clipped, "answered");
     if (pending.callback) {
-      std::move(pending.callback).Run(accept, base::UTF8ToUTF16(prompt_text));
+      std::move(pending.callback).Run(accept, base::UTF8ToUTF16(clipped));
     }
     return true;
   }
@@ -163,13 +178,15 @@ class TabInterceptorHost
         !frame->IsActive()) {
       return false;
     }
-    if (!ChromeSelectFilePolicy(web_contents()).CanOpenSelectFileDialog()) {
+    if (CliFrameRefused(frame) ||
+        !ChromeSelectFilePolicy(web_contents()).CanOpenSelectFileDialog()) {
       (*listener)->FileSelectionCanceled();
       return true;
     }
     using Mode = blink::mojom::FileChooserParams::Mode;
     if (policy_.file_chooser.mode == FileChooserPolicyMode::kCancel ||
-        params.mode == Mode::kSave || params.mode == Mode::kUploadFolder) {
+        params.mode == Mode::kSave || params.mode == Mode::kUploadFolder ||
+        EnterpriseFileAttachedScanActive(web_contents())) {
       (*listener)->FileSelectionCanceled();
       return true;
     }
@@ -227,6 +244,10 @@ class TabInterceptorHost
                            DialogClosedCallback callback,
                            bool* did_suppress_message) override {
     if (did_suppress_message) *did_suppress_message = false;
+    if (render_frame_host && CliFrameRefused(render_frame_host)) {
+      std::move(callback).Run(false, std::u16string());
+      return;
+    }
     HandleDialog(DialogTypeName(dialog_type), base::UTF16ToUTF8(message_text),
                  base::UTF16ToUTF8(default_prompt_text),
                  render_frame_host
@@ -239,6 +260,10 @@ class TabInterceptorHost
                              content::RenderFrameHost* render_frame_host,
                              bool is_reload,
                              DialogClosedCallback callback) override {
+    if (render_frame_host && CliFrameRefused(render_frame_host)) {
+      std::move(callback).Run(false, std::u16string());
+      return;
+    }
     HandleDialog("beforeunload", std::string(), std::string(),
                  render_frame_host
                      ? render_frame_host->GetLastCommittedURL().spec()
@@ -246,8 +271,7 @@ class TabInterceptorHost
                  std::move(callback));
   }
 
-  void CancelDialogs(content::WebContents* web_contents,
-                     bool reset_state) override {
+  void CancelDialogs(content::WebContents*, bool) override {
     CancelAllPendingDialogs("cancelled");
   }
 
@@ -263,13 +287,10 @@ class TabInterceptorHost
     }
   }
 
-  void OnDownloadCreated(content::DownloadManager* manager,
-                         download::DownloadItem* item) override {
+  void OnDownloadCreated(content::DownloadManager*, download::DownloadItem* item) override {
     TrackDownload(item, true);
   }
-
-  void OnDownloadUpdated(content::DownloadManager* manager,
-                         download::DownloadItem* item) override {
+  void OnDownloadUpdated(content::DownloadManager*, download::DownloadItem* item) override {
     TrackDownload(item, false);
   }
 
@@ -302,6 +323,16 @@ class TabInterceptorHost
     }
   }
 
+  void EvictAnsweredDialogIfFull() {
+    if (dialogs_.size() < kMaxCapturedDialogs) return;
+    for (auto it = dialogs_.begin(); it != dialogs_.end(); ++it) {
+      if (it->answered) {
+        dialogs_.erase(it);
+        return;
+      }
+    }
+  }
+
   void HandleDialog(std::string kind,
                     std::string message,
                     std::string default_prompt,
@@ -311,12 +342,11 @@ class TabInterceptorHost
     CapturedDialog entry;
     entry.id = id;
     entry.kind = std::move(kind);
-    entry.message = std::move(message);
-    entry.default_prompt = std::move(default_prompt);
-    entry.url = std::move(url);
-    if (dialogs_.size() >= kMaxCapturedDialogs) {
-      dialogs_.pop_front();
-    }
+    entry.message = ClipUtf8Text(message, kMaxCapturedDialogTextBytes);
+    entry.default_prompt =
+        ClipUtf8Text(default_prompt, kMaxCapturedDialogTextBytes);
+    entry.url = ClipUtf8Text(url, kMaxCapturedDialogTextBytes);
+    EvictAnsweredDialogIfFull();
     if (policy_.dialog.mode == DialogPolicyMode::kAuto ||
         policy_.dialog.mode == DialogPolicyMode::kOff) {
       entry.answered = true;
@@ -326,6 +356,14 @@ class TabInterceptorHost
       dialogs_.push_back(std::move(entry));
       std::move(callback).Run(policy_.dialog.accept,
                               base::UTF8ToUTF16(policy_.dialog.prompt_text));
+      return;
+    }
+    if (pending_.size() >= kMaxPendingDialogs) {
+      entry.answered = true;
+      entry.accepted = false;
+      entry.resolution = "queue_full";
+      dialogs_.push_back(std::move(entry));
+      std::move(callback).Run(false, std::u16string());
       return;
     }
     dialogs_.push_back(std::move(entry));
@@ -338,9 +376,7 @@ class TabInterceptorHost
 
   void OnDialogTimeout(int64_t id) {
     auto it = pending_.find(id);
-    if (it == pending_.end()) {
-      return;
-    }
+    if (it == pending_.end()) return;
     PendingDialog pending = std::move(it->second);
     pending_.erase(it);
     MarkAnswered(id, false, std::string(), "timeout");
@@ -353,9 +389,7 @@ class TabInterceptorHost
     auto pending = std::move(pending_);
     pending_.clear();
     for (auto& [id, entry] : pending) {
-      if (entry.timer) {
-        entry.timer->Stop();
-      }
+      if (entry.timer) entry.timer->Stop();
       MarkAnswered(id, false, std::string(), reason);
       if (entry.callback) {
         std::move(entry.callback).Run(false, std::u16string());
@@ -393,21 +427,34 @@ class TabInterceptorHost
                           ? item->GetTargetFilePath().BaseName().AsUTF8Unsafe()
                           : item->GetSuggestedFilename();
     record.state = DownloadStateName(*item);
-    record.path = item->GetTargetFilePath().AsUTF8Unsafe();
+    auto sticky = redirected_paths_.find(record.guid);
+    record.path = sticky != redirected_paths_.end()
+                      ? sticky->second
+                      : item->GetTargetFilePath().AsUTF8Unsafe();
     record.bytes_received = item->GetReceivedBytes();
     if (item->GetLastReason() != download::DOWNLOAD_INTERRUPT_REASON_NONE) {
       record.error =
           download::DownloadInterruptReasonToString(item->GetLastReason());
     }
-    if (policy_.download.mode == DownloadPolicyMode::kRedirect &&
+    const bool should_redirect =
+        policy_.download.mode == DownloadPolicyMode::kRedirect &&
         item->GetState() == download::DownloadItem::COMPLETE &&
-        !record.path.empty() && !redirected_guids_.contains(record.guid)) {
-      RedirectCompletedDownload(item, &record);
+        !record.path.empty() && sticky == redirected_paths_.end() &&
+        !redirect_in_flight_.contains(record.guid);
+    if (should_redirect) {
+      redirect_in_flight_.insert(record.guid);
+      base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+          base::BindOnce(&RelocateDownloadFileNoOverwrite,
+                         item->GetTargetFilePath().AsUTF8Unsafe(),
+                         policy_.download.directory, record.filename),
+          base::BindOnce(&TabInterceptorHost::OnDownloadRedirected,
+                         weak_factory_.GetWeakPtr(), record.guid));
     }
     for (CapturedDownload& existing : downloads_) {
       if (existing.guid == record.guid) {
-        if (!existing.path.empty() && redirected_guids_.contains(record.guid)) {
-          record.path = existing.path;
+        if (!existing.error.empty() && record.error.empty()) {
+          record.error = existing.error;
         }
         existing = std::move(record);
         return;
@@ -419,37 +466,21 @@ class TabInterceptorHost
     downloads_.push_back(std::move(record));
   }
 
-  void RedirectCompletedDownload(download::DownloadItem* item,
-                                 CapturedDownload* record) {
-    std::string dir_error;
-    if (!ValidateInterceptorDirectory(policy_.download.directory, &dir_error)) {
-      record->error = dir_error;
-      item->DeleteFile(base::DoNothing());
-      return;
+  void OnDownloadRedirected(std::string guid, DownloadRelocateResult result) {
+    redirect_in_flight_.erase(guid);
+    if (result.ok) {
+      redirected_paths_[guid] = result.final_path;
     }
-    const std::filesystem::path src(item->GetTargetFilePath().AsUTF8Unsafe());
-    const std::string safe_name = SanitizeDownloadFilename(
-        record->filename.empty() ? src.filename().string() : record->filename);
-    const std::filesystem::path dst_dir(policy_.download.directory);
-    std::filesystem::path dst = dst_dir / safe_name;
-    std::error_code ec;
-    for (int n = 1; std::filesystem::exists(dst, ec) && n < 1000; ++n) {
-      dst = dst_dir / (base::NumberToString(n) + "-" + safe_name);
-    }
-    std::filesystem::rename(src, dst, ec);
-    if (ec) {
-      ec.clear();
-      std::filesystem::copy_file(src, dst, ec);
-      if (!ec) {
-        std::error_code rm_ec;
-        std::filesystem::remove(src, rm_ec);
+    for (CapturedDownload& existing : downloads_) {
+      if (existing.guid == guid) {
+        if (result.ok) {
+          existing.path = result.final_path;
+          existing.error.clear();
+        } else {
+          existing.error = result.error;
+        }
+        return;
       }
-    }
-    if (!ec) {
-      redirected_guids_.insert(record->guid);
-      record->path = dst.string();
-    } else {
-      record->error = ec.message();
     }
   }
 
@@ -458,7 +489,8 @@ class TabInterceptorHost
   std::deque<CapturedDialog> dialogs_;
   std::map<int64_t, PendingDialog> pending_;
   std::deque<CapturedDownload> downloads_;
-  std::set<std::string> redirected_guids_;
+  std::map<std::string, std::string> redirected_paths_;
+  std::set<std::string> redirect_in_flight_;
   std::unique_ptr<download::AllDownloadItemNotifier> download_notifier_;
   base::WeakPtrFactory<TabInterceptorHost> weak_factory_{this};
   WEB_CONTENTS_USER_DATA_KEY_DECL();
@@ -495,6 +527,10 @@ void InstallCliTabInterceptors() {
       &AgentAllowsBackgroundFileChooserHook;
 }
 
+void EnsureOwnedTabInterceptors(content::WebContents* contents) {
+  TabInterceptorHost::MaybeFor(contents);
+}
+
 std::optional<bool> EvaluateAgentPermissionDecision(
     content::WebContents* contents,
     const std::vector<std::string_view>& kinds) {
@@ -508,12 +544,17 @@ std::optional<bool> EvaluateAgentPermissionDecision(
 base::expected<base::DictValue, std::string> SetTabInterceptors(
     content::WebContents* contents,
     const base::DictValue& args) {
-  auto* host = TabInterceptorHost::GetOrCreateFor(contents);
-  TabInterceptorPolicy next = host->policy();
+  TabInterceptorHost* existing = TabInterceptorHost::FromWebContents(contents);
+  TabInterceptorPolicy next =
+      existing ? existing->policy()
+               : (IsCliOwnedTab(contents) ? OwnedTabDefaultInterceptorPolicy()
+                                          : TabInterceptorPolicy());
   std::string error;
   if (!ParseInterceptorPolicyPatch(args, &next, true, &error)) {
     return base::unexpected(std::move(error));
   }
+  TabInterceptorHost* host =
+      existing ? existing : TabInterceptorHost::GetOrCreateFor(contents);
   host->SetPolicy(std::move(next));
   return host->Snapshot();
 }

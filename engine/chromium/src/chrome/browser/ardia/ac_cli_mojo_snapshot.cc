@@ -2,6 +2,7 @@
 
 #include "chrome/browser/ardia/ac_cli_mojo_snapshot.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -16,6 +17,8 @@
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_page_reader.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
@@ -31,6 +34,17 @@ namespace {
 
 constexpr char kTooManyElements[] =
     "the page has more elements than Ardia reads at once";
+constexpr base::TimeDelta kMojoSnapshotDeadline = base::Milliseconds(1500);
+constexpr size_t kMaxTokenBytes = 128;
+constexpr size_t kMaxRoleBytes = 128;
+constexpr size_t kMaxTextFieldBytes = 2048;
+constexpr size_t kMaxUrlBytes = 4096;
+constexpr size_t kMaxAxChildrenPerNode = 4096;
+constexpr size_t kEstimatedAxNodeOverhead = 192;
+
+std::string BoundedString(const std::string& raw, size_t max_bytes) {
+  return raw.size() <= max_bytes ? raw : ClippedUtf8(raw, max_bytes);
+}
 
 base::DictValue Prop(std::string name, base::Value value) {
   return base::DictValue()
@@ -41,51 +55,24 @@ base::DictValue Prop(std::string name, base::Value value) {
 base::DictValue AxNodeToDict(const MojoAxNodeData& node) {
   base::DictValue out;
   out.Set("nodeId", base::NumberToString(node.node_id));
-  if (node.parent_id != 0) {
-    out.Set("parentId", base::NumberToString(node.parent_id));
-  }
-  if (node.backend_dom_node_id > 0) {
-    out.Set("backendDOMNodeId", node.backend_dom_node_id);
-  }
+  if (node.parent_id != 0) out.Set("parentId", base::NumberToString(node.parent_id));
+  if (node.backend_dom_node_id > 0) out.Set("backendDOMNodeId", node.backend_dom_node_id);
   out.Set("ignored", node.ignored);
   out.Set("role", base::DictValue().Set("value", node.role));
-  if (!node.name.empty()) {
-    out.Set("name", base::DictValue().Set("value", node.name));
-  }
-  if (!node.value.empty()) {
-    out.Set("value", base::DictValue().Set("value", node.value));
-  }
+  if (!node.name.empty()) out.Set("name", base::DictValue().Set("value", node.name));
+  if (!node.value.empty()) out.Set("value", base::DictValue().Set("value", node.value));
   base::ListValue props;
-  if (!node.url.empty()) {
-    props.Append(Prop("url", base::Value(node.url)));
-  }
-  if (node.editable) {
-    props.Append(Prop("editable", base::Value("plaintext")));
-  }
-  if (node.disabled) {
-    props.Append(Prop("disabled", base::Value(true)));
-  }
-  if (node.focused) {
-    props.Append(Prop("focused", base::Value(true)));
-  }
-  if (node.modal) {
-    props.Append(Prop("modal", base::Value(true)));
-  }
-  if (node.checked == 0) {
-    props.Append(Prop("checked", base::Value("false")));
-  } else if (node.checked == 1) {
-    props.Append(Prop("checked", base::Value("true")));
-  } else if (node.checked == 2) {
-    props.Append(Prop("checked", base::Value("mixed")));
-  }
-  if (node.expanded == 0) {
-    props.Append(Prop("expanded", base::Value(false)));
-  } else if (node.expanded == 1) {
-    props.Append(Prop("expanded", base::Value(true)));
-  }
-  if (!props.empty()) {
-    out.Set("properties", std::move(props));
-  }
+  if (!node.url.empty()) props.Append(Prop("url", base::Value(node.url)));
+  if (node.editable) props.Append(Prop("editable", base::Value("plaintext")));
+  if (node.disabled) props.Append(Prop("disabled", base::Value(true)));
+  if (node.focused) props.Append(Prop("focused", base::Value(true)));
+  if (node.modal) props.Append(Prop("modal", base::Value(true)));
+  if (node.checked == 0) props.Append(Prop("checked", base::Value("false")));
+  else if (node.checked == 1) props.Append(Prop("checked", base::Value("true")));
+  else if (node.checked == 2) props.Append(Prop("checked", base::Value("mixed")));
+  if (node.expanded == 0) props.Append(Prop("expanded", base::Value(false)));
+  else if (node.expanded == 1) props.Append(Prop("expanded", base::Value(true)));
+  if (!props.empty()) out.Set("properties", std::move(props));
   if (!node.child_ids.empty()) {
     base::ListValue children;
     for (int32_t child : node.child_ids) {
@@ -96,21 +83,91 @@ base::DictValue AxNodeToDict(const MojoAxNodeData& node) {
   return out;
 }
 
-MojoPageData FromBlinkSnapshot(const blink::mojom::ArdiaPageSnapshot& snap) {
-  MojoPageData out;
-  out.viewport = snap.viewport;
-  out.viewport_ok = snap.viewport_ok;
-  out.frames_truncated = snap.frames_truncated;
-  out.frames.reserve(snap.frames.size());
+bool ValidateAndConvertSnapshot(const blink::mojom::ArdiaPageSnapshot& snap,
+                                const std::set<std::string>& allowed_tokens,
+                                size_t rem_dom,
+                                size_t rem_ax,
+                                size_t rem_bytes,
+                                MojoPageData* out,
+                                bool* main_over_cap,
+                                const std::string& main_token) {
+  if (snap.frames.size() > kMaxPageFrames) {
+    return false;
+  }
+  out->viewport = snap.viewport;
+  out->viewport_ok = snap.viewport_ok;
+  out->frames_truncated = snap.frames_truncated;
+  size_t used_dom = 0;
+  size_t used_ax = 0;
+  size_t used_bytes = 0;
+  out->frames.reserve(snap.frames.size());
   for (const auto& frame : snap.frames) {
-    if (!frame) {
+    if (!frame || frame->frame_token.size() > kMaxTokenBytes ||
+        !allowed_tokens.contains(frame->frame_token)) {
       continue;
     }
+    const bool is_main = frame->frame_token == main_token;
+    if (frame->dom_truncated || frame->dom_nodes.size() > rem_dom - used_dom) {
+      if (is_main) {
+        *main_over_cap = true;
+        return false;
+      }
+      out->frames_truncated = true;
+      continue;
+    }
+    const size_t ax_room = rem_ax - used_ax;
+    if (frame->ax_nodes.size() > ax_room ||
+        (frame->ax_truncated && frame->ax_nodes.size() >= ax_room)) {
+      if (is_main) {
+        *main_over_cap = true;
+        return false;
+      }
+      out->frames_truncated = true;
+      continue;
+    }
+    if (frame->ax_truncated) {
+      if (is_main) {
+        return false;
+      }
+      out->frames_truncated = true;
+      continue;
+    }
+    size_t frame_est_bytes = 0;
+    bool ax_over = false;
+    for (const auto& ax : frame->ax_nodes) {
+      if (!ax) continue;
+      if (ax->child_ids.size() > kMaxAxChildrenPerNode) {
+        ax_over = true;
+        break;
+      }
+      const size_t node_est =
+          kEstimatedAxNodeOverhead + std::min(ax->role.size(), kMaxRoleBytes) +
+          std::min(ax->name.size(), kMaxTextFieldBytes) +
+          std::min(ax->value.size(), kMaxTextFieldBytes) +
+          std::min(ax->url.size(), kMaxUrlBytes) + ax->child_ids.size() * 24;
+      if (node_est > rem_bytes - used_bytes - frame_est_bytes) {
+        ax_over = true;
+        break;
+      }
+      frame_est_bytes += node_est;
+    }
+    if (ax_over) {
+      if (is_main) {
+        *main_over_cap = true;
+        return false;
+      }
+      out->frames_truncated = true;
+      continue;
+    }
+    used_dom += frame->dom_nodes.size();
+    used_ax += frame->ax_nodes.size();
+    used_bytes += frame_est_bytes;
     MojoFrameData dst;
     dst.frame_token = frame->frame_token;
-    dst.parent_frame_token = frame->parent_frame_token;
+    dst.parent_frame_token =
+        BoundedString(frame->parent_frame_token, kMaxTokenBytes);
     dst.owner_dom_node_id = frame->owner_dom_node_id;
-    dst.document_url = frame->document_url;
+    dst.document_url = BoundedString(frame->document_url, kMaxUrlBytes);
     dst.frame_size = frame->frame_size;
     dst.scroll_offset = frame->scroll_offset;
     dst.classified = frame->classified;
@@ -118,27 +175,27 @@ MojoPageData FromBlinkSnapshot(const blink::mojom::ArdiaPageSnapshot& snap) {
     dst.ax_truncated = frame->ax_truncated;
     dst.dom_nodes.reserve(frame->dom_nodes.size());
     for (const auto& dom : frame->dom_nodes) {
-      if (!dom) {
-        continue;
-      }
+      if (!dom) continue;
       dst.dom_nodes.push_back(
           {dom->backend_node_id, dom->has_bounds, dom->bounds,
            dom->has_client_rect, dom->client_rect, dom->clickable,
-           dom->sensitive, dom->child_frame_token});
+           dom->sensitive,
+           BoundedString(dom->child_frame_token, kMaxTokenBytes)});
     }
     dst.ax_nodes.reserve(frame->ax_nodes.size());
     for (const auto& ax : frame->ax_nodes) {
-      if (!ax) {
-        continue;
-      }
+      if (!ax) continue;
       dst.ax_nodes.push_back(
           {ax->node_id, ax->parent_id, ax->backend_dom_node_id, ax->ignored,
-           ax->role, ax->name, ax->value, ax->url, ax->editable, ax->disabled,
+           BoundedString(ax->role, kMaxRoleBytes),
+           BoundedString(ax->name, kMaxTextFieldBytes),
+           BoundedString(ax->value, kMaxTextFieldBytes),
+           BoundedString(ax->url, kMaxUrlBytes), ax->editable, ax->disabled,
            ax->focused, ax->modal, ax->checked, ax->expanded, ax->child_ids});
     }
-    out.frames.push_back(std::move(dst));
+    out->frames.push_back(std::move(dst));
   }
-  return out;
+  return true;
 }
 
 class MojoSnapshotRunner : public content::WebContentsObserver {
@@ -193,11 +250,11 @@ class MojoSnapshotRunner : public content::WebContentsObserver {
       return CompleteFallback();
     }
     std::vector<std::string> root_tokens;
-    std::set<std::string> seen;
     for (const MojoPlannedFrame& p : planned_) {
-      if (seen.insert(p.local_root).second) {
+      if (!allowed_by_root_.contains(p.local_root)) {
         root_tokens.push_back(p.local_root);
       }
+      allowed_by_root_[p.local_root].insert(p.token);
     }
     std::vector<std::pair<std::string, content::RenderWidgetHost*>> targets;
     for (const std::string& token : root_tokens) {
@@ -219,15 +276,23 @@ class MojoSnapshotRunner : public content::WebContentsObserver {
       return CompleteFallback();
     }
     content::RenderFrameHost* main = contents_->GetPrimaryMainFrame();
-    const int32_t excluded_script_id =
+    const int32_t main_script_id =
         main ? GetDocumentPageScriptId(main).value_or(-1) : -1;
     pending_ = static_cast<int>(targets.size());
+    root_order_ = root_tokens;
+    deadline_.Start(
+        FROM_HERE, kMojoSnapshotDeadline,
+        base::BindOnce(&MojoSnapshotRunner::OnDeadline,
+                       weak_factory_.GetWeakPtr()));
     base::WeakPtr<MojoSnapshotRunner> self = weak_factory_.GetWeakPtr();
     for (const auto& [token, rwh] : targets) {
+      const bool is_main = token == planned_[0].token;
+      const auto& allowed = allowed_by_root_[token];
+      std::vector<std::string> allowed_vec(allowed.begin(), allowed.end());
       rwh->CaptureArdiaPageSnapshot(
-          excluded_script_id, static_cast<uint32_t>(kMaxPageFrames),
+          is_main ? main_script_id : -1, static_cast<uint32_t>(kMaxPageFrames),
           static_cast<uint32_t>(kMaxRetainedDomNodes),
-          static_cast<uint32_t>(kMaxRetainedAxNodes),
+          static_cast<uint32_t>(kMaxRetainedAxNodes), allowed_vec,
           base::BindOnce(&MojoSnapshotRunner::OnSnapshot, self, token));
       if (!self) {
         return;
@@ -236,19 +301,17 @@ class MojoSnapshotRunner : public content::WebContentsObserver {
   }
 
   void Cancel() {
-    if (finished_) {
-      return;
-    }
+    if (finished_) return;
     finished_ = true;
+    deadline_.Stop();
     done_.Reset();
+    raw_replies_.clear();
     weak_factory_.InvalidateWeakPtrs();
     base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
   }
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
-    if (!navigation->HasCommitted() || navigation->IsSameDocument()) {
-      return;
-    }
+    if (!navigation->HasCommitted() || navigation->IsSameDocument()) return;
     if (content::RenderFrameHost* frame = navigation->GetRenderFrameHost()) {
       stale_tokens_.insert(frame->GetDevToolsFrameToken().ToString());
     }
@@ -257,11 +320,18 @@ class MojoSnapshotRunner : public content::WebContentsObserver {
   void WebContentsDestroyed() override { CompleteError("the tab closed"); }
 
  private:
+  void OnDeadline() {
+    if (finished_) return;
+    if (raw_replies_.contains(planned_[0].token)) {
+      state_.truncated = true;
+      return Finish();
+    }
+    CompleteFallback();
+  }
+
   void OnSnapshot(std::string root_token,
                   blink::mojom::ArdiaPageSnapshotPtr snap) {
-    if (finished_) {
-      return;
-    }
+    if (finished_) return;
     --pending_;
     if (!snap) {
       if (root_token == planned_[0].token) {
@@ -269,11 +339,7 @@ class MojoSnapshotRunner : public content::WebContentsObserver {
       }
       state_.truncated = true;
     } else {
-      IngestMojoPageData(FromBlinkSnapshot(*snap), planned_, planned_tokens_,
-                         &state_);
-      if (state_.main_oversized) {
-        return CompleteOversized(state_.oversize_error);
-      }
+      raw_replies_[root_token] = std::move(snap);
     }
     if (pending_ == 0) {
       Finish();
@@ -281,6 +347,35 @@ class MojoSnapshotRunner : public content::WebContentsObserver {
   }
 
   void Finish() {
+    deadline_.Stop();
+    const std::string& main_token = planned_[0].token;
+    for (const std::string& root_token : root_order_) {
+      auto it = raw_replies_.find(root_token);
+      if (it == raw_replies_.end() || !it->second) continue;
+      const bool is_main = root_token == main_token;
+      const auto& allowed = allowed_by_root_[root_token];
+      MojoPageData data;
+      bool main_over_cap = false;
+      const size_t rem_dom = kMaxRetainedDomNodes - state_.retained_dom_nodes;
+      const size_t rem_ax = kMaxRetainedAxNodes - state_.retained_ax_nodes;
+      const size_t rem_bytes = kMaxRetainedAxBytes - state_.retained_ax_bytes;
+      if (!ValidateAndConvertSnapshot(*it->second, allowed, rem_dom, rem_ax,
+                                      rem_bytes, &data, &main_over_cap,
+                                      main_token)) {
+        if (main_over_cap) {
+          return CompleteOversized(kTooManyElements);
+        }
+        if (is_main) {
+          return CompleteFallback();
+        }
+        state_.truncated = true;
+        continue;
+      }
+      IngestMojoPageData(data, planned_, allowed, is_main, &state_);
+      if (state_.main_oversized) return CompleteOversized(state_.oversize_error);
+      if (state_.main_fallback) return CompleteFallback();
+    }
+    raw_replies_.clear();
     if (!state_.viewport_ok || state_.frames.empty() ||
         state_.frames[0].ax_nodes.empty()) {
       return CompleteFallback();
@@ -315,7 +410,7 @@ class MojoSnapshotRunner : public content::WebContentsObserver {
     for (size_t i = 0; i < planned_.size() && i < model->frames.size(); ++i) {
       model->frames[i].local_root = planned_[i].local_root;
       model->frames[i].session = planned_[i].session;
-      model->frames[i].reachable = true;
+      model->frames[i].reachable = planned_[i].reachable;
     }
     model->frames_truncated = model->frames_truncated || state_.truncated;
     model->documents_changed = documents_changed;
@@ -330,10 +425,10 @@ class MojoSnapshotRunner : public content::WebContentsObserver {
   }
 
   void Complete(MojoSnapshotOutcome outcome) {
-    if (finished_) {
-      return;
-    }
+    if (finished_) return;
     finished_ = true;
+    deadline_.Stop();
+    raw_replies_.clear();
     weak_factory_.InvalidateWeakPtrs();
     MojoSnapshotDone done = std::move(done_);
     base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
@@ -345,10 +440,14 @@ class MojoSnapshotRunner : public content::WebContentsObserver {
   raw_ptr<content::WebContents> contents_;
   std::vector<MojoPlannedFrame> planned_;
   std::set<std::string> planned_tokens_;
+  std::map<std::string, std::set<std::string>> allowed_by_root_;
+  std::vector<std::string> root_order_;
+  std::map<std::string, blink::mojom::ArdiaPageSnapshotPtr> raw_replies_;
   double scale_;
   MojoSnapshotDone done_;
   MojoIngestState state_;
   std::set<std::string> stale_tokens_;
+  base::OneShotTimer deadline_;
   int pending_ = 0;
   bool finished_ = false;
   base::WeakPtrFactory<MojoSnapshotRunner> weak_factory_{this};
@@ -358,9 +457,10 @@ class MojoSnapshotRunner : public content::WebContentsObserver {
 
 void IngestMojoPageData(const MojoPageData& page,
                         const std::vector<MojoPlannedFrame>& planned,
-                        const std::set<std::string>& planned_tokens,
+                        const std::set<std::string>& allowed_tokens,
+                        bool is_main_widget,
                         MojoIngestState* state) {
-  if (page.viewport_ok) {
+  if (is_main_widget && page.viewport_ok) {
     state->viewport = page.viewport;
     state->viewport_ok = true;
   }
@@ -370,13 +470,12 @@ void IngestMojoPageData(const MojoPageData& page,
     index_by_token[planned[i].token] = i;
   }
   for (const MojoFrameData& frame : page.frames) {
-    if (!planned_tokens.contains(frame.frame_token)) {
+    if (!allowed_tokens.contains(frame.frame_token) ||
+        !state->seen_frames.insert(frame.frame_token).second) {
       continue;
     }
     auto idx_it = index_by_token.find(frame.frame_token);
-    if (idx_it == index_by_token.end()) {
-      continue;
-    }
+    if (idx_it == index_by_token.end()) continue;
     const size_t frame_index = idx_it->second;
     const bool is_main = frame_index == 0;
     if (frame.dom_truncated ||
@@ -397,20 +496,12 @@ void IngestMojoPageData(const MojoPageData& page,
     doc.scroll = frame.scroll_offset;
     for (const MojoDomNodeData& node : frame.dom_nodes) {
       const int id = node.backend_node_id;
-      if (id > 0) {
-        doc.known.insert(id);
-      }
-      if (node.clickable && id > 0) {
-        doc.clickable.insert(id);
-      }
-      if (node.sensitive && id > 0) {
-        doc.sensitive.insert(id);
-      }
+      if (id > 0) doc.known.insert(id);
+      if (node.clickable && id > 0) doc.clickable.insert(id);
+      if (node.sensitive && id > 0) doc.sensitive.insert(id);
       if (node.has_bounds && id > 0) {
         auto [it, added] = doc.rects.emplace(id, node.bounds);
-        if (!added) {
-          it->second.Union(node.bounds);
-        }
+        if (!added) it->second.Union(node.bounds);
       }
       if (node.has_client_rect && id > 0) {
         doc.client.emplace(id, node.client_rect);
@@ -418,6 +509,7 @@ void IngestMojoPageData(const MojoPageData& page,
       if (!node.child_frame_token.empty() && id > 0) {
         auto child_it = index_by_token.find(node.child_frame_token);
         if (child_it != index_by_token.end() && child_it->second > 0 &&
+            planned[child_it->second].parent == static_cast<int>(frame_index) &&
             state->frames[child_it->second].owner_dom == 0) {
           state->frames[child_it->second].owner_dom = id;
         }
@@ -427,17 +519,27 @@ void IngestMojoPageData(const MojoPageData& page,
         frame.classified && !doc.url.empty() && !doc.rects.empty();
     state->docs[frame.frame_token] = std::move(doc);
     if (frame_index > 0 && frame.owner_dom_node_id > 0 &&
+        planned[frame_index].parent >= 0 &&
+        allowed_tokens.contains(planned[planned[frame_index].parent].token) &&
         state->frames[frame_index].owner_dom == 0) {
       state->frames[frame_index].owner_dom = frame.owner_dom_node_id;
     }
-    if (frame.ax_truncated ||
-        frame.ax_nodes.size() >
-            kMaxRetainedAxNodes - state->retained_ax_nodes) {
+    const size_t ax_room = kMaxRetainedAxNodes - state->retained_ax_nodes;
+    if (frame.ax_nodes.size() > ax_room ||
+        (frame.ax_truncated && frame.ax_nodes.size() >= ax_room)) {
       if (is_main) {
         state->main_oversized = true;
         state->oversize_error =
             std::string("the page's accessibility tree couldn't be read: ") +
             kTooManyElements;
+        return;
+      }
+      state->truncated = true;
+      continue;
+    }
+    if (frame.ax_truncated) {
+      if (is_main) {
+        state->main_fallback = true;
         return;
       }
       state->truncated = true;

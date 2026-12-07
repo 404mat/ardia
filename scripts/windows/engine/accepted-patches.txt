@@ -19,7 +19,6 @@ chromium-global-trace-id-64bit.patch
 chromium-drag-start-event-id.patch
 chromium-devtools-control-token.patch
 chromium-drag-always-ends.patch
-chromium-widget-presentation-callback.patch
 chromium-capture-wake-lock-awake-only.patch
 chromium-fullscreen-ignores-own-capture.patch
 chromium-device-emulation-size-reset.patch

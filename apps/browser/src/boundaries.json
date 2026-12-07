@@ -917,13 +917,15 @@
     {
       "id": "socket-family:agent-tab-interceptors",
       "source": "socket",
-      "guard": "tabs.setInterceptors, tabs.getInterceptors and tabs.answerDialog require an eligible non-private tab (tab_of in the app and CliTabRefusal in the engine), validate dialog timeoutMs within [100, 120000], require absolute non-traversing regular non-symlink paths for fileChooser.files and non-symlink directories for downloads.directory (ValidateInterceptorRegularFile, ValidateInterceptorDirectory, is_safe_interceptor_path), refuse kSave and kUploadFolder file choosers, restrict permissions.allow to non-sensitive permission kinds (NON_SENSITIVE_PERMISSIONS, IsNonSensitivePermissionKind) so hardware/filesystem/identity/protocol permissions are never auto-granted, cap captured dialog and download queues at 64 entries, and cancel all pending dialogs on timeout, navigation, policy change or tab teardown",
+      "guard": "Agent-owned tabs auto-attach default interceptors via IsCliOwnedTab while ordinary non-private inspectable tabs remain completely unintercepted until explicitly opted in by tabs.setInterceptors (gated by tab_of in the app and CliTabRefusal in the engine); tabs.getInterceptors reads without attaching hosts on non-owned tabs and tabs.answerDialog only answers queued dialogs on tabs with an active interceptor host; validation enforces dialog timeoutMs within [100, 120000], caps retained dialog text at 2048 bytes and pending dialogs at 16, requires absolute non-traversing regular files and directories with no disallowed symlinks in any path component (HasDisallowedSymlinkInPath, ValidateInterceptorRegularFile, ValidateInterceptorDirectory, is_safe_interceptor_path), relocates downloads atomically without overwriting off the UI thread (RelocateDownloadFileNoOverwrite), refuses kSave/kUploadFolder and enterprise FILE_ATTACHED upload-scanned choosers, restricts permissions.allow to non-sensitive permission kinds (NON_SENSITIVE_PERMISSIONS, IsNonSensitivePermissionKind) using non-persistent temporary grants (AcceptThisTime or Dismiss), caps captured dialog and download queues at 64 entries, and cancels all pending dialogs on timeout, navigation, policy change or tab teardown",
       "checks": [
         "crates/ardia-app/src/control_ops/interceptors.rs#validate_interceptor_args",
         "crates/ardia-app/src/control_ops/interceptors.rs#NON_SENSITIVE_PERMISSIONS",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#IsNonSensitivePermissionKind",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#ValidateInterceptorRegularFile",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#ValidateInterceptorDirectory",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#HasDisallowedSymlinkInPath",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#ValidateInterceptorRegularFile",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#ValidateInterceptorDirectory",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#RelocateDownloadFileNoOverwrite",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_calls.cc#ValidTabForInterceptor"
       ],
       "detected": false
@@ -1865,7 +1867,7 @@
         "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked",
         "crates/ardia-app/src/launch_open.rs#a_launch_batch_counts_only_the_links_it_opens_and_rejects_bad_lists"
       ],
-      "count": 28
+      "count": 31
     },
     {
       "id": "rust-socket-area:test",

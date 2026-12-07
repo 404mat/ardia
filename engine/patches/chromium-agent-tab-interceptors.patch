@@ -45,24 +45,24 @@
  }
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -9969,6 +9969,9 @@
-   }
- }
+@@ -286,6 +286,9 @@
+ 
+ #include "ardia/core/ac_content_hooks.h"  // nogncheck
  
 +bool (*g_ardia_agent_allows_background_file_chooser)(
 +    content::WebContents* contents) = nullptr;
 +
- void WebContentsImpl::RunFileChooser(
-     base::WeakPtr<FileChooserImpl> file_chooser,
-     RenderFrameHostImpl* render_frame_host,
+ namespace content {
+ 
+ namespace {
 @@ -9980,11 +9983,15 @@
    absl::Cleanup cancel_chooser = [&listener] {
      listener->FileSelectionCanceled();
    };
 -  if (visibility_ != Visibility::VISIBLE) {
 +  const bool ardia_background_allowed =
-+      g_ardia_agent_allows_background_file_chooser &&
-+      g_ardia_agent_allows_background_file_chooser(this);
++      ::g_ardia_agent_allows_background_file_chooser &&
++      ::g_ardia_agent_allows_background_file_chooser(this);
 +  if (!ardia_background_allowed && visibility_ != Visibility::VISIBLE) {
      // Do not allow background or occluded tab to open file chooser.
      return;

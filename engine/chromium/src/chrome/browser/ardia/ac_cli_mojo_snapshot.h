@@ -91,10 +91,12 @@ struct MojoIngestState {
   bool viewport_ok = false;
   bool truncated = false;
   bool main_oversized = false;
+  bool main_fallback = false;
   std::string oversize_error;
   size_t retained_dom_nodes = 0;
   size_t retained_ax_nodes = 0;
   size_t retained_ax_bytes = 0;
+  std::set<std::string> seen_frames;
 };
 
 struct MojoHitAncestorData {
@@ -128,7 +130,8 @@ using MojoSnapshotDone = base::OnceCallback<void(MojoSnapshotOutcome)>;
 
 void IngestMojoPageData(const MojoPageData& page,
                         const std::vector<MojoPlannedFrame>& planned,
-                        const std::set<std::string>& planned_tokens,
+                        const std::set<std::string>& allowed_tokens,
+                        bool is_main_widget,
                         MojoIngestState* state);
 
 base::expected<base::DictValue, std::string> BuildHitProbeDictFromMojo(

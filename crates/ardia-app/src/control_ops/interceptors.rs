@@ -9,11 +9,8 @@ use crate::ipc::ControlError;
 
 pub const NON_SENSITIVE_PERMISSIONS: &[&str] = &[
     "notifications",
-    "clipboard",
-    "midi",
     "multipleDownloads",
     "idleDetection",
-    "storageAccess",
     "windowManagement",
     "sensors",
     "diskQuota",
@@ -325,15 +322,20 @@ mod tests {
 
     #[test]
     fn interceptor_validation_rejects_sensitive_permissions() {
-        let bad = json!({
-            "tab": "t1",
-            "permissions": { "mode": "allowlist", "allow": ["camera"] }
-        });
-        assert!(validate_interceptor_args(&bad).is_err());
+        for forbidden in ["camera", "clipboard", "midi", "storageAccess"] {
+            let bad = json!({
+                "tab": "t1",
+                "permissions": { "mode": "allowlist", "allow": [forbidden] }
+            });
+            assert!(
+                validate_interceptor_args(&bad).is_err(),
+                "{forbidden} must be refused"
+            );
+        }
 
         let good = json!({
             "tab": "t1",
-            "permissions": { "mode": "allowlist", "allow": ["notifications", "clipboard"] },
+            "permissions": { "mode": "allowlist", "allow": ["notifications", "sensors"] },
             "dialogs": { "mode": "queue", "timeoutMs": 5000 },
             "fileChooser": { "mode": "files", "files": ["/tmp/a.txt"], "once": true },
             "downloads": { "mode": "redirect", "directory": "/tmp/agent-dl" }

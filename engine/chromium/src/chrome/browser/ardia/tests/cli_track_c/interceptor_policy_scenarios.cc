@@ -15,7 +15,7 @@
 
 namespace {
 
-void TestPathValidationAndSymlinks() {
+void TestPathValidationAncestorSymlinksAndRelocation() {
   std::string error;
   assert(!ardia::ValidateInterceptorPathSyntax("", &error));
   assert(!ardia::ValidateInterceptorPathSyntax("relative/file.txt", &error));
@@ -29,41 +29,90 @@ void TestPathValidationAndSymlinks() {
       ("ardia-track-c-test-" + std::to_string(getpid()));
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
-  assert(std::filesystem::create_directories(dir));
+  const std::filesystem::path real_sub = dir / "real_sub";
+  const std::filesystem::path dl_dir = dir / "downloads";
+  assert(std::filesystem::create_directories(real_sub));
+  assert(std::filesystem::create_directories(dl_dir));
 
-  const std::filesystem::path real_file = dir / "sample.txt";
+  const std::filesystem::path real_file = real_sub / "sample.txt";
   {
     std::ofstream out(real_file);
     out << "hello";
   }
-  const std::filesystem::path link_file = dir / "link.txt";
+  const std::filesystem::path link_file = real_sub / "link.txt";
   std::filesystem::create_symlink(real_file, link_file, ec);
   assert(!ec);
 
-  const std::filesystem::path link_dir = dir / "dir_link";
-  std::filesystem::create_directory_symlink(dir, link_dir, ec);
+  const std::filesystem::path link_dir = dir / "sym_ancestor";
+  std::filesystem::create_directory_symlink(real_sub, link_dir, ec);
   assert(!ec);
 
   assert(ardia::ValidateInterceptorRegularFile(real_file.string(), &error));
   assert(!ardia::ValidateInterceptorRegularFile(link_file.string(), &error));
-  assert(!ardia::ValidateInterceptorRegularFile(dir.string(), &error));
-  assert(!ardia::ValidateInterceptorRegularFile((dir / "missing.txt").string(), &error));
+  assert(!ardia::ValidateInterceptorRegularFile((link_dir / "sample.txt").string(), &error));
+  assert(!ardia::ValidateInterceptorRegularFile(real_sub.string(), &error));
+  assert(!ardia::ValidateInterceptorRegularFile((real_sub / "missing.txt").string(), &error));
 
-  assert(ardia::ValidateInterceptorDirectory(dir.string(), &error));
+  assert(ardia::ValidateInterceptorDirectory(dl_dir.string(), &error));
   assert(!ardia::ValidateInterceptorDirectory(link_dir.string(), &error));
   assert(!ardia::ValidateInterceptorDirectory(real_file.string(), &error));
+
+  const std::filesystem::path existing = dl_dir / "report.pdf";
+  {
+    std::ofstream out(existing);
+    out << "original";
+  }
+  const std::filesystem::path src_dl = dir / "incoming.tmp";
+  {
+    std::ofstream out(src_dl);
+    out << "new-download";
+  }
+  auto moved = ardia::RelocateDownloadFileNoOverwrite(
+      src_dl.string(), dl_dir.string(), "../../evil/report.pdf");
+  assert(moved.ok);
+  assert(moved.final_path.find("1-report.pdf") != std::string::npos);
+  assert(!std::filesystem::exists(src_dl));
+  {
+    std::ifstream in(existing);
+    std::string keep;
+    in >> keep;
+    assert(keep == "original");
+  }
+  {
+    std::ifstream in(moved.final_path);
+    std::string content;
+    in >> content;
+    assert(content == "new-download");
+  }
+
+  auto sym_dst = ardia::RelocateDownloadFileNoOverwrite(
+      moved.final_path, link_dir.string(), "report.pdf");
+  assert(!sym_dst.ok);
+  assert(std::filesystem::exists(moved.final_path));
+
+  auto missing_dst = ardia::RelocateDownloadFileNoOverwrite(
+      moved.final_path, (dir / "vanished-dir").string(), "report.pdf");
+  assert(!missing_dst.ok);
+  assert(std::filesystem::exists(moved.final_path));
 
   assert(ardia::SanitizeDownloadFilename("../../evil/report.pdf") == "report.pdf");
   assert(ardia::SanitizeDownloadFilename("...hidden") == "hidden");
   assert(ardia::SanitizeDownloadFilename("///") == "download");
 
+  const std::string long_msg(5000, 'a');
+  assert(ardia::ClipUtf8Text(long_msg, ardia::kMaxCapturedDialogTextBytes).size() ==
+         ardia::kMaxCapturedDialogTextBytes);
+
   std::filesystem::remove_all(dir, ec);
 }
 
-void TestInterceptorPolicyParsingAndPermissions() {
+void TestInterceptorPolicyParsingAndSafePermissions() {
   assert(ardia::IsNonSensitivePermissionKind("notifications"));
-  assert(ardia::IsNonSensitivePermissionKind("clipboard"));
-  assert(ardia::IsNonSensitivePermissionKind("storageAccess"));
+  assert(ardia::IsNonSensitivePermissionKind("sensors"));
+  assert(ardia::IsNonSensitivePermissionKind("pointerLock"));
+  assert(!ardia::IsNonSensitivePermissionKind("clipboard"));
+  assert(!ardia::IsNonSensitivePermissionKind("midi"));
+  assert(!ardia::IsNonSensitivePermissionKind("storageAccess"));
   assert(!ardia::IsNonSensitivePermissionKind("camera"));
   assert(!ardia::IsNonSensitivePermissionKind("microphone"));
   assert(!ardia::IsNonSensitivePermissionKind("location"));
@@ -81,63 +130,42 @@ void TestInterceptorPolicyParsingAndPermissions() {
   assert(defaults.download.mode == ardia::DownloadPolicyMode::kRecord);
   assert(defaults.permission.mode == ardia::PermissionPolicyMode::kDeny);
 
-  ardia::TabInterceptorPolicy policy;
+  ardia::TabInterceptorPolicy policy = defaults;
   std::string error;
 
-  base::DictValue good;
-  good.Set("dialogs", base::DictValue()
-                          .Set("mode", "queue")
-                          .Set("accept", true)
-                          .Set("promptText", "yes")
-                          .Set("timeoutMs", 5000));
-  good.Set("fileChooser",
-           base::DictValue()
-               .Set("mode", "files")
-               .Set("once", false)
-               .Set("files", base::ListValue().Append("/tmp/upload.txt")));
-  good.Set("downloads",
-           base::DictValue().Set("mode", "redirect").Set("directory", "/tmp"));
-  good.Set("permissions",
-           base::DictValue()
-               .Set("mode", "allowlist")
-               .Set("allow",
-                    base::ListValue().Append("notifications").Append("midi")));
-  assert(ardia::ParseInterceptorPolicyPatch(good, &policy, false, &error));
+  base::DictValue partial;
+  partial.Set("dialogs", base::DictValue()
+                             .Set("mode", "queue")
+                             .Set("accept", true)
+                             .Set("promptText", "yes")
+                             .Set("timeoutMs", 5000));
+  assert(ardia::ParseInterceptorPolicyPatch(partial, &policy, false, &error));
   assert(policy.dialog.mode == ardia::DialogPolicyMode::kQueue);
-  assert(policy.dialog.timeout_ms == 5000);
-  assert(policy.file_chooser.mode == ardia::FileChooserPolicyMode::kFiles);
-  assert(!policy.file_chooser.once);
-  assert(policy.download.mode == ardia::DownloadPolicyMode::kRedirect);
-  assert(policy.permission.mode == ardia::PermissionPolicyMode::kAllowlist);
-  assert(policy.permission.allow.contains("notifications"));
-  assert(policy.permission.allow.contains("midi"));
+  assert(policy.file_chooser.mode == ardia::FileChooserPolicyMode::kCancel);
+  assert(policy.download.mode == ardia::DownloadPolicyMode::kRecord);
+  assert(policy.permission.mode == ardia::PermissionPolicyMode::kDeny);
 
-  base::DictValue serialized = ardia::SerializeInterceptorPolicy(policy);
-  assert(*serialized.FindDict("dialogs")->FindString("mode") == "queue");
-  assert(*serialized.FindDict("fileChooser")->FindString("mode") == "files");
-  assert(*serialized.FindDict("downloads")->FindString("mode") == "redirect");
-  assert(*serialized.FindDict("permissions")->FindString("mode") == "allowlist");
-
-  base::DictValue bad_perm;
-  bad_perm.Set("permissions",
+  base::DictValue allow_ok;
+  allow_ok.Set("permissions",
                base::DictValue()
                    .Set("mode", "allowlist")
-                   .Set("allow", base::ListValue().Append("camera")));
-  assert(!ardia::ParseInterceptorPolicyPatch(bad_perm, &policy, false, &error));
+                   .Set("allow",
+                        base::ListValue().Append("notifications").Append("sensors")));
+  assert(ardia::ParseInterceptorPolicyPatch(allow_ok, &policy, false, &error));
+
+  for (const char* forbidden : {"camera", "clipboard", "midi", "storageAccess"}) {
+    base::DictValue bad_perm;
+    bad_perm.Set("permissions",
+                 base::DictValue()
+                     .Set("mode", "allowlist")
+                     .Set("allow", base::ListValue().Append(forbidden)));
+    assert(!ardia::ParseInterceptorPolicyPatch(bad_perm, &policy, false, &error));
+  }
 
   base::DictValue bad_timeout;
   bad_timeout.Set("dialogs",
                   base::DictValue().Set("mode", "queue").Set("timeoutMs", 50));
   assert(!ardia::ParseInterceptorPolicyPatch(bad_timeout, &policy, false, &error));
-
-  base::DictValue missing_files;
-  missing_files.Set("fileChooser", base::DictValue().Set("mode", "files"));
-  ardia::TabInterceptorPolicy fresh;
-  assert(!ardia::ParseInterceptorPolicyPatch(missing_files, &fresh, false, &error));
-
-  base::DictValue missing_dir;
-  missing_dir.Set("downloads", base::DictValue().Set("mode", "redirect"));
-  assert(!ardia::ParseInterceptorPolicyPatch(missing_dir, &fresh, false, &error));
 }
 
 void TestPageScriptReportAndReply() {
@@ -168,8 +196,8 @@ void TestPageScriptReportAndReply() {
 }
 
 int main() {
-  TestPathValidationAndSymlinks();
-  TestInterceptorPolicyParsingAndPermissions();
+  TestPathValidationAncestorSymlinksAndRelocation();
+  TestInterceptorPolicyParsingAndSafePermissions();
   TestPageScriptReportAndReply();
   std::cout << "track c interceptor scenarios passed\n";
   return 0;

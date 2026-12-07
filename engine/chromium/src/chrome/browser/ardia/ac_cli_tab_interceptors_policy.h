@@ -6,23 +6,23 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
 #include "base/values.h"
+#include "chrome/browser/ardia/ac_cli_tab_interceptors_fs.h"
 
 namespace ardia {
 
 inline constexpr size_t kMaxCapturedDialogs = 64;
+inline constexpr size_t kMaxPendingDialogs = 16;
+inline constexpr size_t kMaxCapturedDialogTextBytes = 2048;
 inline constexpr size_t kMaxCapturedDownloads = 64;
 inline constexpr size_t kMaxInterceptorFiles = 32;
-inline constexpr size_t kMaxInterceptorPathBytes = 4096;
 inline constexpr int kDefaultDialogTimeoutMs = 30000;
 inline constexpr int kMinDialogTimeoutMs = 100;
 inline constexpr int kMaxDialogTimeoutMs = 120000;
@@ -91,6 +91,17 @@ struct CapturedDownload {
   std::string error;
 };
 
+inline std::string ClipUtf8Text(std::string_view input, size_t max_bytes) {
+  if (input.size() <= max_bytes) {
+    return std::string(input);
+  }
+  size_t n = max_bytes;
+  while (n > 0 && (static_cast<unsigned char>(input[n]) & 0xC0) == 0x80) {
+    --n;
+  }
+  return std::string(input.substr(0, n));
+}
+
 inline TabInterceptorPolicy OwnedTabDefaultInterceptorPolicy() {
   TabInterceptorPolicy policy;
   policy.dialog.mode = DialogPolicyMode::kAuto;
@@ -102,120 +113,11 @@ inline TabInterceptorPolicy OwnedTabDefaultInterceptorPolicy() {
 }
 
 inline bool IsNonSensitivePermissionKind(std::string_view kind) {
-  static constexpr std::array<std::string_view, 11> kAllowed = {
-      "notifications", "clipboard", "midi",          "multipleDownloads",
-      "idleDetection", "storageAccess", "windowManagement", "sensors",
-      "diskQuota",     "pointerLock",   "keyboardLock",
+  static constexpr std::array<std::string_view, 8> kAllowed = {
+      "notifications", "multipleDownloads", "idleDetection",
+      "windowManagement", "sensors", "diskQuota", "pointerLock", "keyboardLock",
   };
   return std::find(kAllowed.begin(), kAllowed.end(), kind) != kAllowed.end();
-}
-
-inline bool ValidateInterceptorPathSyntax(std::string_view path,
-                                          std::string* error) {
-  if (path.empty() || path.size() > kMaxInterceptorPathBytes) {
-    if (error) *error = "path must be a non-empty absolute path";
-    return false;
-  }
-  for (char ch : path) {
-    if (ch == '\0' || ch == '\r' || ch == '\n') {
-      if (error) *error = "path contains control characters";
-      return false;
-    }
-  }
-  const bool posix_abs = path[0] == '/';
-  const bool win_abs =
-      path.size() >= 3 &&
-      ((path[0] >= 'A' && path[0] <= 'Z') ||
-       (path[0] >= 'a' && path[0] <= 'z')) &&
-      path[1] == ':' && (path[2] == '\\' || path[2] == '/');
-  if (!posix_abs && !win_abs) {
-    if (error) *error = "path must be absolute";
-    return false;
-  }
-  size_t pos = 0;
-  while (pos < path.size()) {
-    size_t next = path.find_first_of("/\\", pos);
-    std::string_view seg =
-        next == std::string_view::npos ? path.substr(pos) : path.substr(pos, next - pos);
-    if (seg == "..") {
-      if (error) *error = "path must not contain parent traversal (..)";
-      return false;
-    }
-    if (next == std::string_view::npos) break;
-    pos = next + 1;
-  }
-  return true;
-}
-
-inline bool ValidateInterceptorRegularFile(const std::string& path,
-                                           std::string* error) {
-  if (!ValidateInterceptorPathSyntax(path, error)) {
-    return false;
-  }
-  std::error_code ec;
-  const std::filesystem::path fs_path(path);
-  const std::filesystem::file_status st =
-      std::filesystem::symlink_status(fs_path, ec);
-  if (ec || !std::filesystem::exists(st)) {
-    if (error) *error = "file does not exist";
-    return false;
-  }
-  if (std::filesystem::is_symlink(st)) {
-    if (error) *error = "symlinks are not allowed";
-    return false;
-  }
-  if (!std::filesystem::is_regular_file(st)) {
-    if (error) *error = "path must be a regular file";
-    return false;
-  }
-  return true;
-}
-
-inline bool ValidateInterceptorDirectory(const std::string& path,
-                                         std::string* error) {
-  if (!ValidateInterceptorPathSyntax(path, error)) {
-    return false;
-  }
-  std::error_code ec;
-  const std::filesystem::path fs_path(path);
-  const std::filesystem::file_status st =
-      std::filesystem::symlink_status(fs_path, ec);
-  if (ec || !std::filesystem::exists(st)) {
-    if (error) *error = "directory does not exist";
-    return false;
-  }
-  if (std::filesystem::is_symlink(st)) {
-    if (error) *error = "symlinks are not allowed for download directory";
-    return false;
-  }
-  if (!std::filesystem::is_directory(st)) {
-    if (error) *error = "path must be a directory";
-    return false;
-  }
-  return true;
-}
-
-inline std::string SanitizeDownloadFilename(std::string_view raw) {
-  size_t sep = raw.find_last_of("/\\");
-  std::string_view base = sep == std::string_view::npos ? raw : raw.substr(sep + 1);
-  std::string clean;
-  clean.reserve(base.size());
-  for (char ch : base) {
-    if (ch == '\0' || ch == '\r' || ch == '\n' || ch == '/' || ch == '\\') {
-      continue;
-    }
-    clean.push_back(ch);
-  }
-  while (!clean.empty() && clean.front() == '.') {
-    clean.erase(clean.begin());
-  }
-  if (clean.empty()) {
-    clean = "download";
-  }
-  if (clean.size() > 180) {
-    clean.resize(180);
-  }
-  return clean;
 }
 
 inline bool ParseInterceptorPolicyPatch(const base::DictValue& args,
@@ -248,7 +150,8 @@ inline bool ParseInterceptorPolicyPatch(const base::DictValue& args,
       next.dialog.accept = *accept;
     }
     if (const std::string* prompt = dict->FindString("promptText")) {
-      next.dialog.prompt_text = *prompt;
+      next.dialog.prompt_text =
+          ClipUtf8Text(*prompt, kMaxCapturedDialogTextBytes);
     }
     if (std::optional<int> timeout = dict->FindInt("timeoutMs")) {
       if (*timeout < kMinDialogTimeoutMs || *timeout > kMaxDialogTimeoutMs) {

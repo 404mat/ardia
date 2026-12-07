@@ -25,8 +25,11 @@
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/document_user_data.h"
+#include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/web_contents_user_data.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -65,6 +68,36 @@ uint64_t NextDocumentNavSeq() {
   static uint64_t next = 0;
   return ++next;
 }
+
+class TabNavSeqTracker
+    : public content::WebContentsUserData<TabNavSeqTracker>,
+      public content::WebContentsObserver {
+ public:
+  ~TabNavSeqTracker() override = default;
+
+  static TabNavSeqTracker* GetOrCreate(content::WebContents* contents) {
+    CreateForWebContents(contents);
+    return FromWebContents(contents);
+  }
+
+  uint64_t seq() const { return seq_; }
+
+  void PrimaryPageChanged(content::Page& page) override {
+    seq_ = NextDocumentNavSeq();
+  }
+
+ private:
+  friend class content::WebContentsUserData<TabNavSeqTracker>;
+  explicit TabNavSeqTracker(content::WebContents* contents)
+      : content::WebContentsUserData<TabNavSeqTracker>(*contents),
+        content::WebContentsObserver(contents),
+        seq_(NextDocumentNavSeq()) {}
+
+  uint64_t seq_;
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(TabNavSeqTracker);
 
 class DocumentIdentity : public content::DocumentUserData<DocumentIdentity> {
  public:
@@ -287,6 +320,12 @@ std::optional<int32_t> GetDocumentPageScriptId(content::RenderFrameHost* frame) 
 uint64_t GetDocumentNavSeq(content::RenderFrameHost* frame) {
   if (!frame) {
     return 0;
+  }
+  if (frame->IsInPrimaryMainFrame()) {
+    if (content::WebContents* contents =
+            content::WebContents::FromRenderFrameHost(frame)) {
+      return TabNavSeqTracker::GetOrCreate(contents)->seq();
+    }
   }
   return DocumentIdentity::GetOrCreateForCurrentDocument(frame)->nav_seq();
 }
