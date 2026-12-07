@@ -583,19 +583,13 @@ impl GuardedTcp {
                 WS_CLOSED,
             ));
         }
-        if let Some(deadline) = *self.shared.close_deadline.lock() {
-            let Some(left) = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|left| !left.is_zero())
-            else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::ConnectionAborted,
-                    WS_CLOSED,
-                ));
-            };
-            let slice = left.min(SOCKET_POLL).max(Duration::from_millis(1));
-            let _ = self.tcp.set_read_timeout(Some(slice));
-            let _ = self.tcp.set_write_timeout(Some(slice));
+        if let Some(deadline) = *self.shared.close_deadline.lock()
+            && Instant::now() >= deadline
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                WS_CLOSED,
+            ));
         }
         Ok(())
     }
@@ -647,14 +641,22 @@ impl Deadlined {
 
     fn settle(&mut self) -> std::io::Result<()> {
         self.deadline = None;
-        self.control.set_read_timeout(Some(SOCKET_POLL))?;
-        self.control.set_write_timeout(Some(SOCKET_POLL))
+        self.control.set_nonblocking(true)
     }
 
-    fn bound_close(&self, left: Duration) {
-        let slice = left.min(SOCKET_POLL).max(Duration::from_millis(1));
-        let _ = self.control.set_read_timeout(Some(slice));
-        let _ = self.control.set_write_timeout(Some(slice));
+    #[cfg(unix)]
+    fn wait_io(&self, timeout: Duration, want_write: bool) {
+        use std::os::fd::AsRawFd as _;
+        let events = libc::POLLIN | if want_write { libc::POLLOUT } else { 0 };
+        let mut fds = [libc::pollfd {
+            fd: self.control.as_raw_fd(),
+            events,
+            revents: 0,
+        }];
+        let ms = timeout.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+        unsafe {
+            libc::poll(fds.as_mut_ptr(), 1, ms);
+        }
     }
 }
 
@@ -791,6 +793,15 @@ type Pending = Option<(tungstenite::Message, usize)>;
 struct Outbox {
     pending: Pending,
     needs_flush: bool,
+    buffered: Option<Outgoing>,
+}
+
+fn close_or_error(control: &SocketControl, id: u64, error: &tungstenite::Error) -> Value {
+    if control.closing.load(Ordering::Acquire) || control.canceled.load(Ordering::Acquire) {
+        json!({ "id": id, "code": 1000 })
+    } else {
+        json!({ "id": id, "error": error.to_string() })
+    }
 }
 
 fn send_outgoing<S: Read + Write>(
@@ -799,34 +810,41 @@ fn send_outgoing<S: Read + Write>(
     outgoing: &Receiver<Outgoing>,
     queued: &AtomicUsize,
     outbox: &mut Outbox,
-    close_deadline: Option<Instant>,
+    control: &SocketControl,
 ) -> Option<Value> {
     use tungstenite::Message;
-    if let Some(deadline) = close_deadline {
-        if let Some((_, charge)) = outbox.pending.take() {
-            queued.fetch_sub(charge, Ordering::AcqRel);
-        }
-        if Instant::now() >= deadline {
-            return Some(json!({ "id": id, "code": 1000 }));
-        }
-        let _ = socket.close(None);
-        return match socket.flush() {
-            Ok(()) => {
-                outbox.needs_flush = false;
-                Some(json!({ "id": id, "code": 1000 }))
-            }
-            Err(error) if transient(&error) => {
-                (Instant::now() >= deadline).then(|| json!({ "id": id, "code": 1000 }))
-            }
-            Err(_) => Some(json!({ "id": id, "code": 1000 })),
-        };
-    }
     let mut flushed_for_it = false;
     loop {
+        if control.closing.load(Ordering::Acquire) {
+            let deadline = *control
+                .close_deadline
+                .lock()
+                .get_or_insert_with(|| Instant::now() + CLOSE_TIMEOUT);
+            if let Some((_, charge)) = outbox.pending.take() {
+                queued.fetch_sub(charge, Ordering::AcqRel);
+            }
+            if Instant::now() >= deadline {
+                return Some(json!({ "id": id, "code": 1000 }));
+            }
+            let _ = socket.close(None);
+            return match socket.flush() {
+                Ok(()) => {
+                    outbox.needs_flush = false;
+                    Some(json!({ "id": id, "code": 1000 }))
+                }
+                Err(error) if transient(&error) => {
+                    (Instant::now() >= deadline).then(|| json!({ "id": id, "code": 1000 }))
+                }
+                Err(_) => Some(json!({ "id": id, "code": 1000 })),
+            };
+        }
         let (message, charge) = match outbox.pending.take() {
             Some(waiting) => waiting,
             None => {
-                let next = outgoing.try_recv();
+                let next = match outbox.buffered.take() {
+                    Some(waiting) => Ok(waiting),
+                    None => outgoing.try_recv(),
+                };
                 let charge = next.as_ref().map_or(0, Outgoing::charge);
                 match next {
                     Ok(Outgoing::Text(text)) => (Message::text(text), charge),
@@ -844,7 +862,7 @@ fn send_outgoing<S: Read + Write>(
                                 Err(error) if transient(&error) => {}
                                 Err(error) => {
                                     let _ = socket.close(None);
-                                    return Some(json!({ "id": id, "error": error.to_string() }));
+                                    return Some(close_or_error(control, id, &error));
                                 }
                             }
                         }
@@ -876,7 +894,7 @@ fn send_outgoing<S: Read + Write>(
                     Err(error) if transient(&error) => return None,
                     Err(error) => {
                         let _ = socket.close(None);
-                        return Some(json!({ "id": id, "error": error.to_string() }));
+                        return Some(close_or_error(control, id, &error));
                     }
                 }
             }
@@ -887,9 +905,42 @@ fn send_outgoing<S: Read + Write>(
             }
             Err(error) => {
                 let _ = socket.close(None);
-                return Some(json!({ "id": id, "error": error.to_string() }));
+                return Some(close_or_error(control, id, &error));
             }
         }
+    }
+}
+
+#[cfg(unix)]
+fn wait_pump(
+    socket: &Socket,
+    _outgoing: &Receiver<Outgoing>,
+    _outbox: &mut Outbox,
+    timeout: Duration,
+    want_write: bool,
+) {
+    socket.get_ref().wait_io(timeout, want_write);
+}
+
+#[cfg(not(unix))]
+fn wait_pump(
+    _socket: &Socket,
+    outgoing: &Receiver<Outgoing>,
+    outbox: &mut Outbox,
+    timeout: Duration,
+    want_write: bool,
+) {
+    let slice = if want_write {
+        timeout.min(Duration::from_millis(10))
+    } else {
+        timeout
+    };
+    match outgoing.recv_timeout(slice) {
+        Ok(next) => outbox.buffered = Some(next),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            outbox.buffered = Some(Outgoing::Close);
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
     }
 }
 
@@ -920,20 +971,12 @@ fn run_socket_pump(
             if Instant::now() >= deadline {
                 return json!({ "id": id, "code": 1000 });
             }
-            let left = deadline.saturating_duration_since(Instant::now());
-            socket.get_mut().bound_close(left);
             Some(deadline)
         } else {
             None
         };
-        if let Some(closed) = send_outgoing(
-            &mut socket,
-            id,
-            outgoing,
-            queued,
-            &mut outbox,
-            close_deadline,
-        ) {
+        if let Some(closed) = send_outgoing(&mut socket, id, outgoing, queued, &mut outbox, control)
+        {
             return closed;
         }
         match socket.read() {
@@ -955,7 +998,19 @@ fn run_socket_pump(
                 };
             }
             Ok(_) => {}
-            Err(error) if transient(&error) => {}
+            Err(error) if transient(&error) => {
+                let wait = match close_deadline {
+                    Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
+                        Some(left) if !left.is_zero() => left.min(SOCKET_POLL),
+                        _ => return json!({ "id": id, "code": 1000 }),
+                    },
+                    None => SOCKET_POLL,
+                };
+                let want_write = outbox.pending.is_some()
+                    || outbox.needs_flush
+                    || control.closing.load(Ordering::Acquire);
+                wait_pump(&socket, outgoing, &mut outbox, wait, want_write);
+            }
             Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
                 return json!({ "id": id });
             }
@@ -1628,8 +1683,9 @@ mod tests {
             queued.fetch_add(charge, Ordering::AcqRel);
         }
         let mut outbox = Outbox::default();
+        let control = SocketControl::default();
         assert_eq!(
-            send_outgoing(&mut socket, 7, &incoming, &queued, &mut outbox, None),
+            send_outgoing(&mut socket, 7, &incoming, &queued, &mut outbox, &control),
             None,
             "a full write buffer waits instead of closing"
         );
@@ -1644,7 +1700,7 @@ mod tests {
         gate.open.store(true, Ordering::Release);
         for _ in 0..4 {
             assert_eq!(
-                send_outgoing(&mut socket, 7, &incoming, &queued, &mut outbox, None),
+                send_outgoing(&mut socket, 7, &incoming, &queued, &mut outbox, &control),
                 None
             );
         }
@@ -1654,7 +1710,7 @@ mod tests {
         assert!(gate.written.load(Ordering::Acquire) >= 3 * MAX_WS_SEND_MESSAGE_BYTES);
         drop(outgoing);
         assert_eq!(
-            send_outgoing(&mut socket, 7, &incoming, &queued, &mut outbox, None),
+            send_outgoing(&mut socket, 7, &incoming, &queued, &mut outbox, &control),
             Some(json!({ "id": 7, "code": 1000 }))
         );
     }
@@ -1673,8 +1729,9 @@ mod tests {
         queued.fetch_add(msg.charge(), Ordering::AcqRel);
         outgoing.send(msg).unwrap();
         let mut outbox = Outbox::default();
+        let control = SocketControl::default();
         assert_eq!(
-            send_outgoing(&mut socket, 9, &incoming, &queued, &mut outbox, None),
+            send_outgoing(&mut socket, 9, &incoming, &queued, &mut outbox, &control),
             None
         );
         assert!(outbox.pending.is_none());
@@ -1683,7 +1740,7 @@ mod tests {
         assert_eq!(gate.written.load(Ordering::Acquire), 0);
         gate.open.store(true, Ordering::Release);
         assert_eq!(
-            send_outgoing(&mut socket, 9, &incoming, &queued, &mut outbox, None),
+            send_outgoing(&mut socket, 9, &incoming, &queued, &mut outbox, &control),
             None
         );
         assert!(!outbox.needs_flush);
@@ -1719,25 +1776,24 @@ mod tests {
         }
         let mut outbox = Outbox::default();
         assert_eq!(
-            send_outgoing(&mut socket, id, &incoming, &queued, &mut outbox, None),
+            send_outgoing(&mut socket, id, &incoming, &queued, &mut outbox, &control),
             None
         );
         assert!(outbox.pending.is_some());
 
-        assert!(open.close_one(id));
+        assert!(open.close_one_within(id, Duration::from_millis(20)));
         assert!(open.holds(id), "slot stays occupied until the worker exits");
         assert!(control.close_deadline.lock().is_some());
         assert!(!open.close_one(id), "duplicate close returns false");
         assert!(send_on(&open, &[json!(id), json!("late")]).is_err());
 
-        let deadline = Some(Instant::now() + Duration::from_millis(20));
-        let first = send_outgoing(&mut socket, id, &incoming, &queued, &mut outbox, deadline);
+        let first = send_outgoing(&mut socket, id, &incoming, &queued, &mut outbox, &control);
         assert!(outbox.pending.is_none());
         let closed = if first.is_some() {
             first
         } else {
             std::thread::sleep(Duration::from_millis(30));
-            send_outgoing(&mut socket, id, &incoming, &queued, &mut outbox, deadline)
+            send_outgoing(&mut socket, id, &incoming, &queued, &mut outbox, &control)
         };
         assert_eq!(closed, Some(json!({ "id": id, "code": 1000 })));
         open.remove(id);
@@ -1822,6 +1878,99 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(2),
             "trickling peer kept close worker alive for {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn closing_an_in_flight_write_exits_at_the_deadline_with_code_1000() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let draining = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let Ok(ws) = tungstenite::accept(stream) else {
+                return;
+            };
+            let mut raw = ws.into_inner();
+            let _ = raw.set_read_timeout(Some(Duration::from_millis(50)));
+            let mut byte = [0u8; 1];
+            while !draining.load(Ordering::Acquire) {
+                match raw.read(&mut byte) {
+                    Ok(0) => return,
+                    Ok(_) => std::thread::sleep(Duration::from_millis(25)),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        let live = Arc::new(Open::default());
+        let (tx, rx) = channel();
+        let live_queued = Arc::new(AtomicUsize::new(0));
+        let live_control: Control = Arc::default();
+        let ready = Arc::new(AtomicBool::new(false));
+        let live_id = live
+            .add(Handle::Socket {
+                outgoing: tx.clone(),
+                queued: Arc::clone(&live_queued),
+                control: Arc::clone(&live_control),
+                ready: Arc::clone(&ready),
+            })
+            .unwrap();
+        let url = url::Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let live_socket = connect_socket(
+            &url,
+            &[],
+            &live_control,
+            &live.dials,
+            &|| live.holds(live_id),
+            Instant::now() + HANDSHAKE_TIMEOUT,
+        )
+        .unwrap();
+        ready.store(true, Ordering::Release);
+        let payload = "w".repeat(MAX_WS_SEND_MESSAGE_BYTES);
+        let charge = Outgoing::Text(payload.clone()).charge();
+        for _ in 0..8 {
+            live_queued.fetch_add(charge, Ordering::AcqRel);
+            tx.send(Outgoing::Text(payload.clone())).unwrap();
+        }
+        let worker = {
+            let kept = Arc::clone(&live);
+            let control = Arc::clone(&live_control);
+            let queued = Arc::clone(&live_queued);
+            std::thread::spawn(move || {
+                let outcome = run_socket_pump(
+                    live_id,
+                    live_socket,
+                    &rx,
+                    &queued,
+                    &control,
+                    &|| true,
+                    &|_| {},
+                );
+                kept.remove(live_id);
+                cut(&control);
+                outcome
+            })
+        };
+        std::thread::sleep(Duration::from_millis(40));
+        let closing_at = Instant::now();
+        assert!(live.close_one_within(live_id, Duration::from_millis(150)));
+        let outcome = worker.join().unwrap();
+        let elapsed = closing_at.elapsed();
+        stop.store(true, Ordering::Release);
+        let _ = server.join();
+        assert_eq!(outcome, json!({ "id": live_id, "code": 1000 }));
+        assert!(!live.holds(live_id), "worker released its own slot");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "slow-draining write kept close worker alive for {elapsed:?}"
         );
     }
 
