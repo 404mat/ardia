@@ -225,6 +225,69 @@ pub fn feed_configured(feed: &str, key: &str) -> bool {
     matches!(scheme.as_deref(), Some("https" | "http")) && !key.trim().is_empty()
 }
 
+pub fn backend_available() -> bool {
+    platform::Sparkle::available()
+}
+
+pub fn peek_state() -> Option<UpdaterState> {
+    UPDATER.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|updater| updater.as_ref().map(Updater::state))
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendStart {
+    NotTried,
+    Started,
+    Failed,
+}
+
+impl BackendStart {
+    pub fn name(self) -> &'static str {
+        match self {
+            BackendStart::NotTried => "notTried",
+            BackendStart::Started => "started",
+            BackendStart::Failed => "failed",
+        }
+    }
+}
+
+pub fn peek_backend_start() -> Option<BackendStart> {
+    UPDATER.with(|cell| {
+        cell.try_borrow().ok().and_then(|updater| {
+            updater.as_ref().map(|updater| {
+                if !updater.configured_by_bundle() {
+                    BackendStart::NotTried
+                } else if updater.sparkle.is_some() {
+                    BackendStart::Started
+                } else {
+                    BackendStart::Failed
+                }
+            })
+        })
+    })
+}
+
+pub const STARTS_ON_LAUNCH: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+pub fn build_configured() -> bool {
+    configured_from(platform::info_string)
+}
+
+pub fn build_configured_peek() -> bool {
+    configured_from(platform::info_string_peek)
+}
+
+fn configured_from(info: impl Fn(&str) -> Option<String>) -> bool {
+    let feed = Updater::feed_override()
+        .or_else(|| info("SUFeedURL"))
+        .unwrap_or_default();
+    let key = info("SUPublicEDKey").unwrap_or_default();
+    feed_configured(&feed, &key)
+}
+
 pub struct Updater {
     isolated: bool,
     background: bool,
@@ -1477,11 +1540,7 @@ impl Updater {
         if self.isolated && Self::feed_override().is_none() {
             return false;
         }
-        let feed = Self::feed_override()
-            .or_else(|| platform::info_string("SUFeedURL"))
-            .unwrap_or_default();
-        let key = platform::info_string("SUPublicEDKey").unwrap_or_default();
-        feed_configured(&feed, &key)
+        build_configured()
     }
 
     pub fn configured(&self) -> bool {
@@ -1793,6 +1852,10 @@ mod platform {
             Some("nightly") => super::UpdateChannel::Nightly,
             _ => super::UpdateChannel::Stable,
         }
+    }
+
+    pub fn info_string_peek(key: &str) -> Option<String> {
+        info_string(key)
     }
 
     pub fn info_string(key: &str) -> Option<String> {
@@ -2147,7 +2210,8 @@ mod platform {
     }
 
     impl Sparkle {
-        pub fn start() -> Option<Sparkle> {
+        fn framework_classes() -> Option<(Retained<AnyObject>, &'static AnyClass, &'static AnyClass)>
+        {
             let bundle: Option<Retained<AnyObject>> =
                 unsafe { msg_send![class!(NSBundle), mainBundle] };
             let bundle = bundle?;
@@ -2163,6 +2227,15 @@ mod platform {
             }
             let standard_class = AnyClass::get(c"SPUStandardUserDriver")?;
             let updater_class = AnyClass::get(c"SPUUpdater")?;
+            Some((bundle, standard_class, updater_class))
+        }
+
+        pub fn available() -> bool {
+            Self::framework_classes().is_some()
+        }
+
+        pub fn start() -> Option<Sparkle> {
+            let (bundle, standard_class, updater_class) = Self::framework_classes()?;
             let delegate: Retained<UpdaterDelegate> =
                 unsafe { msg_send![UpdaterDelegate::alloc(), init] };
             let standard: Option<Retained<AnyObject>> = unsafe {
@@ -2278,6 +2351,9 @@ mod platform {
     pub fn info_string(_key: &str) -> Option<String> {
         None
     }
+    pub fn info_string_peek(key: &str) -> Option<String> {
+        info_string(key)
+    }
     pub fn default_string(_key: &str) -> Option<String> {
         None
     }
@@ -2308,6 +2384,9 @@ mod platform {
     pub struct Sparkle;
 
     impl Sparkle {
+        pub fn available() -> bool {
+            false
+        }
         pub fn start() -> Option<Sparkle> {
             None
         }
@@ -2460,6 +2539,17 @@ mod platform {
         super::channel_of_version(&crate::cli::current_app_version())
     }
     pub fn info_string(key: &str) -> Option<String> {
+        info_string_with(key, install)
+    }
+    pub fn info_string_peek(key: &str) -> Option<String> {
+        info_string_with(key, peek_install)
+    }
+    fn peek_install() -> Option<Install> {
+        INSTALL
+            .with(|install| install.borrow().clone())
+            .unwrap_or_else(read_install)
+    }
+    fn info_string_with(key: &str, install: impl FnOnce() -> Option<Install>) -> Option<String> {
         let refused_override = super::Updater::feed_override()
             .is_some_and(|feed| !ardia_update_core::is_valid_windows_published_under(&feed));
         if refused_override || data_dir().is_none() || install().is_none() {
@@ -2719,6 +2809,9 @@ mod platform {
     }
 
     impl Sparkle {
+        pub fn available() -> bool {
+            data_dir().is_some() && peek_install().is_some()
+        }
         pub fn start() -> Option<Sparkle> {
             let downloads = data_dir()?.join(updates::DOWNLOADS_FOLDER);
             let transport = crate::net::shared_when_first_used()?;

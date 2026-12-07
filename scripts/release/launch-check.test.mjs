@@ -46,7 +46,7 @@ test("release scripts and workflows only invoke local scripts that exist", () =>
   assert.deepEqual(missing, []);
 });
 
-test("launch-check.sh launches, checks uBlock Origin, quits cleanly, and verifies codesign", () => {
+test("launch-check.sh launches, runs the packaged feature checks, quits cleanly, and verifies codesign", () => {
   const fixture = mkdtempSync(join(tmpdir(), "ac-launch-check-"));
   mkdirSync(join(fixture, "scripts/release"), { recursive: true });
   mkdirSync(join(fixture, "scripts/lib"), { recursive: true });
@@ -78,10 +78,19 @@ export function attach(dir) {
   };
 }
 `);
-  writeFileSync(join(fixture, "scripts/lib/ubo-ready.mjs"), `
-import { appendFileSync } from "node:fs";
-appendFileSync(${JSON.stringify(events)}, \`ubo:\${process.argv[2]}:\${process.argv[3]}\\n\`);
-process.exit(process.env.FAKE_UBO_FAIL === "1" ? 1 : 0);
+  writeFileSync(join(fixture, "scripts/verify-packaged-features.mjs"), `
+import { appendFileSync, existsSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+const events = ${JSON.stringify(events)};
+export function seedSession(dir) {
+  appendFileSync(events, "seed\\n");
+}
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  const args = process.argv.slice(2);
+  const flag = (name) => args[args.indexOf(name) + 1];
+  appendFileSync(events, \`features:\${flag("--cdp-port")}:\${flag("--platform")}:\${flag("--timeout-seconds")}:\${flag("--attach-socket").endsWith("ArdiaControl.sock")}\\n\`);
+  process.exit(process.env.FAKE_FEATURES_FAIL === "1" ? 1 : 0);
+}
 `);
   const stub = (name, body) => {
     const file = join(fixture, "bin", name);
@@ -99,9 +108,10 @@ process.exit(process.env.FAKE_UBO_FAIL === "1" ? 1 : 0);
   const ok = runCheck();
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   const log = readFileSync(events, "utf8").trim().split("\n");
-  assert.deepEqual(log.slice(0, 5), [
+  assert.deepEqual(log.slice(0, 6), [
+    "seed",
     `launch:${join(fixture, "Ardia.app")}:none:false`,
-    "ubo:49152:90",
+    "features:49152:macos:90:true",
     "sleep:5",
     "quit:true",
     `codesign:--verify --deep --strict ${join(fixture, "Ardia.app")}`,
@@ -111,9 +121,9 @@ process.exit(process.env.FAKE_UBO_FAIL === "1" ? 1 : 0);
   assert.notEqual(gone.status, 0);
   assert.match(gone.stderr, /the app quit before the check ended/);
 
-  const uboFail = runCheck({ FAKE_UBO_FAIL: "1" });
-  assert.notEqual(uboFail.status, 0);
-  assert.match(uboFail.stderr, /uBlock Origin wasn't ready and blocking/);
+  const featuresFail = runCheck({ FAKE_FEATURES_FAIL: "1" });
+  assert.notEqual(featuresFail.status, 0);
+  assert.match(featuresFail.stderr, /failed its packaged feature checks, uBlock Origin blocking among them/);
 });
 
 test("launch-check.sh runs an Intel app under Rosetta, and without Rosetta checks its x86_64 slice instead of launching", () => {
@@ -129,7 +139,7 @@ import { appendFileSync } from "node:fs";
 export async function launch(app, opts) { appendFileSync(${JSON.stringify(events)}, "launch\\n"); return { pid: 1, port: 2, data: opts.data, log: "" }; }
 export function attach() { return { async quit() { appendFileSync(${JSON.stringify(events)}, "quit\\n"); } }; }
 `);
-  writeFileSync(join(fixture, "scripts/lib/ubo-ready.mjs"), "process.exit(0);\n");
+  writeFileSync(join(fixture, "scripts/verify-packaged-features.mjs"), "export function seedSession() {}\n");
   const stub = (name, body) => {
     writeFileSync(join(fixture, "bin", name), `#!/usr/bin/env bash\n${body}\n`);
     chmodSync(join(fixture, "bin", name), 0o755);

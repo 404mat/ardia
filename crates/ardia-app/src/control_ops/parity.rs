@@ -10,6 +10,10 @@ pub const NEW_ON_MAC: &[(&str, &str)] = &[
         "a test-only probe of the page-header window drag's renderer check, which the old app never had (#6830)",
     ),
     (
+        "features.status",
+        "added after the port: a read-only view of what Settings shows for updates, the ad blocker and Sync's platform copy, for packaged-build checks (#7452)",
+    ),
+    (
         "sync.addRemoteProfile",
         "added after the port: Settings' Add beside a profile from another device (#4577)",
     ),

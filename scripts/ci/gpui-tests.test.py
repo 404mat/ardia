@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import re
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -776,6 +777,120 @@ class CacheTimeTest(unittest.TestCase):
                 self.assertEqual(cache.restore_times("commit", receipt), 1)
             self.assertEqual(source.stat().st_mtime_ns, restored)
             self.assertEqual(target.stat().st_mtime_ns, original_target_time)
+
+
+class CacheTimeAgreementTest(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("gpui_cache_times", Path(__file__).with_name("gpui-cache-times.py"))
+        self.cache = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.cache)
+
+    def test_a_source_keeps_a_cached_time_only_when_every_target_dir_built_the_same_blob(self):
+        pr_target = {"a.rs": ["pr blob", 300], "b.rs": ["same", 500], "c.rs": ["same", 100]}
+        main_clippy = {"a.rs": ["main blob", 900], "b.rs": ["same", 200], "d.rs": ["only here", 50]}
+        self.assertEqual(self.cache.agreed_times([pr_target, main_clippy]), {"b.rs": ["same", 500]})
+        self.assertEqual(self.cache.agreed_times([pr_target]), pr_target)
+        self.assertEqual(self.cache.agreed_times([]), {})
+
+    def test_a_crate_one_scoped_build_skipped_is_rebuilt_not_reused(self):
+        stale_clippy_artifact = 400
+        pr_target = {"crates/ui/src/lib.rs": ["blob", 300]}
+        clippy_target = {"crates/ui/src/lib.rs": ["blob", 450]}
+        stamped = self.cache.agreed_times([pr_target, clippy_target])["crates/ui/src/lib.rs"][1]
+        cargo_reuses = stamped <= stale_clippy_artifact
+        self.assertFalse(cargo_reuses, "the clippy target kept an artifact older than the source it recorded, so Cargo must rebuild it")
+        for receipt in (pr_target, clippy_target):
+            self.assertGreaterEqual(stamped, receipt["crates/ui/src/lib.rs"][1], "no target dir sees a source older than its own receipt says")
+
+    def test_a_scoped_receipt_leaves_out_packages_the_build_skipped(self):
+        root = Path("/repo")
+        metadata = {"packages": [
+            {"name": "app", "manifest_path": "/repo/crates/app/Cargo.toml", "dependencies": [{"name": "ui", "path": "/repo/crates/ui"}, {"name": "serde"}]},
+            {"name": "ui", "manifest_path": "/repo/crates/ui/Cargo.toml", "dependencies": [{"name": "gpui", "path": "/repo/third_party/gpui"}]},
+            {"name": "gpui", "manifest_path": "/repo/third_party/gpui/Cargo.toml", "dependencies": []},
+            {"name": "shell", "manifest_path": "/repo/crates/shell/Cargo.toml", "dependencies": []},
+        ]}
+        self.assertEqual(self.cache.built_closure(metadata, ["app"]), {"app", "ui", "gpui"})
+        skipped = self.cache.skipped_package_dirs(metadata, root, ["app"])
+        self.assertEqual(skipped, ["crates/shell"])
+        self.assertFalse(self.cache.recordable("crates/shell/src/lib.rs", skipped))
+        self.assertTrue(self.cache.recordable("crates/shell-extra/src/lib.rs", skipped), "a sibling folder sharing a prefix isn't skipped")
+        self.assertTrue(self.cache.recordable("crates/app/src/lib.rs", skipped))
+        self.assertTrue(self.cache.recordable("Cargo.lock", skipped), "workspace files outside any package keep their time")
+        with self.assertRaisesRegex(ValueError, "no workspace package named nope"):
+            self.cache.built_closure(metadata, ["nope"])
+
+    def test_real_cargo_rebuilds_a_crate_a_scoped_build_skipped_after_a_late_cache_restore(self):
+        import os
+        import shutil
+        import subprocess
+        if not (os.environ.get("CI") or os.environ.get("GPUI_CACHE_TIMES_CARGO")):
+            self.skipTest("builds a scratch Cargo workspace; runs on CI or with GPUI_CACHE_TIMES_CARGO=1")
+        cargo = shutil.which("cargo")
+        self.assertIsNotNone(cargo, "cargo is needed to prove the skipped-crate case")
+        script = Path(__file__).with_name("gpui-cache-times.py").resolve()
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "repo"
+            target = Path(directory) / "target"
+            env = {**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_INCREMENTAL": "0", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+            def run(*args):
+                return subprocess.run(args, cwd=repo, env=env, check=True, capture_output=True, text=True)
+
+            def write(path, text):
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).write_text(text)
+
+            write("Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["built", "skipped"]\n')
+            for name in ("built", "skipped"):
+                write(f"{name}/Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n')
+            write("built/src/lib.rs", "pub fn f() -> u32 { 1 }\n")
+            write("skipped/src/lib.rs", "pub const VALUE: u32 = 1;\n")
+            write(".gitignore", "Cargo.lock\n")
+            run("git", "init", "-q")
+            run("git", "add", "-A")
+            run("git", "commit", "-qm", "one")
+            run(cargo, "build", "-q", "--offline")
+            write("skipped/src/lib.rs", "pub const VALUE: u32 = 2;\n")
+            run("git", "commit", "-qam", "two")
+            run(cargo, "build", "-q", "--offline", "-p", "built")
+            sha = run("git", "rev-parse", "HEAD").stdout.strip()
+            tracked = run("git", "ls-files").stdout.split()
+            base = 1_700_000_000
+
+            def stamp_sources(seconds):
+                for path in tracked:
+                    os.utime(repo / path, (seconds, seconds))
+
+            def stamp_target(seconds):
+                for folder, _, files in os.walk(target):
+                    for name in files:
+                        os.utime(Path(folder) / name, (seconds, seconds))
+
+            def rebuilds_skipped(scope):
+                receipt = Path(directory) / f"receipt-{len(scope)}.json"
+                stamp_sources(base)
+                stamp_target(base + 100)
+                run("python3", "-I", str(script), "record", sha, str(receipt), "--crates", scope)
+                stamp_sources(base + 200)
+                run("python3", "-I", str(script), "restore", sha, str(receipt))
+                output = run(cargo, "build", "-v", "--offline", "-p", "skipped").stderr
+                return "Compiling skipped" in output or "Dirty skipped" in output
+
+            self.assertFalse(rebuilds_skipped(""), "unscoped, the receipt backdates skipped's new source below its stale artifact and Cargo reuses it")
+            self.assertTrue(rebuilds_skipped("built"), "scoped to what the build compiled, skipped's source keeps its checkout time and Cargo rebuilds it")
+
+    def test_a_missing_receipt_restores_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            present = Path(directory) / "present.json"
+            present.write_text('{"a.rs": ["blob", 1]}')
+            missing = Path(directory) / "missing.json"
+            with patch.object(self.cache, "restore_times") as restore, \
+                 patch.object(sys, "argv", ["gpui-cache-times.py", "restore", "commit", str(present), str(missing)]), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                self.cache.main()
+            restore.assert_not_called()
+            self.assertIn("Restored no timestamps", out.getvalue())
 
 
 class ScopeTest(unittest.TestCase):

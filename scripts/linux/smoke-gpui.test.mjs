@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
-import { backtraceCommand, captureBacktrace, checkLayout, crashedBeforeSocket, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, statusReady, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
+import { backtraceCommand, displayLaunch, captureBacktrace, checkLayout, crashedBeforeSocket, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, statusReady, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
 import { test } from "node:test";
 import { paintedScreen, blankScreen, makeTempDir, killRecorded, fakeApp, alive } from "./smoke-gpui-fixtures.mjs";
 
@@ -922,4 +922,13 @@ test("on a real X server a compositor already running is reused, and one that re
   );
   assert.equal(restarted.status, 71, restarted.output);
   assert.match(restarted.output, /went away while the command ran \(it exited 0\)/);
+});
+
+test("displayLaunch passes the debugging port to the first launch only, never to hand-offs", () => {
+  const launch = displayLaunch({ xvfb: false, remoteDebuggingPort: 9333 }, "/opt/ardia/bin/ardia", { DISPLAY: ":5" });
+  assert.ok(launch.args.includes("--remote-debugging-port=9333"));
+  assert.ok(!launch.ardiaArgs.some((arg) => arg.startsWith("--remote-debugging-port")));
+  const wayland = displayLaunch({ wayland: { name: "wayland-1", runtimeDir: "/run/w" }, remoteDebuggingPort: 9444 }, "/opt/ardia/bin/ardia", {});
+  assert.deepEqual(wayland.args.at(-1), "--remote-debugging-port=9444");
+  assert.ok(!displayLaunch({ xvfb: false }, "/opt/ardia/bin/ardia", {}).args.some((arg) => arg.startsWith("--remote-debugging-port")));
 });

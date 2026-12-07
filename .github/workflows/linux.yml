@@ -31,6 +31,9 @@ on:
       - "apps/browser/official-plugins.json"
       - "apps/cli/install.sh"
       - "scripts/linux/**"
+      - "scripts/verify-packaged-features.mjs"
+      - "scripts/verify-packaged-features.test.mjs"
+      - "scripts/lib/instance.mjs"
       - "scripts/ci/gpui-linux-dev-packages.sh"
       - "scripts/release/official-plugins.py"
       - ".github/workflows/linux.yml"
@@ -279,7 +282,7 @@ jobs:
           ) >"$work/verify.log" 2>&1 &
           verify_pid=$!
           (
-            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/release-assets.test.mjs
+            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/release-assets.test.mjs scripts/verify-packaged-features.test.mjs
             ARDIA_REQUIRE_HOST_TOOLS=1 python3 -m unittest discover -s scripts/linux -p 'test_*.py' -v
             python3 -m unittest discover -s engine/patches/build/tests -p 'test_linux_distro_packages.py' -v
           ) >"$work/tests.log" 2>&1 &
@@ -691,6 +694,7 @@ jobs:
           path: |
             ${{ runner.temp }}/smoke-gpui/smoke-gpui.md
             ${{ runner.temp }}/smoke-gpui/results.json
+            ${{ runner.temp }}/smoke-gpui/features
             ${{ runner.temp }}/smoke-gpui/stdout.log
             ${{ runner.temp }}/smoke-gpui/stderr.log
             ${{ runner.temp }}/smoke-gpui/crash-backtrace.log

@@ -39,6 +39,30 @@ pub const SYNC_ICON: f32 = 28.;
 pub const TICK: Duration = Duration::from_secs(30);
 pub const PREFIX: &str = "settings:sync:";
 
+pub fn platform_copy() -> Vec<String> {
+    platform_copy_on(PLATFORM)
+}
+
+pub fn platform_copy_on(platform: Platform) -> Vec<String> {
+    let mut copy = vec![stop_subtitle_on(platform), off_detail_on(platform, None)];
+    let off = FolderInfo {
+        in_icloud: true,
+        icloud_available: false,
+        ..FolderInfo::default()
+    };
+    if cloud_drive_off_on(platform, Some(&off)) {
+        let shown = cloud_drive_off_copy();
+        copy.extend([shown.title, shown.detail, shown.button.to_owned()]);
+    }
+    if offers_folder_prompt(platform, None) {
+        copy.extend([
+            CHOOSE_FOLDER_TITLE.to_owned(),
+            choose_folder_detail(platform),
+        ]);
+    }
+    copy
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhraseChange {
     None,
