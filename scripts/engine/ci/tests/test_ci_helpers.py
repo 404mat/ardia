@@ -750,7 +750,7 @@ class SyncHydrateBaseTest(Scratch):
         ledger = src.parent / ".ardia-ci-touched.json"
         write(ledger, json.dumps({"paths": ["chrome/existing.cc"]}))
         write(self.base / ".ardia-series-target", json.dumps({"platform": "mac", "cpu": "arm64"}))
-        inventory = {"patches": [], "files": ["chrome/created.cc"], "dirs": [], "created": ["chrome/created.cc"], "last": "step"}
+        inventory = {"patches": [], "files": ["chrome/created.cc"], "dirs": [], "created": ["chrome/created.cc"], "last": "step", "roots": []}
 
         def fake_series(_env, *args):
             if args[0] == "materialize":
@@ -766,7 +766,7 @@ class SyncHydrateBaseTest(Scratch):
                 sync_tree.main()
 
         recorded = json.loads(ledger.read_text())
-        self.assertEqual(recorded, {"paths": ["chrome/created.cc", "chrome/existing.cc"]})
+        self.assertEqual(recorded, {"paths": ["chrome/created.cc", "chrome/existing.cc"], "roots": []})
         self.assertEqual((src / "chrome/created.cc").read_text(), "generated")
         self.assertEqual(
             sync_tree.hydrate_base(src, self.base, {"files": ["chrome/created.cc"], "dirs": [], "created": []}, recorded),
@@ -780,7 +780,7 @@ class SyncHydrateBaseTest(Scratch):
         write(src / "chrome/seed_created.cc", "seed created")
         ledger = src.parent / ".ardia-ci-touched.json"
         write(self.base / ".ardia-series-target", json.dumps({"platform": "mac", "cpu": "arm64"}))
-        inventory = {"patches": [], "files": ["chrome/created.cc"], "dirs": [], "created": ["chrome/created.cc"], "last": "step"}
+        inventory = {"patches": [], "files": ["chrome/created.cc"], "dirs": [], "created": ["chrome/created.cc"], "last": "step", "roots": []}
 
         def fake_series(_env, *args):
             if args[0] == "materialize":
@@ -796,8 +796,8 @@ class SyncHydrateBaseTest(Scratch):
                 sync_tree.main()
 
         recorded = json.loads(ledger.read_text())
-        self.assertEqual(recorded, {"complete": False, "paths": ["chrome/created.cc"]})
-        retry_inventory = {"patches": [], "files": ["chrome/seed_created.cc"], "dirs": [], "created": [], "last": "step"}
+        self.assertEqual(recorded, {"complete": False, "paths": ["chrome/created.cc"], "roots": []})
+        retry_inventory = {"patches": [], "files": ["chrome/seed_created.cc"], "dirs": [], "created": [], "last": "step", "roots": []}
         with patch.object(sync_tree.series_inventory, "inventory", return_value=retry_inventory), \
                 patch.object(sync_tree, "tracked_in_git", return_value=False), \
                 patch.object(sync_tree, "run_series", side_effect=RuntimeError("stop")):

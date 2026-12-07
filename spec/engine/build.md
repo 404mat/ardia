@@ -489,16 +489,20 @@ so writing them moves no key.
   Putting back a file only an earlier series touched (a dropped patch's, say) needs the sync ledger
   (`.ardia-ci-touched.json` beside `src`), which every sync writes. The layers' own directories are the exception:
   they are always brought to the series. A tree with no ledger yet (one `series.py apply` built) keeps a dropped
-  patch's files as that patch left them, and nothing checks them any more. Reseed it (steps 1, 3 and 4 on a fresh
-  checkout, as Engine seed does) to be sure of every file.
+  patch's files as that patch left them, and nothing checks them any more. Its first sync writes a ledger of the
+  current series only, so no later sync reverts what a patch dropped before that ledger existed either. Reseed it
+  (steps 1, 3 and 4 on a fresh checkout, as Engine seed does) to be sure of every file.
 - `capture-base`: records every file the series touches as it is before the series (the base). Step 4 runs it
   just before it applies the series, so a fresh or rebased checkout records its own (after `sync_tree.py --preflight`
   has checked every directory the sync writes in, so a refused tree leaves the base as it was). A file only a layer
   writes that Chromium's git doesn't track has no original, nor has any file under an Ardia-only root: the shallowest
-  directory above a layer's paths that holds no Chromium-tracked file (`ardia/` and `chrome/browser/ardia/` today).
-  Such a file (a generated layer output like the Linux layer's `ardia/core/page_script.js`) is never captured, and
-  one an earlier warm run captured is dropped from the base, even after the layer stopped declaring it, so
-  `sync_tree.py` removes it rather than putting it back. When the checkout moves to
+  directory above a layer's paths that holds no Chromium-tracked file and no file a patch touches (`ardia/` and
+  `chrome/browser/ardia/` today). Such a file (a generated layer output like the Linux layer's
+  `ardia/core/page_script.js`) is never captured, and one an earlier warm run captured is dropped from the base. The
+  sync ledger remembers every root it has seen, each confirmed against Chromium's git on every run, so the last
+  output of a layer root the series retired is removed too rather than put back. "Untracked" alone is no test: each
+  pinned base holds 16 or 17 originals Helium creates, which Chromium's git doesn't track
+  (`components/helium_services/`, `third_party/helium/`, `chrome/browser/helium_flag_entries.h`…). When the checkout moves to
   another Chromium version, `01-sync.sh` sets the old one aside as `<base>.<old version>`
   (`retire-series-base.sh`). It lives in `~/chromium-build/series-base` (`AC_SERIES_BASE`).
 - `check`: copies the base to a scratch directory, applies the whole series there strictly (`git apply`: exact

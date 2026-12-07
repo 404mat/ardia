@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import importlib.util
+import json
 import os
 import pathlib
 import shutil
@@ -433,6 +435,84 @@ class StepFourOnAWarmTree(unittest.TestCase):
             self.assertFalse((self.tree / 'ardia/core/page_script.js').exists())
         self.each_platform(body)
 
+    def sync_alone(self):
+        env = {name: value for name, value in os.environ.items() if not name.startswith(('AC_', 'CHROMIUM_SRC'))}
+        env.update(GIT_CEILING_DIRECTORIES=str(self.root))
+        return subprocess.run([sys.executable, '-I', str(self.repo / 'scripts/engine/ci/sync_tree.py'), '--src',
+                               str(self.tree), '--base', str(self.base()), '--platform', self.platform,
+                               '--cpu', self.cpu], env=env, capture_output=True, text=True)
+
+    def retire_the_only_output_of_a_layer_root(self, run):
+        self.own({'kept.cc': 'kept\n'})
+        self.generated(['retired-layer/asset.txt'])
+        self.check(self.step_four())
+        stale = self.base() / 'retired-layer/asset.txt'
+        stale.parent.mkdir(parents=True)
+        stale.write_text('generated retired-layer/asset.txt\n')
+        self.generated([])
+        self.check(run())
+        self.assertFalse((self.tree / 'retired-layer/asset.txt').exists())
+        self.assertFalse(stale.exists())
+        self.check(self.step_four())
+        self.assertFalse((self.tree / 'retired-layer/asset.txt').exists())
+
+    def test_step_four_drops_the_last_output_of_a_retired_layer_root(self):
+        self.each_platform(lambda: self.retire_the_only_output_of_a_layer_root(self.step_four))
+
+    def test_sync_alone_drops_the_last_output_of_a_retired_layer_root(self):
+        self.each_platform(lambda: self.retire_the_only_output_of_a_layer_root(self.sync_alone))
+
+    def interrupt(self, new_files, done):
+        ledger = self.tree.parent / '.ardia-ci-touched.json'
+        record = json.loads(ledger.read_text())
+        record['paths'] = sorted(set(record['paths']) | {f'chrome/browser/ardia/{rel}' for rel in new_files})
+        ledger.write_text(json.dumps(record) + '\n')
+        self.own(new_files)
+        done(self.tree / 'chrome/browser/ardia')
+
+    def test_a_retry_after_a_directory_became_a_file_before_the_ledger_was_written(self):
+        def body():
+            self.own({'kept.cc': 'kept\n', 'fixtures/old/one.json': '1\n'})
+            self.check(self.step_four())
+
+            def done(owned):
+                shutil.rmtree(owned / 'fixtures')
+                (owned / 'fixtures').write_text('now a file\n')
+            self.interrupt({'kept.cc': 'kept\n', 'fixtures': 'now a file\n'}, done)
+            self.check(self.step_four())
+            self.assertEqual((self.tree / 'chrome/browser/ardia/fixtures').read_text(), 'now a file\n')
+            self.check(self.step_four())
+        self.each_platform(body)
+
+    def test_a_retry_after_a_file_became_a_directory_before_the_ledger_was_written(self):
+        def body():
+            self.own({'kept.cc': 'kept\n', 'fixtures': 'a file\n'})
+            self.check(self.step_four())
+
+            def done(owned):
+                (owned / 'fixtures').unlink()
+                (owned / 'fixtures/new').mkdir(parents=True)
+                (owned / 'fixtures/new/two.json').write_text('2\n')
+            self.interrupt({'kept.cc': 'kept\n', 'fixtures/new/two.json': '2\n'}, done)
+            self.check(self.step_four())
+            self.assertEqual((self.tree / 'chrome/browser/ardia/fixtures/new/two.json').read_text(), '2\n')
+            self.check(self.step_four())
+        self.each_platform(body)
+
+    def test_a_generated_file_listed_alone_gives_way_to_a_file_where_its_directory_was(self):
+        def body():
+            self.own({'kept.cc': 'kept\n'})
+            self.generated(['ardia/core/old/page_script.js'])
+            self.check(self.step_four())
+            self.generated(['ardia/core/old'])
+            self.check(self.step_four())
+            self.assertEqual((self.tree / 'ardia/core/old').read_text(), 'generated ardia/core/old\n')
+            self.generated([])
+            self.check(self.step_four())
+            self.assertFalse((self.tree / 'ardia/core').exists())
+            self.assertEqual((self.tree / 'ardia/linux/stub.h').read_text(), 'stub\n')
+        self.each_platform(body)
+
     def test_a_layer_subdirectory_becomes_a_file_and_a_file_becomes_a_subdirectory(self):
         def body():
             self.own({'kept.cc': 'kept\n', 'fixtures/old/one.json': '1\n'})
@@ -467,6 +547,29 @@ class StepFourOnAWarmTree(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ['theirs.cc'])
         self.assertEqual(sorted(path.name for path in base.iterdir()), [])
 
+
+
+class ArdiaRoots(unittest.TestCase):
+    def test_a_directory_a_patch_touches_is_never_an_ardia_only_root(self):
+        sys.path.insert(0, str(REPO / 'engine/patches/build'))
+        spec = importlib.util.spec_from_file_location('series_under_test', REPO / 'engine/patches/series.py')
+        series = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(series)
+        with tempfile.TemporaryDirectory() as scratch:
+            src = pathlib.Path(os.path.realpath(scratch))
+            (src / 'chrome').mkdir()
+            (src / 'chrome/BUILD.gn').write_text('chromium\n')
+            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
+                       GIT_AUTHOR_EMAIL='t@e', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@e',
+                       GIT_CEILING_DIRECTORIES=str(src.parent))
+            for args in (('init', '-q'), ('add', '-A'), ('commit', '-q', '-m', 'chromium')):
+                subprocess.run(['git', '-C', str(src), *args], env=env, check=True, capture_output=True)
+            (src / 'helium_services').mkdir()
+            (src / 'helium_services/schema.cc').write_text('helium\n')
+            roots = series.ardia_roots(str(src), [('ardia/linux', True), ('chrome/ardia', True)],
+                                       known=['helium_services', 'retired-layer', 'chrome'],
+                                       patched={'helium_services/schema.cc'})
+            self.assertEqual(roots, {'ardia', 'chrome/ardia', 'retired-layer'})
 
 if __name__ == '__main__':
     unittest.main()
