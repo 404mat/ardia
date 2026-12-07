@@ -66,6 +66,9 @@ WINDOWS_HARNESSES = (
     ("ardia-app-host", "fake_engine"),
 )
 MACOS_HEADLESS_HARNESSES = frozenset({("ardia-ui", "scale"), ("ardia-ui", "shots")})
+MACOS_OWN_LANE_HARNESSES = frozenset({("ardia-app", "webkit_native"), ("ardia-app", "webkit_tab_stores")})
+RACE_LAB_FILTER = "package(=ardia-app) & kind(lib) & test(/^race_lab::/)"
+WINDOWS_RACE_LAB_THREADS = 2
 MACOS_ATTACHED_HARNESSES = frozenset({("gpui_platform", "attached_macos")})
 
 
@@ -181,23 +184,6 @@ def build_all_tests(flags, expected_harnesses=(), *, require_translate_shim=Fals
     if missing:
         raise ValueError(f"compiled test build omitted harness binary: {missing}")
     return harnesses, standard
-
-
-def run_test_binary(exe, manifest_dir, args=(), *, capture_output=False):
-    env = os.environ.copy()
-    env["CARGO_MANIFEST_DIR"] = str(manifest_dir)
-    command = [str(exe), *args]
-    if not capture_output:
-        print("+", *command, flush=True)
-        subprocess.run(command, cwd=manifest_dir, env=env, check=True, timeout=2400)
-        return ""
-    result = subprocess.run(
-        command, cwd=manifest_dir, env=env, text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2400,
-    )
-    if result.returncode != 0:
-        raise ValueError(f"test binary {exe.name} {' '.join(args)} failed (exit {result.returncode}):\n{result.stdout}")
-    return f"+ {' '.join(command)}\n{result.stdout}"
 
 
 def run_harness_binary(exe, manifest_dir, *, xvfb_display=None, capture_output=False):
@@ -528,23 +514,30 @@ def list_nextest(flags, allowed_packages=None, custom_harnesses=(), filter_expr=
     return data, expected, ignored, identities, sorted(allowed_binaries)
 
 
-def nextest_config(junit, *, serial_bundle_script=False):
+def nextest_config(junit, *, serial_bundle_script=False, race_lab_threads=None):
     parts = [f"[profile.ci.junit]\npath = {json.dumps(str(junit))}\n"]
+    groups = []
     if serial_bundle_script:
+        groups.append(("serial-bundle-script", 1, "test(bundle_script::)"))
+    if race_lab_threads is not None:
+        groups.append(("race-lab", race_lab_threads, RACE_LAB_FILTER))
+    for name, threads, _ in groups:
+        parts.append(f"[test-groups.{name}]\nmax-threads = {threads}\n")
+    for name, _, filter_expr in groups:
         parts.append(
-            "[test-groups.serial-bundle-script]\n"
-            "max-threads = 1\n\n"
             "[[profile.ci.overrides]]\n"
-            'filter = "test(bundle_script::)"\n'
-            'test-group = "serial-bundle-script"\n'
+            f"filter = {json.dumps(filter_expr)}\n"
+            f"test-group = {json.dumps(name)}\n"
         )
     return "\n".join(parts)
 
 
-def run_nextest(flags, identities, scratch, expr=None, *, serial_bundle_script=False):
+def run_nextest(flags, identities, scratch, expr=None, *, serial_bundle_script=False, race_lab_threads=None):
     junit = scratch / "junit.xml"
     config = scratch / "nextest.toml"
-    config.write_text(nextest_config(junit, serial_bundle_script=serial_bundle_script))
+    config.write_text(nextest_config(
+        junit, serial_bundle_script=serial_bundle_script, race_lab_threads=race_lab_threads,
+    ))
     command = [
         "cargo", "nextest", "run", *cargo_profile_flags(), *flags,
         "--config-file", str(config),
@@ -585,8 +578,40 @@ def run_doctests(pkg_flags):
     return sum(row[0] for row in doc_results), sum(row[2] for row in doc_results)
 
 
-def run_linux(packages, output, *, run_harnesses=False):
-    harnesses = list(LINUX_HARNESSES) if run_harnesses else []
+def run_lane(jobs):
+    return "".join(job() for job in jobs)
+
+
+def run_lanes(lanes, *, beside=None):
+    lanes = [lane for lane in lanes if lane]
+    if not lanes and beside is None:
+        return None
+    with ThreadPoolExecutor(max_workers=len(lanes) + 1) as pool:
+        beside_future = pool.submit(beside) if beside is not None else None
+        futures = [pool.submit(run_lane, lane) for lane in lanes]
+        errors = []
+        for future in futures:
+            try:
+                print(future.result(), end="", flush=True)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                errors.append(error)
+        result = None
+        if beside_future is not None:
+            try:
+                result = beside_future.result()
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                errors.append(error)
+    if errors:
+        raise ValueError("\n".join(str(error) for error in errors))
+    return result
+
+
+def harness_job(executables, pair, **options):
+    exe, manifest_dir = executables[pair]
+    return lambda: run_harness_binary(exe, manifest_dir, capture_output=True, **options)
+
+
+def run_portable(platform, packages, harnesses, *, race_lab_threads=None):
     pkg_flags = package_flags(packages, harnesses)
     flags = ["--locked", *pkg_flags, "--lib", "--bins", "--tests"]
     executables, _ = build_all_tests(pkg_flags, harnesses)
@@ -594,113 +619,94 @@ def run_linux(packages, output, *, run_harnesses=False):
     _, expected, ignored, identities, _ = list_nextest(
         flags, allowed_packages=set(packages), custom_harnesses=harnesses, filter_expr=base_filter,
     )
-    with tempfile.TemporaryDirectory(prefix="gpui-linux-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"gpui-{platform}-") as tmp:
         passed = run_nextest(
-            flags, identities, Path(tmp), expr=base_filter,
+            flags, identities, Path(tmp), expr=base_filter, race_lab_threads=race_lab_threads,
         ) if expected else set()
     if passed != expected:
-        raise ValueError(f"linux: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
-    if harnesses:
-        with ThreadPoolExecutor(max_workers=len(harnesses) + 1) as pool:
-            doc_future = pool.submit(run_doctests, pkg_flags)
-            harness_futures = [
-                (pair, pool.submit(
-                    run_harness_binary,
-                    executables[pair][0],
-                    executables[pair][1],
-                    xvfb_display=99 + idx,
-                    capture_output=True,
-                ))
-                for idx, pair in enumerate(harnesses)
-            ]
-            for _, future in harness_futures:
-                print(future.result(), end="", flush=True)
-            doctests, ignored_doctests = doc_future.result()
-    else:
-        doctests, ignored_doctests = run_doctests(pkg_flags)
+        raise ValueError(f"{platform}: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
+    return pkg_flags, executables, expected, ignored, passed
+
+
+def finish_portable(platform, output, harnesses, expected, ignored, passed, doctests, ignored_doctests):
     result = report(expected, ignored, passed, doctests, ignored_doctests)
+    result["harnesses"] = [f"{pkg}/{target}" for pkg, target in harnesses]
     print(
-        f"==> linux: {len(result['passed'])} passed, {len(result['ignored'])} ignored, "
+        f"==> {platform}: {len(result['passed'])} passed, {len(result['ignored'])} ignored, "
         f"{doctests} doctests, {len(harnesses)} harnesses",
         flush=True,
     )
     output.write_text(json.dumps(result, indent=2) + "\n")
+
+
+def run_linux(packages, output, *, run_harnesses=False):
+    harnesses = list(LINUX_HARNESSES) if run_harnesses else []
+    pkg_flags, executables, expected, ignored, passed = run_portable("linux", packages, harnesses)
+    lanes = [
+        [harness_job(executables, pair, xvfb_display=99 + idx)]
+        for idx, pair in enumerate(harnesses)
+    ]
+    doctests, ignored_doctests = run_lanes(lanes, beside=lambda: run_doctests(pkg_flags))
+    finish_portable("linux", output, harnesses, expected, ignored, passed, doctests, ignored_doctests)
 
 
 def run_windows(packages, output, *, run_harnesses=False):
     harnesses = list(WINDOWS_HARNESSES) if run_harnesses else []
-    pkg_flags = package_flags(packages, harnesses)
-    executables, standard = build_all_tests(pkg_flags, harnesses)
-    allowed_packages = set(packages)
-    custom_targets = {
-        (pkg, target)
-        for pkg in packages
-        for target in manifest_custom_harnesses(pkg)
-    }
-    bins = [
-        (pkg, name, kinds, exe, manifest_dir)
-        for pkg, name, kinds, exe, manifest_dir in standard
-        if pkg in allowed_packages and not ("test" in kinds and (pkg, name) in custom_targets)
-    ]
-    race_runs = []
-    ui_runs = []
-    rest_runs = []
-    for pkg, name, kinds, exe, manifest_dir in bins:
-        if pkg == "ardia-app" and "lib" in kinds:
-            race_runs.append((exe, manifest_dir, ("race_lab::", "--test-threads=2")))
-            rest_runs.append((exe, manifest_dir, ("--skip", "race_lab::", "--test-threads=2")))
-        elif pkg == "ardia-ui":
-            ui_runs.append((exe, manifest_dir, ("--test-threads=2",)))
-        else:
-            rest_runs.append((exe, manifest_dir, ("--test-threads=2",)))
-
-    def run_lane(runs):
-        logs = []
-        for exe, manifest_dir, args in runs:
-            logs.append(run_test_binary(exe, manifest_dir, args, capture_output=True))
-        return "".join(logs)
-
-    lanes = [runs for runs in (race_runs, ui_runs, rest_runs) if runs]
-    combined_logs = []
-    if lanes:
-        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
-            futures = [pool.submit(run_lane, runs) for runs in lanes]
-            for future in futures:
-                log = future.result()
-                if log:
-                    print(log, end="", flush=True)
-                    combined_logs.append(log)
-    results = [tuple(map(int, match)) for match in SUMMARY.findall("".join(combined_logs))]
-    passed_count = sum(row[0] for row in results)
-    ignored_count = sum(row[2] for row in results)
-    if bins and passed_count == 0:
-        raise ValueError("windows: zero tests ran")
-    doctests, ignored_doctests = run_doctests(pkg_flags)
-    for pair in harnesses:
-        exe, manifest_dir = executables[pair]
-        run_harness_binary(exe, manifest_dir)
-    result = {
-        "passed_count": passed_count,
-        "ignored_count": ignored_count,
-        "doctests": doctests,
-        "ignored_doctests": ignored_doctests,
-        "harnesses": [f"{pkg}/{target}" for pkg, target in harnesses],
-    }
-    print(
-        f"==> windows: {passed_count} passed, {ignored_count} ignored, "
-        f"{doctests} doctests, {len(harnesses)} harnesses",
-        flush=True,
+    pkg_flags, executables, expected, ignored, passed = run_portable(
+        "windows", packages, harnesses, race_lab_threads=WINDOWS_RACE_LAB_THREADS,
     )
-    output.write_text(json.dumps(result, indent=2) + "\n")
+    lanes = [[harness_job(executables, pair) for pair in harnesses]]
+    doctests, ignored_doctests = run_lanes(lanes, beside=lambda: run_doctests(pkg_flags))
+    finish_portable("windows", output, harnesses, expected, ignored, passed, doctests, ignored_doctests)
 
 
-def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attached=False):
+def start_clippy(packages):
+    env = os.environ.copy()
+    env["CARGO_TARGET_DIR"] = str(REPO / "target" / "clippy")
+    command = [str(REPO / "scripts" / "gpui-checks.sh"), "--crates", ",".join(packages), "clippy"]
+    print("+", *command, flush=True)
+    log = tempfile.TemporaryFile(mode="w+")
+    process = subprocess.Popen(command, cwd=REPO, env=env, text=True, stdout=log, stderr=subprocess.STDOUT)
+    return process, log
+
+
+def finish_clippy(clippy):
+    process, log = clippy
+    try:
+        code = process.wait(timeout=2400)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        raise
+    finally:
+        log.seek(0)
+        print(log.read(), end="", flush=True)
+        log.close()
+    if code:
+        raise ValueError(f"clippy failed (exit {code})")
+
+
+def split_macos_harnesses(harnesses):
+    headless = [pair for pair in harnesses if pair in MACOS_HEADLESS_HARNESSES]
+    own_lane = [pair for pair in harnesses if pair in MACOS_OWN_LANE_HARNESSES]
+    attached = [pair for pair in harnesses if pair in MACOS_ATTACHED_HARNESSES]
+    taken = set(headless) | set(own_lane) | set(attached)
+    serial = [pair for pair in harnesses if pair not in taken]
+    return headless, own_lane, serial, attached
+
+
+def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attached=False, clippy=False):
     harnesses = expected_macos_harnesses(packages, run_visual=run_visual, run_attached=run_attached)
     pkg_flags = package_flags(packages, harnesses)
     flags = ["--locked", *pkg_flags, "--lib", "--bins", "--tests"]
-    executables, _ = build_all_tests(
-        pkg_flags, harnesses, require_translate_shim=("ardia-app" in packages),
-    )
+    linting = start_clippy(packages) if clippy else None
+    try:
+        executables, _ = build_all_tests(
+            pkg_flags, harnesses, require_translate_shim=("ardia-app" in packages),
+        )
+    finally:
+        if linting is not None:
+            finish_clippy(linting)
     allowed_packages = set(packages)
     base_filter = standard_nextest_filter(packages)
     data, expected, ignored, identities, allowed_binaries = list_nextest(
@@ -727,21 +733,10 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
     for package, target in harnesses:
         expected.add(f"{package}/{target}/@harness")
 
-    headless = [pair for pair in harnesses if pair in MACOS_HEADLESS_HARNESSES]
-    attached = [pair for pair in harnesses if pair in MACOS_ATTACHED_HARNESSES]
-    other = [pair for pair in harnesses if pair not in MACOS_HEADLESS_HARNESSES and pair not in MACOS_ATTACHED_HARNESSES]
+    headless, own_lane, serial, attached = split_macos_harnesses(harnesses)
 
-    passed = set()
-
-    def run_headless():
-        logs = []
-        for pair in headless:
-            exe, manifest_dir = executables[pair]
-            logs.append(run_harness_binary(exe, manifest_dir, capture_output=True))
-        return "".join(logs)
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        headless_future = pool.submit(run_headless) if headless else None
+    def run_selected_then_serial_harnesses():
+        passed = set()
         with tempfile.TemporaryDirectory(prefix="gpui-macos-") as tmp:
             if selected:
                 if not all_tests and selected != nextest_expected:
@@ -755,16 +750,18 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
                 passed = run_nextest(flags, identities, Path(tmp), expr=expr, serial_bundle_script=True)
                 if passed != selected:
                     raise ValueError(f"macos: missing {sorted(selected - passed)}, unexpected {sorted(passed - selected)}")
-
-        for pair in other:
+        for pair in serial:
             exe, manifest_dir = executables[pair]
             run_harness_binary(exe, manifest_dir)
-            passed.add(f"{pair[0]}/{pair[1]}/@harness")
+        return passed
 
-        if headless_future is not None:
-            print(headless_future.result(), end="", flush=True)
-            for pair in headless:
-                passed.add(f"{pair[0]}/{pair[1]}/@harness")
+    lanes = [
+        [harness_job(executables, pair) for pair in headless],
+        *([harness_job(executables, pair)] for pair in own_lane),
+    ]
+    passed = run_lanes(lanes, beside=run_selected_then_serial_harnesses)
+    for pair in [*headless, *own_lane, *serial]:
+        passed.add(f"{pair[0]}/{pair[1]}/@harness")
 
     for pair in attached:
         exe, manifest_dir = executables[pair]
@@ -831,6 +828,7 @@ def main():
     macos_cmd.add_argument("--all-tests", action="store_true")
     macos_cmd.add_argument("--visual", action="store_true")
     macos_cmd.add_argument("--attached", action="store_true")
+    macos_cmd.add_argument("--clippy", action="store_true")
 
     verify_cmd = subparsers.add_parser("verify")
     verify_cmd.add_argument("--macos", type=Path, required=True)
@@ -857,6 +855,7 @@ def main():
             all_tests=args.all_tests,
             run_visual=args.visual,
             run_attached=args.attached,
+            clippy=args.clippy,
         )
     else:
         verify(args.macos.resolve(), args.linux.resolve() if args.linux else None)

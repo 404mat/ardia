@@ -1251,6 +1251,42 @@ impl Known {
             && self.check == f.check
             && self.matches_config(&f.config)
     }
+
+    fn could_come_from(&self, probe: Probe) -> bool {
+        let name = probe.name();
+        self.probe == "*" || name.starts_with(&self.probe) || self.probe.starts_with(&name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeGroup {
+    Keys,
+    Folds,
+    Reveal,
+    PluginSurfaces,
+    TourAnchors,
+}
+
+impl ProbeGroup {
+    fn of(probe: Probe) -> Self {
+        match probe {
+            Probe::Key(_) => ProbeGroup::Keys,
+            Probe::Fold { .. } => ProbeGroup::Folds,
+            Probe::Reveal => ProbeGroup::Reveal,
+            Probe::PluginSurfaces { .. } => ProbeGroup::PluginSurfaces,
+            Probe::TourAnchors => ProbeGroup::TourAnchors,
+        }
+    }
+}
+
+type MatrixPart = (ProbeGroup, TabLayout);
+
+fn in_part((group, layout): MatrixPart, probe: Probe, config: &Config) -> bool {
+    ProbeGroup::of(probe) == group && config.layout == layout
+}
+
+fn swept(full: bool, probe: Probe, config: &Config) -> bool {
+    probe.applies(config) && (full || config.tabs <= 40 || matches!(probe, Probe::Fold { .. }))
 }
 
 fn env_mismatch(var: &str, value: &str) -> bool {
@@ -1273,6 +1309,14 @@ fn catch_run<T>(f: impl FnOnce() -> T) -> Result<T, String> {
 }
 
 pub fn sweep(full: bool, cx: &mut Cx) -> (Vec<Finding>, usize) {
+    sweep_where(full, |_, _| true, cx)
+}
+
+fn sweep_where(
+    full: bool,
+    keep: impl Fn(Probe, &Config) -> bool,
+    cx: &mut Cx,
+) -> (Vec<Finding>, usize) {
     let (only, sh) = (std::env::var("ARDIA_MATRIX_ONLY").ok(), shard());
     let (configs, probes) = (configs(), probes(full));
     let (mut found, mut cases) = (Vec::new(), 0);
@@ -1280,7 +1324,8 @@ pub fn sweep(full: bool, cx: &mut Cx) -> (Vec<Finding>, usize) {
         for probe in probes.iter().filter(|p| p.applies(config)) {
             if only.as_deref().is_some_and(|o| !probe.name().contains(o))
                 || env_mismatch("ARDIA_MATRIX_CONFIG", &config.label())
-                || (!full && config.tabs > 40 && !matches!(probe, Probe::Fold { .. }))
+                || !swept(full, *probe, config)
+                || !keep(*probe, config)
                 || !take_shard(&mut cases, sh)
             {
                 continue;
@@ -1746,6 +1791,10 @@ fn write_json(path: impl AsRef<Path>, body: &Value, what: &str) {
 }
 
 fn report(found: &[Finding], cases: usize) {
+    report_as("report.json", found, cases);
+}
+
+fn report_as(file: &str, found: &[Finding], cases: usize) {
     let Some(dir) = std::env::var_os("ARDIA_MATRIX_OUT") else {
         return;
     };
@@ -1769,10 +1818,14 @@ fn report(found: &[Finding], cases: usize) {
         .collect();
     let labels: Vec<_> = configs().iter().map(Config::label).collect();
     let body = json!({ "cases": cases, "configs": labels, "classes": rows });
-    write_json(dir.join("report.json"), &body, "report");
+    write_json(dir.join(file), &body, "report");
 }
 
 fn compare(found: &[Finding], full: bool) {
+    compare_where(found, full, |_, _| true);
+}
+
+fn compare_where(found: &[Finding], full: bool, keep: impl Fn(Probe, &Config) -> bool) {
     let (known, configs, probes) = (known(), configs(), probes(full));
     let mut lines: Vec<String> = found
         .iter()
@@ -1785,7 +1838,7 @@ fn compare(found: &[Finding], full: bool) {
                 k.matches_config(&c.label())
                     && probes
                         .iter()
-                        .any(|p| p.applies(c) && p.name().starts_with(&k.probe))
+                        .any(|p| p.applies(c) && p.name().starts_with(&k.probe) && keep(*p, c))
             });
             if !REPORTED_ONLY.contains(&k.check.as_str())
                 && !found.iter().any(|f| k.matches(f))
@@ -1949,9 +2002,81 @@ fn assert_matrix(full: bool, tag: &str, cx: &mut Cx) {
     compare(&found, full);
 }
 
-#[gpui::test]
-fn the_fast_matrix_matches_its_baseline(cx: &mut TestAppContext) {
-    assert_matrix(false, "fast", cx);
+fn assert_fast_part(part: MatrixPart, cx: &mut Cx) {
+    let keep = |probe: Probe, config: &Config| in_part(part, probe, config);
+    let (found, cases) = sweep_where(false, keep, cx);
+    let (group, layout) = (part.0, part.1.key());
+    eprintln!(
+        "MATRIX fast {group:?} {layout}: {cases} cases, {} finding(s)",
+        found.len()
+    );
+    report_as(&format!("report-{group:?}-{layout}.json"), &found, cases);
+    compare_where(&found, false, keep);
+}
+
+macro_rules! fast_matrix_parts {
+    ($($test:ident => ($group:ident, $layout:ident),)+) => {
+        const FAST_PARTS: &[MatrixPart] = &[$((ProbeGroup::$group, TabLayout::$layout)),+];
+        $(
+            #[gpui::test]
+            fn $test(cx: &mut TestAppContext) {
+                assert_fast_part((ProbeGroup::$group, TabLayout::$layout), cx);
+            }
+        )+
+    };
+}
+
+fast_matrix_parts! {
+    the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar => (Keys, Sidebar),
+    the_fast_matrix_matches_its_baseline_for_keys_in_the_top_strip => (Keys, Top),
+    the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar => (Folds, Sidebar),
+    the_fast_matrix_matches_its_baseline_for_folds_in_the_top_strip => (Folds, Top),
+    the_fast_matrix_matches_its_baseline_for_reveal_in_the_sidebar => (Reveal, Sidebar),
+    the_fast_matrix_matches_its_baseline_for_plugin_surfaces_in_the_sidebar => (PluginSurfaces, Sidebar),
+    the_fast_matrix_matches_its_baseline_for_plugin_surfaces_in_the_top_strip => (PluginSurfaces, Top),
+    the_fast_matrix_matches_its_baseline_for_tour_anchors_in_the_sidebar => (TourAnchors, Sidebar),
+    the_fast_matrix_matches_its_baseline_for_tour_anchors_in_the_top_strip => (TourAnchors, Top),
+}
+
+#[test]
+fn every_fast_matrix_case_and_known_finding_has_exactly_one_part() {
+    let (configs, probes) = (configs(), probes(false));
+    let mut cases_per_part = vec![0usize; FAST_PARTS.len()];
+    for config in &configs {
+        for probe in probes.iter().filter(|p| swept(false, **p, config)) {
+            let homes: Vec<usize> = (0..FAST_PARTS.len())
+                .filter(|i| in_part(FAST_PARTS[*i], *probe, config))
+                .collect();
+            assert_eq!(
+                homes.len(),
+                1,
+                "{} | {} runs in parts {homes:?}",
+                probe.name(),
+                config.label()
+            );
+            cases_per_part[homes[0]] += 1;
+        }
+    }
+    for (part, cases) in FAST_PARTS.iter().zip(&cases_per_part) {
+        assert!(*cases > 0, "{part:?} sweeps no case");
+    }
+    for k in known() {
+        let homes: BTreeSet<usize> = (0..FAST_PARTS.len())
+            .filter(|i| {
+                configs.iter().any(|c| {
+                    k.matches_config(&c.label())
+                        && probes.iter().any(|p| {
+                            p.applies(c) && k.could_come_from(*p) && in_part(FAST_PARTS[*i], *p, c)
+                        })
+                })
+            })
+            .collect();
+        assert!(
+            homes.len() <= 1,
+            "{} could show in parts {homes:?}, so no single part can tell it no longer shows",
+            k.finding
+        );
+    }
 }
 
 #[gpui::test]

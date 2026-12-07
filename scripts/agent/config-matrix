@@ -10,7 +10,7 @@ config-matrix [--full] [--live] [--tree DIR] [--target-dir DIR] [--out DIR] [--s
 Checks every surface in every configuration (tab layout, sidebar docked/floating/hidden, minimalism, address bar,
 theme, key window, nesting depth, tab count, active page), picked by a pairwise covering array.
 
-  (default)   fast subset: cargo test -p ardia-ui --lib config_matrix (about 70 s). Fails on any finding
+  (default)   fast subset: cargo test -p ardia-ui --lib config_matrix, one test per probe group and layout. Fails on any finding
               that is not in crates/ardia-ui/src/tests/config_matrix_known.json, and on a known finding that
               no longer shows (take it out when you fix it).
   --full      every keyboard entry point from the keymap, every fold, every material probe, plus every
@@ -33,7 +33,7 @@ theme, key window, nesting depth, tab count, active page), picked by a pairwise 
 
 Every filtered test run must run at least one test: a filter that matches nothing fails the script.
 
-Results: OUT/report.json, OUT/findings.tsv, and with --live OUT/live/findings.json plus *-pair.png
+Results: OUT/report.json (OUT/report-*.json per fast part), OUT/findings.tsv, and with --live OUT/live/findings.json plus *-pair.png
 (old | port | difference).
 EOF
 }
@@ -133,10 +133,12 @@ cd "$tree"
 if [[ $full == 0 ]]; then
   ARDIA_MATRIX_OUT="$out" cargo test -p ardia-ui --lib config_matrix -- --test-threads 1 2>&1 | tee "$out/log.txt" | grep -E "^test |MATRIX fast|^new:|no longer|panicked" || true
   grep -o "MATRIX	.*" "$out/log.txt" > "$out/findings.tsv" || true
-  echo "report: $out/report.json"
+  echo "reports: $out/report-*.json"
   tests_ran "$out/log.txt" "the fast subset" || exit 1
-  grep -q "the_fast_matrix_matches_its_baseline \.\.\. ok" "$out/log.txt" \
+  grep -qE "the_fast_matrix_matches_its_baseline_for_[a-z_]+ \.\.\. ok" "$out/log.txt" \
     || { echo "the fast matrix did not pass (see $out/log.txt)" >&2; exit 1; }
+  ! grep -qE "the_fast_matrix_matches_its_baseline_for_[a-z_]+ \.\.\. FAILED" "$out/log.txt" \
+    || { echo "a fast matrix part failed (see $out/log.txt)" >&2; exit 1; }
   grep -q "test result: ok" "$out/log.txt"
   exit $?
 fi

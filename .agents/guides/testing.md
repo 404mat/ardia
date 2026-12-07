@@ -360,7 +360,14 @@ the pattern lint and Clippy run on each GPUI PR. The app bundle runs for packagi
 Windows attached checks are skipped when every changed path is macOS-only. Pushes to main and
 release tags run the full GPUI matrix. Release preflight requires a passing full run for the commit being built.
 
-Ubuntu jobs use nextest. macOS jobs run the native tests and standalone harnesses. The GPUI crates
+Ubuntu, Windows and macOS jobs all use nextest, one process per test, so a sweep that runs for a
+minute holds one core while every other test finishes around it. Split such a sweep into one test
+per case or part, with a test that proves the parts still cover every case (`config_matrix`,
+`nested_fold` and `command_routes` show the pattern). Windows holds `race_lab::` to two tests at a time.
+macOS runs `webkit_native` and `webkit_tab_stores` each in a lane of their own beside nextest, runs the
+other standalone harnesses after it one at a time, and runs Clippy (into `target/clippy`) beside the
+test build. Add a harness to a parallel lane only when it uses its own scratch dir and port and never
+takes key focus. The GPUI crates
 job checks the inventories against the passing reports. Tests already marked ignored are counted
 separately. Same-repository PRs can warm their own test caches, and the Agent check workflow reads
 the macOS cache for its Xcode version.

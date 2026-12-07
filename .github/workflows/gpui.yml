@@ -257,15 +257,13 @@ jobs:
           fi
           /opt/homebrew/bin/ffmpeg -version >/dev/null
           /opt/homebrew/bin/ffprobe -version >/dev/null
-      - name: Clippy
-        run: scripts/gpui-checks.sh --crates "$GPUI_CRATES" clippy
-      - name: Native tests
+      - name: Clippy and native tests
         env:
           ALL_TESTS: ${{ needs.plan.outputs.desktop == 'false' && '--all-tests' || '' }}
           VISUAL: ${{ needs.plan.outputs.macos_visual == 'true' && '--visual' || '' }}
           ATTACHED: ${{ needs.plan.outputs.macos_attached == 'true' && '--attached' || '' }}
         run: |
-          args=(macos "$RUNNER_TEMP/macos.json" --crates "$GPUI_CRATES")
+          args=(macos "$RUNNER_TEMP/macos.json" --crates "$GPUI_CRATES" --clippy)
           [ -n "$ALL_TESTS" ] && args+=("$ALL_TESTS")
           [ -n "$VISUAL" ] && args+=("$VISUAL")
           [ -n "$ATTACHED" ] && args+=("$ATTACHED")
@@ -380,6 +378,7 @@ jobs:
         with:
           cache_prefix: gpui-windows-v3
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          nextest: "true"
           use_lld: "true"
       - name: Windows plugin host
         if: contains(fromJSON(needs.plan.outputs.crates), 'ardia-app') || needs.plan.outputs.plugin_host == 'true'
