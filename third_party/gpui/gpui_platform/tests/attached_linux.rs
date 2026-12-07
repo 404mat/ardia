@@ -388,6 +388,9 @@ mod linux_host {
         let page = create_page(&engine);
         page_follows_the_scene_and_takes_routed_input(&host, &platform, &engine, page);
         page_survives_its_window(&host, &platform, &engine, page);
+        a_switch_between_unpainted_translucent_pages_stays_opaque(
+            &host, &platform, &engine, required,
+        );
         if window_manager_runs(&engine) {
             assert!(
                 !required,
@@ -1021,6 +1024,163 @@ mod linux_host {
             "the page leaves with its window"
         );
         drop(attachment);
+    }
+
+    fn translucent_page(
+        engine: &RustConnection,
+        visual: xproto::Visualid,
+    ) -> (xproto::Window, xproto::Colormap) {
+        let screen = &engine.setup().roots[0];
+        let colormap = engine.generate_id().expect("a colormap ID");
+        engine
+            .create_colormap(xproto::ColormapAlloc::NONE, colormap, screen.root, visual)
+            .unwrap()
+            .check()
+            .expect("a colormap for the translucent page");
+        let page = engine.generate_id().expect("a page ID");
+        engine
+            .create_window(
+                32,
+                page,
+                screen.root,
+                0,
+                0,
+                10,
+                10,
+                0,
+                xproto::WindowClass::INPUT_OUTPUT,
+                visual,
+                &xproto::CreateWindowAux::new()
+                    .background_pixel(0)
+                    .border_pixel(0)
+                    .colormap(colormap),
+            )
+            .unwrap()
+            .check()
+            .expect("a translucent page window, as Chromium makes on X11");
+        engine.flush().unwrap();
+        (page, colormap)
+    }
+
+    fn alpha_at(engine: &RustConnection, window: xproto::Window, x: i16, y: i16) -> u8 {
+        let image = engine
+            .get_image(xproto::ImageFormat::Z_PIXMAP, window, x, y, 1, 1, !0)
+            .unwrap()
+            .reply()
+            .expect("the window's pixels");
+        assert_eq!(image.depth, 32, "a window with alpha reads back its alpha");
+        match engine.setup().image_byte_order {
+            xproto::ImageOrder::LSB_FIRST => image.data[3],
+            _ => image.data[0],
+        }
+    }
+
+    fn a_switch_between_unpainted_translucent_pages_stays_opaque(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        required: bool,
+    ) {
+        let (window, xid) = open_window(platform, 31);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let depth = engine.get_geometry(xid).unwrap().reply().unwrap().depth;
+        if depth != 32 {
+            assert!(
+                !required,
+                "the opacity checks need an X server with a visual that has alpha"
+            );
+            eprintln!("attached_linux: opacity checks skipped, this X server has no alpha visual");
+            return;
+        }
+        let visual = engine
+            .get_window_attributes(xid)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .visual;
+        let scale = window.scale_factor();
+        let (outgoing, outgoing_colormap) = translucent_page(engine, visual);
+        let (incoming, incoming_colormap) = translucent_page(engine, visual);
+        let outgoing_id = NativeViewId::for_test(21);
+        let incoming_id = NativeViewId::for_test(22);
+        let outgoing_attachment = unsafe {
+            window.attach_native_view(
+                outgoing_id,
+                NonNull::new(outgoing as usize as *mut c_void).unwrap(),
+            )
+        }
+        .expect("the outgoing page attaches");
+        let incoming_attachment = unsafe {
+            window.attach_native_view(
+                incoming_id,
+                NonNull::new(incoming as usize as *mut c_void).unwrap(),
+            )
+        }
+        .expect("the incoming page attaches");
+        let [left, top, width, height] = device(PAGE, scale);
+        let center = ((left + width / 2) as i16, (top + height / 2) as i16);
+
+        window.draw(&scene_with_page(outgoing_id, scale));
+        host.pump_until(
+            || is_viewable(engine, outgoing),
+            "the outgoing page to show",
+        );
+        assert_eq!(
+            alpha_at(engine, xid, center.0, center.1),
+            0xFF,
+            "a page that has not drawn yet never lets the desktop through the window"
+        );
+        let holder = parent_of(engine, outgoing);
+        let holder_depth = engine.get_geometry(holder).unwrap().reply().unwrap().depth;
+        assert_eq!(holder_depth, 24, "a page's host has no alpha of its own");
+
+        let hole_width = width / 4;
+        let in_hole = ((left + hole_width / 2) as i16, center.1);
+        shape_page(
+            engine,
+            outgoing,
+            &[[hole_width, 0, width - hole_width, height]],
+        );
+        host.pump_until(
+            || child_at(engine, xid, in_hole.0, in_hole.1) == x11rb::NONE,
+            "a hole a translucent page cuts to reach through its opaque host",
+        );
+        assert_eq!(
+            child_at(engine, xid, center.0, center.1),
+            holder,
+            "the rest of the translucent page stays in its host"
+        );
+        assert_eq!(
+            alpha_at(engine, xid, center.0, center.1),
+            0xFF,
+            "beside its hole the translucent page stays opaque"
+        );
+        unshape_page(engine, outgoing);
+        host.pump_until(
+            || child_at(engine, xid, in_hole.0, in_hole.1) == holder,
+            "the translucent page to cover its slot again once its hole closes",
+        );
+
+        window.draw(&scene_with_page(incoming_id, scale));
+        host.pump_until(
+            || is_viewable(engine, incoming) && !is_viewable(engine, outgoing),
+            "the switch to the incoming page",
+        );
+        assert_eq!(
+            alpha_at(engine, xid, center.0, center.1),
+            0xFF,
+            "switching to a page that has not drawn yet keeps its area opaque"
+        );
+
+        drop(incoming_attachment);
+        drop(outgoing_attachment);
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
+        for (page, colormap) in [(outgoing, outgoing_colormap), (incoming, incoming_colormap)] {
+            engine.destroy_window(page).unwrap();
+            engine.free_colormap(colormap).unwrap();
+        }
+        engine.sync().unwrap();
     }
 
     fn transient_for(engine: &RustConnection, window: xproto::Window) -> Option<xproto::Window> {

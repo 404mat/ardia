@@ -6,7 +6,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use gpui::{Bounds, NativeViewId, PaintNativeView, Pixels, Point, ScaledPixels, Scene};
+use gpui::{Bounds, Hsla, NativeViewId, PaintNativeView, Pixels, Point, Rgba, ScaledPixels, Scene};
 use gpui_util::ResultExt as _;
 use x11rb::{
     connection::{Connection as _, RequestConnection as _},
@@ -79,6 +79,61 @@ struct AttachedView {
     placement: Option<NativeViewPlacement>,
     view_shaped: bool,
     container_shaped: bool,
+    opaque_host: bool,
+    host_pixel: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OpaqueVisual {
+    pub(crate) depth: u8,
+    pub(crate) visual: xproto::Visualid,
+}
+
+pub(crate) const OPAQUE_HOST_UNSET_PIXEL: u32 = 0;
+
+pub(crate) fn opaque_host_pixel(background: Hsla) -> Option<u32> {
+    let Rgba { r, g, b, a } = Rgba::from(background);
+    if a <= 0. {
+        return None;
+    }
+    let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
+    Some((channel(r) << 16) | (channel(g) << 8) | channel(b))
+}
+
+pub(crate) fn opaque_host_visual(
+    window_depth: u8,
+    depths: &[xproto::Depth],
+) -> Option<OpaqueVisual> {
+    let opaque = depths.iter().find_map(|depth| {
+        depth
+            .visuals
+            .iter()
+            .find(|visual| is_opaque_true_color(depth.depth, visual))
+            .map(|visual| OpaqueVisual {
+                depth: depth.depth,
+                visual: visual.visual_id,
+            })
+    })?;
+    (opaque.depth != window_depth).then_some(opaque)
+}
+
+fn is_opaque_true_color(depth: u8, visual: &xproto::Visualtype) -> bool {
+    let rgb = (visual.red_mask, visual.green_mask, visual.blue_mask);
+    let all_bits = 1u64
+        .checked_shl(u32::from(depth))
+        .map_or(u64::MAX, |bit| bit - 1);
+    let color_bits = u64::from(visual.red_mask | visual.green_mask | visual.blue_mask);
+    visual.class == xproto::VisualClass::TRUE_COLOR
+        && rgb == (0xFF0000, 0xFF00, 0xFF)
+        && all_bits == color_bits
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HostVisual {
+    depth: u8,
+    visual: xproto::Visualid,
+    colormap: xproto::Colormap,
+    owns_colormap: bool,
 }
 
 pub(crate) struct X11NativeViews {
@@ -90,6 +145,18 @@ pub(crate) struct X11NativeViews {
     focused: Cell<Option<NativeViewId>>,
     hit_test: Cell<Option<HitTestCallback>>,
     focused_callback: Cell<Option<FocusedCallback>>,
+    host_visual: Cell<Option<Option<HostVisual>>>,
+}
+
+impl Drop for X11NativeViews {
+    fn drop(&mut self) {
+        if let Some(Some(host)) = self.host_visual.get()
+            && host.owns_colormap
+        {
+            self.xcb.free_colormap(host.colormap).log_err();
+            self.xcb.flush().log_err();
+        }
+    }
 }
 
 struct X11NativeViewAttachment {
@@ -121,6 +188,7 @@ impl X11NativeViews {
             focused: Cell::new(None),
             hit_test: Cell::new(None),
             focused_callback: Cell::new(None),
+            host_visual: Cell::new(None),
         })
     }
 
@@ -162,8 +230,8 @@ impl X11NativeViews {
                 return None;
             }
         };
-        let container = match self.create_container() {
-            Ok(container) => container,
+        let (container, opaque_host) = match self.create_container() {
+            Ok(created) => created,
             Err(error) => {
                 log::error!("creating a native view host window: {error:#}");
                 return None;
@@ -235,6 +303,8 @@ impl X11NativeViews {
             placement: None,
             view_shaped,
             container_shaped: false,
+            opaque_host,
+            host_pixel: OPAQUE_HOST_UNSET_PIXEL,
         });
         Some(Box::new(X11NativeViewAttachment {
             views: Rc::downgrade(self),
@@ -297,11 +367,71 @@ impl X11NativeViews {
         }
     }
 
-    fn create_container(&self) -> anyhow::Result<xproto::Window> {
+    fn create_container(&self) -> anyhow::Result<(xproto::Window, bool)> {
+        if let Some(host) = self.host_visual() {
+            match self.create_container_with(
+                host.depth,
+                host.visual,
+                &xproto::CreateWindowAux::new()
+                    .background_pixel(OPAQUE_HOST_UNSET_PIXEL)
+                    .border_pixel(0)
+                    .colormap(host.colormap),
+            ) {
+                Ok(container) => return Ok((container, true)),
+                Err(error) => {
+                    log::warn!(
+                        "an opaque native view host failed, so it takes its window's visual: {error:#}"
+                    );
+                    self.forget_host_visual();
+                }
+            }
+        }
+        let container = self.create_container_with(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            x11rb::COPY_FROM_PARENT,
+            &xproto::CreateWindowAux::new(),
+        )?;
+        Ok((container, false))
+    }
+
+    fn forget_host_visual(&self) {
+        if let Some(Some(host)) = self.host_visual.replace(Some(None))
+            && host.owns_colormap
+        {
+            self.xcb.free_colormap(host.colormap).log_err();
+        }
+    }
+
+    fn paint_host_background(&self, attached: &mut AttachedView, background: Hsla) -> bool {
+        let Some(pixel) = opaque_host_pixel(background).filter(|_| attached.opaque_host) else {
+            return false;
+        };
+        if attached.host_pixel == pixel {
+            return false;
+        }
+        attached.host_pixel = pixel;
+        self.xcb
+            .change_window_attributes(
+                attached.container,
+                &xproto::ChangeWindowAttributesAux::new().background_pixel(pixel),
+            )
+            .log_err();
+        self.xcb
+            .clear_area(false, attached.container, 0, 0, 0, 0)
+            .log_err();
+        true
+    }
+
+    fn create_container_with(
+        &self,
+        depth: u8,
+        visual: xproto::Visualid,
+        aux: &xproto::CreateWindowAux,
+    ) -> anyhow::Result<xproto::Window> {
         let container = self.xcb.generate_id()?;
         self.xcb
             .create_window(
-                x11rb::COPY_DEPTH_FROM_PARENT,
+                depth,
                 container,
                 self.window,
                 0,
@@ -310,11 +440,60 @@ impl X11NativeViews {
                 1,
                 0,
                 xproto::WindowClass::INPUT_OUTPUT,
-                x11rb::COPY_FROM_PARENT,
-                &xproto::CreateWindowAux::new(),
+                visual,
+                aux,
             )?
             .check()?;
         Ok(container)
+    }
+
+    fn host_visual(&self) -> Option<HostVisual> {
+        if let Some(known) = self.host_visual.get() {
+            return known;
+        }
+        let found = self.find_host_visual();
+        self.host_visual.set(Some(found));
+        found
+    }
+
+    fn find_host_visual(&self) -> Option<HostVisual> {
+        let geometry = self.xcb.get_geometry(self.window).ok()?.reply().ok()?;
+        let screen = self
+            .xcb
+            .setup()
+            .roots
+            .iter()
+            .find(|screen| screen.root == geometry.root)?;
+        let opaque = opaque_host_visual(geometry.depth, &screen.allowed_depths)?;
+        if opaque.visual == screen.root_visual {
+            return Some(HostVisual {
+                depth: opaque.depth,
+                visual: opaque.visual,
+                colormap: screen.default_colormap,
+                owns_colormap: false,
+            });
+        }
+        let colormap = self.xcb.generate_id().ok()?;
+        let created = self
+            .xcb
+            .create_colormap(
+                xproto::ColormapAlloc::NONE,
+                colormap,
+                screen.root,
+                opaque.visual,
+            )
+            .map_err(anyhow::Error::from)
+            .and_then(|cookie| cookie.check().map_err(anyhow::Error::from));
+        if let Err(error) = created {
+            log::warn!("a colormap for opaque native view hosts failed: {error:#}");
+            return None;
+        }
+        Some(HostVisual {
+            depth: opaque.depth,
+            visual: opaque.visual,
+            colormap,
+            owns_colormap: true,
+        })
     }
 
     pub(crate) fn detach(&self, id: NativeViewId) {
@@ -459,18 +638,22 @@ impl X11NativeViews {
             }
             if let Some(placement) = NativeViewPlacement::new(native_view) {
                 shown_order.push(native_view.id);
-                placements.push((native_view.id, placement));
+                placements.push((native_view.id, placement, native_view.background));
             }
         }
         let mut changed = false;
+        let mut repainted = false;
         {
             let mut views = self.views.borrow_mut();
             for attached in views.iter_mut() {
-                let placement = placements
+                let shown = placements
                     .iter()
-                    .find(|(id, _)| *id == attached.id)
-                    .map(|(_, placement)| *placement)
+                    .find(|(id, _, _)| *id == attached.id)
                     .filter(|_| attached.view_alive);
+                let placement = shown.map(|(_, placement, _)| *placement);
+                if let Some((_, _, background)) = shown {
+                    repainted |= self.paint_host_background(attached, *background);
+                }
                 if attached.placement != placement {
                     attached.placement = placement;
                     self.apply_placement(attached);
@@ -503,6 +686,8 @@ impl X11NativeViews {
                     self.focus_view(focused);
                 }
             }
+        }
+        if changed || repainted {
             self.xcb.flush().log_err();
         }
     }
@@ -635,5 +820,112 @@ impl X11NativeViews {
         callback(id);
         let replaced = self.focused_callback.take();
         self.focused_callback.set(replaced.or(Some(callback)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn visual(
+        id: u32,
+        class: xproto::VisualClass,
+        red: u32,
+        green: u32,
+        blue: u32,
+    ) -> xproto::Visualtype {
+        xproto::Visualtype {
+            visual_id: id,
+            class,
+            bits_per_rgb_value: 8,
+            colormap_entries: 256,
+            red_mask: red,
+            green_mask: green,
+            blue_mask: blue,
+        }
+    }
+
+    fn true_color(id: u32) -> xproto::Visualtype {
+        visual(id, xproto::VisualClass::TRUE_COLOR, 0xFF0000, 0xFF00, 0xFF)
+    }
+
+    fn depth(depth: u8, visuals: Vec<xproto::Visualtype>) -> xproto::Depth {
+        xproto::Depth { depth, visuals }
+    }
+
+    fn composited_screen() -> Vec<xproto::Depth> {
+        vec![
+            depth(24, vec![true_color(0x21), true_color(0x22)]),
+            depth(1, Vec::new()),
+            depth(32, vec![true_color(0x5f)]),
+        ]
+    }
+
+    #[test]
+    fn a_window_with_alpha_hosts_views_in_an_opaque_visual() {
+        assert_eq!(
+            opaque_host_visual(32, &composited_screen()),
+            Some(OpaqueVisual {
+                depth: 24,
+                visual: 0x21,
+            })
+        );
+    }
+
+    #[test]
+    fn a_host_paints_the_views_background_opaquely_and_keeps_its_own_for_none() {
+        assert_eq!(
+            opaque_host_pixel(Hsla::from(Rgba {
+                r: 1.,
+                g: 0.6,
+                b: 0.2,
+                a: 0.4,
+            })),
+            Some(0xFF9933)
+        );
+        assert_eq!(opaque_host_pixel(gpui::white()), Some(0xFFFFFF));
+        assert_eq!(opaque_host_pixel(Hsla::transparent_black()), None);
+    }
+
+    #[test]
+    fn an_opaque_window_hosts_views_in_its_own_visual() {
+        assert_eq!(opaque_host_visual(24, &composited_screen()), None);
+    }
+
+    #[test]
+    fn a_visual_with_spare_bits_or_other_masks_is_never_taken_as_opaque() {
+        let depths = vec![
+            depth(
+                24,
+                vec![
+                    visual(
+                        0x10,
+                        xproto::VisualClass::DIRECT_COLOR,
+                        0xFF0000,
+                        0xFF00,
+                        0xFF,
+                    ),
+                    visual(
+                        0x11,
+                        xproto::VisualClass::TRUE_COLOR,
+                        0xFF,
+                        0xFF00,
+                        0xFF0000,
+                    ),
+                ],
+            ),
+            depth(32, vec![true_color(0x5f)]),
+            depth(
+                16,
+                vec![visual(
+                    0x12,
+                    xproto::VisualClass::TRUE_COLOR,
+                    0xF800,
+                    0x7E0,
+                    0x1F,
+                )],
+            ),
+        ];
+        assert_eq!(opaque_host_visual(32, &depths), None);
     }
 }
