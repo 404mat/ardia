@@ -85,10 +85,13 @@ every copy on Stable sees only stable items. A copy on Nightly allows `nightly` 
   uploading. An Apple Silicon stable carries the latest release's `appcast-x86_64.xml` into its own assets, so Intel
   copies keep their feed as it becomes latest, as long as that feed downloads and reads as a whole appcast. When it
   doesn't, `publish.sh` warns ("doesn't carry over") and still publishes Apple Silicon, and
-  `https://ardia.dev/appcast-x86_64.xml` 404s until the feed is back. To restore it, take the last merged
-  `appcast-x86_64.xml` that was published, the one still on the previous stable release
-  (`gh release download <previous stable> -R ardia-browser/ardia -p appcast-x86_64.xml`), and upload it to the new
-  latest release with `gh release upload v<version> -R ardia-browser/ardia --clobber appcast-x86_64.xml`. Never use
+  `https://ardia.dev/appcast-x86_64.xml` 404s until the feed is back. To restore it, find the newest published, merged
+  `appcast-x86_64.xml` that still reads as a whole appcast: download it from the newest stable release that carries
+  one (`gh release download <tag> -R ardia-browser/ardia -p appcast-x86_64.xml`), check it with
+  `node scripts/release/feed-check.mjs appcast-x86_64.xml <version>`, and go back a release if it fails. Then upload
+  it to the new latest release with `gh release upload v<version> -R ardia-browser/ardia --clobber appcast-x86_64.xml`.
+  When the only usable copy predates later Intel publishes, restoring it leaves their updates out of the feed: the
+  next Intel publish merges onto it, but builds that only those missing items listed are gone from it. Never use
   the `intel-release` artifact: `intel-sign` makes it before `intel-publish` merges the live feed, so it lacks the
   updates published since. An
   Intel publish never falls back to an older stable's feed on its own: when the latest release has no

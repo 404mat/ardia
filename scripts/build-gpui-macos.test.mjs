@@ -152,7 +152,7 @@ test("an Intel build compiles both binaries for x86_64-apple-darwin and bundles 
 
 test("an Apple Silicon build is unchanged: no --target, no rustup, binaries from target/release", onMac, (t) => {
   for (const env of [{}, { ARDIA_ARCH: "arm64" }]) {
-    const result = planBuild(t, env);
+    const result = planBuild(t, { ARDIA_HOST_ARCH: "arm64", ...env });
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotMatch(result.stdout, /--target|rustup/);
     assert.match(result.stdout, /\+ cp \S*\/target\/release\/ardia \S*\/Contents\/MacOS\/ardia/);
