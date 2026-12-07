@@ -1225,7 +1225,7 @@ pub fn pinned_grid(
     tiles: &[Arc<Tab>],
     inner_width: f32,
     floor: f32,
-    scrolls: bool,
+    scroll: Option<gpui::ScrollHandle>,
 ) -> AnyElement {
     let glass_group = pinned_grid_glass_group(profile.as_str());
     let balanced = c.state.settings.balanced_top_apps;
@@ -1294,7 +1294,7 @@ pub fn pinned_grid(
         can_folder,
         current: drops.current,
         floor,
-        scrolls,
+        scroll,
         scroll_at_bounds: Default::default(),
     };
     let drop_ctx = drops.clone();

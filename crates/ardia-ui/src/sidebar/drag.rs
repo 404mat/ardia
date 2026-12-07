@@ -3235,7 +3235,7 @@ pub struct GridTarget {
     pub can_folder: Rc<HashSet<TabId>>,
     pub current: bool,
     pub floor: f32,
-    pub scrolls: bool,
+    pub scroll: Option<gpui::ScrollHandle>,
     pub scroll_at_bounds: Rc<Cell<Option<f32>>>,
 }
 
@@ -3269,8 +3269,9 @@ impl GridTarget {
                     return;
                 }
                 let scroll = self
-                    .scrolls
-                    .then(|| with_drag(&self.window, |s| s.scroll_shift_now()));
+                    .scroll
+                    .as_ref()
+                    .map(|handle| f32::from(handle.offset().y));
                 self.scroll_at_bounds.set(scroll);
                 let resting = with_drag(&self.window, |s| {
                     (s.lifted && !s.relift && s.tiles.is_none())
