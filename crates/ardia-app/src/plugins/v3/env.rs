@@ -87,6 +87,7 @@ fn engine_reply(
 pub const PRIVATE_OR_MISSING: &str = "DevTools can't open on a private or missing tab";
 pub const LOCAL_FILE_TAB: &str =
     "DevTools can't open on a tab showing a file on this computer; plugins can't read local files";
+pub const PRIVILEGED_PAGE_TAB: &str = "DevTools can't open on a browser or internal Ardia page";
 
 pub fn shows_local_file(url: &str) -> bool {
     url.trim_start()
@@ -94,11 +95,20 @@ pub fn shows_local_file(url: &str) -> bool {
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
 }
 
+fn shows_privileged_page(url: &str) -> bool {
+    let trimmed = url.trim_start();
+    super::host::browser::disallowed_url(trimmed)
+        || trimmed.split_once(':').is_some_and(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case(ardia_state::omnibox::url::APP_SCHEME)
+        })
+}
+
 pub fn open_refusal(tab: Option<&ardia_state::tabs::Tab>) -> Option<&'static str> {
     match tab {
         None => Some(PRIVATE_OR_MISSING),
         Some(tab) if tab.profile_id.is_incognito() => Some(PRIVATE_OR_MISSING),
         Some(tab) if shows_local_file(&tab.url) => Some(LOCAL_FILE_TAB),
+        Some(tab) if shows_privileged_page(&tab.url) => Some(PRIVILEGED_PAGE_TAB),
         Some(_) => None,
     }
 }
@@ -376,6 +386,22 @@ mod tests {
             open_refusal(Some(&tab(normal.clone(), "https://example.com/file:x"))),
             None
         );
+        for url in [
+            "ardia://settings",
+            "ARDIA://plugins",
+            "ardia://newtab",
+            "chrome://settings",
+            "chrome-untrusted://terminal",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/bg.html",
+            "devtools://devtools/bundled/inspector.html",
+            "view-source:https://example.com/",
+        ] {
+            assert_eq!(
+                open_refusal(Some(&tab(normal.clone(), url))),
+                Some(PRIVILEGED_PAGE_TAB),
+                "{url}"
+            );
+        }
         let private = ProfileId::incognito(&WindowId::new("w1"), &normal);
         assert_eq!(
             open_refusal(Some(&tab(private, "https://example.com/"))),
