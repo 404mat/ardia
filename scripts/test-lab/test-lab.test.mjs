@@ -374,6 +374,10 @@ printf '%s\\n' "$@" >>"${calls}"
   assert.ok(log.indexOf("ssh-keygen -A") < log.indexOf("cat /etc/ssh/ssh_host_ed25519_key.pub"));
   assert.match(log, /UserKnownHostsFile="/);
   assert.equal((log.match(/ssh-keygen -A/g) ?? []).length, 3);
+  const proxyBin = join(root, "proxy-bin");
+  mkdirSync(proxyBin);
+  writeFileSync(join(proxyBin, "nc"), '#!/bin/sh\nprintf "%s\\n" "$*"\n');
+  chmodSync(join(proxyBin, "nc"), 0o755);
   const config = join(home, ".ssh/config");
   writeFileSync(config, "ServerAliveInterval 17\nHost *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n");
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -382,6 +386,11 @@ printf '%s\\n' "$@" >>"${calls}"
     const effective = spawnSync("/usr/bin/ssh", ["-G", "-F", config, "linux-vm"], { encoding: "utf8" });
     assert.equal(effective.status, 0, effective.stderr);
     assert.match(effective.stdout, /stricthostkeychecking true/);
+    const proxy = effective.stdout.split("\n").find((line) => line.startsWith("proxycommand ")).slice("proxycommand ".length);
+    const proxied = spawnSync("/bin/sh", ["-c", proxy], { encoding: "utf8", env: { ...process.env, PATH: `${proxyBin}:/usr/bin:/bin` } });
+    assert.equal(proxied.status, 0, proxied.stderr);
+    assert.equal(proxied.stderr, "");
+    assert.equal(proxied.stdout.trim(), "127.0.0.1 22");
     const other = spawnSync("/usr/bin/ssh", ["-G", "-F", config, "other"], { encoding: "utf8" });
     assert.match(other.stdout, /serveraliveinterval 17/);
     assert.ok(effective.stdout.includes(`userknownhostsfile ${join(pins, "lab")}`), effective.stdout);

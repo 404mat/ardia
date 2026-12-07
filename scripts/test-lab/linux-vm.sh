@@ -138,8 +138,8 @@ case "$cmd" in
     end="# <<< ardia-test-lab $alias_name"
     tart_bin="$(command -v tart)"
     addr="$(guest)" || die "$linux_vm isn't running; linux-vm.sh up first, so its host key gets pinned"
-    block="$(printf '%s\nHost %s\n  User %s\n  IdentityFile "%s"\n  IdentitiesOnly yes\n  HostKeyAlias %s\n  UserKnownHostsFile "%s"\n  StrictHostKeyChecking yes\n  LogLevel ERROR\n  ProxyCommand /bin/sh -c '"'"'exec nc "$(%s ip %s --wait 60)" 22'"'"'\nHost *\n%s' \
-      "$begin" "$alias_name" "$linux_vm_user" "$linux_vm_key" "$linux_vm" "$known_hosts" tart "$linux_vm" "$end")"
+    block="$(printf '%s\nHost %s\n  User %s\n  IdentityFile "%s"\n  IdentitiesOnly yes\n  HostKeyAlias %s\n  UserKnownHostsFile "%s"\n  StrictHostKeyChecking yes\n  LogLevel ERROR\n  ProxyCommand /bin/sh -c '"'"'exec nc "$("%s" ip %s --wait 60)" 22'"'"'\nHost *\n%s' \
+      "$begin" "$alias_name" "$linux_vm_user" "$linux_vm_key" "$linux_vm" "$known_hosts" "$tart_bin" "$linux_vm" "$end")"
     python3 -I - "$config" "$begin" "$end" "$block" <<'PY'
 import sys
 path, begin, end, block = sys.argv[1:5]
