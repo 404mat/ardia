@@ -1,0 +1,422 @@
+use std::path::Path;
+
+use serde_json::{Map, Value, json};
+
+pub const SHIM_DIR: &str = "__ardia";
+pub const BACKGROUND_FILE: &str = "__ardia/background.js";
+pub const WORKER_FILE: &str = "__ardia/worker.js";
+pub const CONTENT_FILE: &str = "__ardia/content.js";
+pub const MAIN_FILE: &str = "__ardia/main.js";
+pub const PORT_NAME: &str = "ardia-plugin-bridge";
+pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeConfig {
+    pub port: u16,
+    pub token: String,
+    pub plugin_id: String,
+}
+
+fn literal(value: &Value) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "null".into())
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+fn mark(plugin_id: &str) -> String {
+    literal(&Value::String(format!("__ardiaPluginBridge:{plugin_id}")))
+}
+
+const API: &str = r#"const handlers = new Map();
+  const deliver = (topic, payload, source) => {
+    for (const key of [topic, "*"]) {
+      for (const handler of handlers.get(key) || []) {
+        try { handler(payload, { topic, source }); } catch (error) { console.error(error); }
+      }
+    }
+  };
+  const on = (topic, handler) => {
+    const key = String(topic);
+    if (typeof handler !== "function") throw new TypeError("handler must be a function");
+    const list = handlers.get(key) || [];
+    list.push(handler);
+    handlers.set(key, list);
+    return () => handlers.set(key, (handlers.get(key) || []).filter((known) => known !== handler));
+  };"#;
+
+pub fn background_js(config: &BridgeConfig) -> String {
+    let settings = literal(&json!({
+        "port": config.port,
+        "token": config.token,
+        "pluginId": config.plugin_id,
+        "portName": PORT_NAME,
+    }));
+    format!(
+        r#"(() => {{
+  if (globalThis.ardiaPluginBridge) return;
+  const config = {settings};
+  {API}
+  const pending = new Map();
+  const ports = new Set();
+  let socket = null;
+  let ready = false;
+  let queue = [];
+  let nextId = 1;
+  let backoff = 250;
+  const push = (frame) => {{
+    const text = JSON.stringify(frame);
+    if (ready && socket) socket.send(text);
+    else if (queue.length < 256) queue.push(text);
+  }};
+  const connect = () => {{
+    socket = new WebSocket("ws://127.0.0.1:" + config.port + "/");
+    socket.onopen = () => socket.send(JSON.stringify({{ type: "auth", token: config.token, pluginId: config.pluginId }}));
+    socket.onmessage = (event) => {{
+      let frame;
+      try {{ frame = JSON.parse(event.data); }} catch (error) {{ return; }}
+      if (!frame || typeof frame !== "object") return;
+      if (frame.type === "ready") {{
+        ready = true;
+        backoff = 250;
+        for (const text of queue.splice(0)) socket.send(text);
+        return;
+      }}
+      if (frame.type === "response") {{
+        const waiting = pending.get(frame.id);
+        if (!waiting) return;
+        pending.delete(frame.id);
+        if (frame.ok) waiting.resolve(frame.payload);
+        else waiting.reject(new Error(frame.error || "the plugin refused the request"));
+        return;
+      }}
+      if (frame.type === "message") {{
+        deliver(frame.topic, frame.payload, "plugin");
+        for (const port of ports) {{
+          try {{ port.postMessage({{ type: "message", topic: frame.topic, payload: frame.payload }}); }} catch (error) {{ ports.delete(port); }}
+        }}
+      }}
+    }};
+    socket.onclose = () => {{
+      ready = false;
+      socket = null;
+      setTimeout(connect, backoff);
+      backoff = Math.min(backoff * 2, 10000);
+    }};
+  }};
+  const request = (topic, payload, source) => {{
+    const id = nextId++;
+    return new Promise((resolve, reject) => {{
+      pending.set(id, {{ resolve, reject }});
+      push({{ type: "request", id, topic: String(topic), payload: payload === undefined ? null : payload, source }});
+    }});
+  }};
+  const api = Object.freeze({{
+    pluginId: config.pluginId,
+    send: (topic, payload) => push({{ type: "send", topic: String(topic), payload: payload === undefined ? null : payload, source: "background" }}),
+    request: (topic, payload) => request(topic, payload, "background"),
+    on,
+  }});
+  chrome.runtime.onConnect.addListener((port) => {{
+    if (port.name !== config.portName || (port.sender && port.sender.id !== chrome.runtime.id)) return;
+    ports.add(port);
+    port.onDisconnect.addListener(() => ports.delete(port));
+    port.onMessage.addListener((message) => {{
+      if (!message || typeof message !== "object") return;
+      const source = message.source === "main" ? "main" : "content";
+      if (message.type === "send") {{
+        push({{ type: "send", topic: String(message.topic), payload: message.payload === undefined ? null : message.payload, source }});
+      }} else if (message.type === "request") {{
+        request(message.topic, message.payload, source).then(
+          (payload) => port.postMessage({{ type: "response", id: message.id, ok: true, payload }}),
+          (error) => port.postMessage({{ type: "response", id: message.id, ok: false, error: String((error && error.message) || error) }}),
+        );
+      }}
+    }});
+  }});
+  globalThis.ardiaPluginBridge = api;
+  globalThis.__ardiaPlugin = api;
+  connect();
+}})();
+"#
+    )
+}
+
+pub fn content_js(plugin_id: &str, relay_main: bool) -> String {
+    let mark = mark(plugin_id);
+    let plugin = literal(&Value::String(plugin_id.to_owned()));
+    let port_name = literal(&Value::String(PORT_NAME.to_owned()));
+    format!(
+        r#"(() => {{
+  if (globalThis.ardiaPluginBridge) return;
+  const mark = {mark};
+  const relayMain = {relay_main};
+  {API}
+  const pending = new Map();
+  let nextId = 1;
+  let port = null;
+  const open = () => {{
+    port = chrome.runtime.connect({{ name: {port_name} }});
+    port.onMessage.addListener((message) => {{
+      if (!message || typeof message !== "object") return;
+      if (message.type === "response") {{
+        const waiting = pending.get(message.id);
+        if (!waiting) return;
+        pending.delete(message.id);
+        if (message.ok) waiting.resolve(message.payload);
+        else waiting.reject(new Error(message.error || "the plugin refused the request"));
+      }} else if (message.type === "message") {{
+        deliver(message.topic, message.payload, "plugin");
+        if (relayMain) window.postMessage({{ [mark]: "down", topic: message.topic, payload: message.payload }}, "*");
+      }}
+    }});
+    port.onDisconnect.addListener(() => {{ port = null; }});
+  }};
+  const post = (message) => {{
+    if (!port) open();
+    try {{ port.postMessage(message); }} catch (error) {{ port = null; open(); port.postMessage(message); }}
+  }};
+  const request = (topic, payload, source) => {{
+    const id = nextId++;
+    return new Promise((resolve, reject) => {{
+      pending.set(id, {{ resolve, reject }});
+      post({{ type: "request", id, topic: String(topic), payload: payload === undefined ? null : payload, source }});
+    }});
+  }};
+  const api = Object.freeze({{
+    pluginId: {plugin},
+    send: (topic, payload) => post({{ type: "send", topic: String(topic), payload: payload === undefined ? null : payload, source: "content" }}),
+    request: (topic, payload) => request(topic, payload, "content"),
+    on,
+  }});
+  if (relayMain) {{
+    window.addEventListener("message", (event) => {{
+      const data = event.data;
+      if (event.source !== window || !data || typeof data !== "object" || data[mark] !== "up") return;
+      if (data.type === "send") {{
+        post({{ type: "send", topic: String(data.topic), payload: data.payload === undefined ? null : data.payload, source: "main" }});
+      }} else if (data.type === "request") {{
+        request(data.topic, data.payload, "main").then(
+          (payload) => window.postMessage({{ [mark]: "reply", id: data.id, ok: true, payload }}, "*"),
+          (error) => window.postMessage({{ [mark]: "reply", id: data.id, ok: false, error: String((error && error.message) || error) }}, "*"),
+        );
+      }}
+    }});
+  }}
+  globalThis.ardiaPluginBridge = api;
+  globalThis.__ardiaPlugin = api;
+}})();
+"#
+    )
+}
+
+pub fn main_js(plugin_id: &str) -> String {
+    let mark = mark(plugin_id);
+    let plugin = literal(&Value::String(plugin_id.to_owned()));
+    format!(
+        r#"(() => {{
+  if (window.__ardiaPlugin) return;
+  const mark = {mark};
+  {API}
+  const pending = new Map();
+  let nextId = 1;
+  window.addEventListener("message", (event) => {{
+    const data = event.data;
+    if (event.source !== window || !data || typeof data !== "object") return;
+    if (data[mark] === "down") deliver(data.topic, data.payload, "plugin");
+    if (data[mark] === "reply") {{
+      const waiting = pending.get(data.id);
+      if (!waiting) return;
+      pending.delete(data.id);
+      if (data.ok) waiting.resolve(data.payload);
+      else waiting.reject(new Error(data.error || "the plugin refused the request"));
+    }}
+  }});
+  const api = Object.freeze({{
+    pluginId: {plugin},
+    send: (topic, payload) => window.postMessage({{ [mark]: "up", type: "send", topic: String(topic), payload }}, "*"),
+    request: (topic, payload) => {{
+      const id = nextId++;
+      return new Promise((resolve, reject) => {{
+        pending.set(id, {{ resolve, reject }});
+        window.postMessage({{ [mark]: "up", type: "request", id, topic: String(topic), payload }}, "*");
+      }});
+    }},
+    on,
+  }});
+  Object.defineProperty(window, "__ardiaPlugin", {{ value: api, configurable: false, writable: false }});
+  globalThis.ardiaPluginBridge = api;
+}})();
+"#
+    )
+}
+
+pub fn glob_matches(pattern: &str, path: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == path;
+    }
+    let mut rest = path;
+    for (index, part) in parts.iter().enumerate() {
+        if index == 0 {
+            let Some(after) = rest.strip_prefix(part) else {
+                return false;
+            };
+            rest = after;
+        } else if index == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else {
+            let Some(at) = rest.find(part) else {
+                return false;
+            };
+            rest = &rest[at + part.len()..];
+        }
+    }
+    true
+}
+
+pub fn exposes_shim(manifest: &Map<String, Value>) -> bool {
+    let probes = [BACKGROUND_FILE, WORKER_FILE, CONTENT_FILE];
+    manifest
+        .get("web_accessible_resources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| {
+            entry
+                .get("resources")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter_map(|resource| {
+            resource
+                .as_str()
+                .map(|text| text.trim_start_matches('/').to_owned())
+        })
+        .any(|resource| probes.iter().any(|probe| glob_matches(&resource, probe)))
+}
+
+fn prepend(entry: &mut Map<String, Value>, file: &str) {
+    let mut js = vec![Value::String(file.to_owned())];
+    js.extend(
+        entry
+            .get("js")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+    );
+    entry.insert("js".into(), Value::Array(js));
+}
+
+pub fn patch_manifest(
+    manifest: &mut Map<String, Value>,
+    plugin_id: &str,
+) -> Result<Vec<(String, String)>, String> {
+    if manifest.get("manifest_version").and_then(Value::as_i64) != Some(3) {
+        return Err("only Manifest V3 extensions can use the plugin bridge".into());
+    }
+    if exposes_shim(manifest) {
+        return Err(format!(
+            "web_accessible_resources must not expose {SHIM_DIR}/, which holds the bridge secret"
+        ));
+    }
+    let background = manifest
+        .get("background")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let module = background.get("type").and_then(Value::as_str) == Some("module");
+    let original = background
+        .get("service_worker")
+        .and_then(Value::as_str)
+        .map(|path| format!("/{}", path.trim_start_matches('/')));
+    let imports: Vec<String> = std::iter::once(format!("/{BACKGROUND_FILE}"))
+        .chain(original)
+        .collect();
+    let worker = if module {
+        imports
+            .iter()
+            .map(|path| format!("import {};\n", literal(&Value::String(path.clone()))))
+            .collect::<String>()
+    } else {
+        let listed: Vec<String> = imports
+            .iter()
+            .map(|path| literal(&Value::String(path.clone())))
+            .collect();
+        format!("importScripts({});\n", listed.join(", "))
+    };
+    let mut next_background = background;
+    next_background.insert("service_worker".into(), Value::String(WORKER_FILE.into()));
+    manifest.insert("background".into(), Value::Object(next_background));
+    let mut relay_main = false;
+    let mut added = Vec::new();
+    if let Some(Value::Array(entries)) = manifest.get_mut("content_scripts") {
+        for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
+            if entry.get("world").and_then(Value::as_str) == Some("MAIN") {
+                relay_main = true;
+                prepend(entry, MAIN_FILE);
+                let mut relay = Map::new();
+                for key in [
+                    "matches",
+                    "exclude_matches",
+                    "include_globs",
+                    "exclude_globs",
+                    "all_frames",
+                    "match_about_blank",
+                    "match_origin_as_fallback",
+                ] {
+                    if let Some(value) = entry.get(key) {
+                        relay.insert(key.into(), value.clone());
+                    }
+                }
+                relay.insert("js".into(), json!([CONTENT_FILE]));
+                relay.insert("run_at".into(), json!("document_start"));
+                added.push(Value::Object(relay));
+            } else {
+                prepend(entry, CONTENT_FILE);
+            }
+        }
+        entries.extend(added);
+    }
+    Ok(vec![
+        (WORKER_FILE.to_owned(), worker),
+        (CONTENT_FILE.to_owned(), content_js(plugin_id, relay_main)),
+        (MAIN_FILE.to_owned(), main_js(plugin_id)),
+    ])
+}
+
+pub fn inject(dir: &Path, config: &BridgeConfig) -> Result<(), String> {
+    let path = dir.join("manifest.json");
+    let text = crate::plugins::folders::read_regular_capped(&path, MAX_MANIFEST_BYTES)
+        .map_err(|_| "the extension has no readable manifest.json".to_owned())?;
+    let mut manifest: Map<String, Value> = serde_json::from_str(&text)
+        .map_err(|error| format!("manifest.json isn't valid JSON ({error})"))?;
+    let mut files = patch_manifest(&mut manifest, &config.plugin_id)?;
+    files.push((BACKGROUND_FILE.to_owned(), background_js(config)));
+    let shim = dir.join(SHIM_DIR);
+    let _ = std::fs::remove_dir_all(&shim);
+    std::fs::create_dir_all(&shim).map_err(|error| error.to_string())?;
+    for (relative, body) in files {
+        write_private(&dir.join(relative), body.as_bytes())?;
+    }
+    let patched =
+        serde_json::to_vec_pretty(&Value::Object(manifest)).map_err(|error| error.to_string())?;
+    super::staging::write_atomic(&path, &patched).map_err(|error| error.to_string())
+}
+
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    use std::io::Write as _;
+    options
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|error| error.to_string())
+}

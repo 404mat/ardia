@@ -24,16 +24,18 @@ pub enum Blast {
     ChromeOverrides,
     WebViewOrigins,
     SecretsClipboard,
+    PageScripts,
 }
 
 impl Blast {
-    pub const ALL: [Blast; 8] = [
+    pub const ALL: [Blast; 9] = [
         Blast::Subprocesses,
         Blast::Filesystem,
         Blast::Network,
         Blast::Cdp,
         Blast::BrowserTabs,
         Blast::ChromeOverrides,
+        Blast::PageScripts,
         Blast::WebViewOrigins,
         Blast::SecretsClipboard,
     ];
@@ -48,6 +50,7 @@ impl Blast {
             Blast::ChromeOverrides => "Chrome & Window Overrides",
             Blast::WebViewOrigins => "WebView Origins",
             Blast::SecretsClipboard => "Secrets & Clipboard",
+            Blast::PageScripts => "Extensions & Page Scripts",
         }
     }
 
@@ -61,6 +64,9 @@ impl Blast {
             Blast::ChromeOverrides => "Adds or replaces parts of Ardia's window.",
             Blast::WebViewOrigins => "Shows web pages from these sites inside its panels.",
             Blast::SecretsClipboard => "Keeps its own secrets and reads or writes the clipboard.",
+            Blast::PageScripts => {
+                "Installs its own Chrome extensions and runs scripts and styles on the sites it lists."
+            }
         }
     }
 }

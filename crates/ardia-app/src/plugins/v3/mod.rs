@@ -1,11 +1,25 @@
+pub mod bridge;
+pub mod bridge_shim;
+pub mod capabilities;
+pub mod contributions;
 pub mod discovery;
 pub mod env;
+pub mod extensions;
 pub mod grants;
 pub mod host;
+pub mod lane;
 pub mod manager;
 pub mod manifest;
+pub mod pillars;
+pub mod scripts;
+pub mod staging;
+pub mod themes;
 pub mod ui;
 
+#[cfg(test)]
+mod bridge_tests;
+#[cfg(test)]
+mod pillars_tests;
 #[cfg(test)]
 mod tests;
 
