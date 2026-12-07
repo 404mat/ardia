@@ -1881,9 +1881,13 @@ impl X11Client {
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let mut state = self.0.borrow_mut();
-        let parent_window = state
-            .floating_parent()
-            .and_then(|parent| state.windows.get(&parent))
+        let parent_window = crate::linux::toplevel_role::opening_parent(
+            crate::linux::toplevel_role::ToplevelRole::of(&params.kind),
+            state.keyboard_focused_window,
+            state.last_active_window,
+            |window| state.floating_windows.contains(window),
+        )
+        .and_then(|parent| state.windows.get(&parent))
             .map(|w| w.window.clone());
         let x_window = state
             .xcb_connection

@@ -35,9 +35,22 @@ pub(crate) fn floating_parent<W>(
         .or(last_active)
 }
 
+pub(crate) fn opening_parent<W>(
+    role: ToplevelRole,
+    keyboard_focused: Option<W>,
+    last_active: Option<W>,
+    is_floating: impl Fn(&W) -> bool,
+) -> Option<W> {
+    if role.parented && !role.modal {
+        floating_parent(keyboard_focused, last_active, is_floating)
+    } else {
+        keyboard_focused
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ToplevelRole, floating_parent};
+    use super::{ToplevelRole, floating_parent, opening_parent};
     use gpui::WindowKind;
 
     #[test]
@@ -95,5 +108,31 @@ mod tests {
     fn with_nothing_focused_the_last_active_ordinary_window_is_the_parent() {
         assert_eq!(floating_parent(None, Some(1), |_| false), Some(1));
         assert_eq!(floating_parent::<u32>(None, None, |_| false), None);
+    }
+
+    #[test]
+    fn a_modal_dialog_is_modal_to_the_focused_window_only() {
+        let dialog = ToplevelRole::of(&WindowKind::Dialog);
+        let settings = 9;
+        let is_settings = |window: &i32| *window == settings;
+        assert_eq!(
+            opening_parent(dialog, Some(settings), Some(1), is_settings),
+            Some(settings),
+            "a dialog asked for from Settings is modal to Settings, not to the last active browser window"
+        );
+        assert_eq!(
+            opening_parent(dialog, None, Some(1), |_| false),
+            None,
+            "with nothing focused a dialog has no parent, as before"
+        );
+    }
+
+    #[test]
+    fn only_a_floating_window_falls_back_to_the_last_active_window() {
+        let floating = ToplevelRole::of(&WindowKind::Floating);
+        let normal = ToplevelRole::of(&WindowKind::Normal);
+        assert_eq!(opening_parent(floating, None, Some(1), |_| false), Some(1));
+        assert_eq!(opening_parent(normal, None, Some(1), |_| false), None);
+        assert_eq!(opening_parent(normal, Some(2), Some(1), |_| false), Some(2));
     }
 }

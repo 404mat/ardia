@@ -1988,7 +1988,15 @@ impl WaylandConnection {
                 });
                 (Some(parent), popup_grab.flatten())
             }
-            _ => (state.floating_parent(), None),
+            kind => (
+                crate::linux::toplevel_role::opening_parent(
+                    crate::linux::toplevel_role::ToplevelRole::of(kind),
+                    state.keyboard_focused_window.clone(),
+                    state.last_active_window.clone(),
+                    |window| window.is_floating() || window.toplevel().is_none(),
+                ),
+                None,
+            ),
         };
 
         let target_output = params.display_id.and_then(|display_id| {
