@@ -264,8 +264,8 @@ with `$` or `\`, brackets that don't pair, or a line holding a Mac-only entry an
 The layers:
 
 - `engine/chromium/apply.sh` runs as is. Its `chrome/browser/ardia` (the `ac_*` C API) then builds on Windows from a
-  copy `series_win.py layer` makes: the shared sources as they are (paths go through `base::FilePath::FromUTF8Unsafe`,
-  `AsUTF8Unsafe` and `IsAbsolute`, and the few Windows differences, a card prompt string and the Windows password
+  copy `series_win.py layer` makes: the shared sources as they are (paths go through `ardia::PathFromUTF8` and
+  `PathToUTF8` in `ac_engine.h`, UTF-8 on Windows and the native bytes elsewhere, then `IsAbsolute`, and the few Windows differences, a card prompt string and the Windows password
   store's partial reads, sit behind `#if BUILDFLAG(IS_WIN)` in the source), Windows stand-ins for the three POSIX-only
   files in `scripts/windows/engine/src/chrome/browser/ardia` (among them `ac_scripts_policy.cc`, whose
   `RegisterManagementPolicyProviders` registers nothing on Windows), and a build file generated from the shared one: its shared sources less `.mm` and `pip/`, and from

@@ -351,7 +351,7 @@ AC_PROFILE_CALL(ac_extensions_reload) {
   Profile* profile = call.profile();
   const std::string id = call.String("id");
   const base::FilePath requested_path =
-      base::FilePath::FromUTF8Unsafe(call.String("path"));
+      ardia::PathFromUTF8(call.String("path"));
   const extensions::Extension* extension = ardia::Find(profile, id);
   if (!extension) {
     return call.TakeReply().Error("No such extension");

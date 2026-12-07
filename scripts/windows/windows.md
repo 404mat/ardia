@@ -137,7 +137,7 @@ The bullets below that name the React Native app describe what it did, for an up
 - The `ac_*` calls of `engine/chromium` build on Windows from the same sources: `series_win.py` makes the Windows
   build file from the Mac one and swaps in Windows stand-ins for the POSIX-only files (the `ardia` command's control
   calls and control file, and the user scripts policy, all off). The shared sources build as they are: paths go through
-  `base::FilePath::FromUTF8Unsafe` and `IsAbsolute`, so a drive letter or UNC path is accepted where the Mac asks for a
+  `ardia::PathFromUTF8` (UTF-8 on Windows, the native bytes elsewhere) and `IsAbsolute`, so a drive letter or UNC path is accepted where the Mac asks for a
   leading `/` (extension installs, bookmark and password exports), and the card prompt string and the password
   store's partial reads differ behind `#if BUILDFLAG(IS_WIN)`. `engineCall` loads the profile the app names and calls the export by name. `engine/` is not touched.
 - In the app (`packages/expo-windows/src/engine`): `ArdiaWebView` is a view in TypeScript. It opens its tab on mount,

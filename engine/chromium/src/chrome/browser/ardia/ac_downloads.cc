@@ -93,7 +93,7 @@ void UseTestDownloadsDir(Profile* profile) {
   }
   profile->GetPrefs()->SetDefaultPrefValue(
       prefs::kDownloadDefaultDirectory,
-      base::FilePathToValue(base::FilePath::FromUTF8Unsafe(*dir)));
+      base::FilePathToValue(ardia::PathFromUTF8(*dir)));
 }
 
 base::DictValue Describe(DownloadItem* item) {
@@ -109,8 +109,8 @@ base::DictValue Describe(DownloadItem* item) {
   return base::DictValue()
       .Set("id", item->GetGuid())
       .Set("url", item->GetOriginalUrl().spec())
-      .Set("filename", name.AsUTF8Unsafe())
-      .Set("path", path.AsUTF8Unsafe())
+      .Set("filename", ardia::PathToUTF8(name))
+      .Set("path", ardia::PathToUTF8(path))
       .Set("state", StateName(*item))
       .Set("paused", item->IsPaused())
       .Set("received", static_cast<double>(item->GetReceivedBytes()))
@@ -380,7 +380,7 @@ constexpr CommandEntry kCommands[] = {
 base::DictValue DownloadSettings(Profile* profile) {
   DownloadPrefs* prefs = DownloadPrefs::FromBrowserContext(profile);
   return base::DictValue()
-      .Set("folder", prefs->DownloadPath().AsUTF8Unsafe())
+      .Set("folder", ardia::PathToUTF8(prefs->DownloadPath()))
       .Set("askWhereToSave", prefs->PromptForDownload())
       .Set("managed", prefs->IsDownloadPathManaged());
 }
@@ -399,7 +399,7 @@ AC_PROFILE_CALL(ac_downloads_set_settings) {
     return call.TakeReply().Error("downloads are set by policy");
   }
   if (const std::string* folder = call.args().FindString("folder")) {
-    const base::FilePath path = base::FilePath::FromUTF8Unsafe(*folder);
+    const base::FilePath path = ardia::PathFromUTF8(*folder);
     if (!path.IsAbsolute()) {
       return call.TakeReply().Error("the folder must be an absolute path");
     }

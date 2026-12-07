@@ -11,8 +11,9 @@ test: TestEmbedderVetoKeepsAllButExternal, which covers the frozen-with-growing-
 MemorySaverModePolicy gives each hidden tab one timer and drops it before it asks for the discard, so a veto used to
 end Memory Saver for that tab until it was shown again (#3943). Its timer now asks a second hook,
 g_ardia_memory_saver_keeps_page(const PageNode*), first, and arms the timer again for the mode's interval, at most
-10 minutes, while the embedder keeps the page, so the tab sleeps within 10 minutes of the veto ending. New unit test:
-KeptPageIsDiscardedOnceItIsNoLongerKept.
+10 minutes, while the embedder keeps the page, so the tab sleeps within 10 minutes of the veto ending. Only the Mac
+layer sets this second hook (ac_discard_veto.mm): Windows sets g_ardia_keeps_page alone, so its Memory Saver timer is
+Chrome's and the 10-minute recheck is the Mac's. New unit test: KeptPageIsDiscardedOnceItIsNoLongerKept.
 
 diff --git a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
 --- a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
