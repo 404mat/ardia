@@ -1916,15 +1916,17 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 log::warn!("a hidden page window stays until the engine is dropped: {error}");
                 continue;
             }
-            self.shared
-                .state
-                .lock()
-                .undestroyed
-                .retain(|kept| *kept != native);
             match self.transport.close_hidden_window_later(native) {
-                Ok(()) => log::warn!(
-                    "a hidden page window wouldn't be destroyed ({error}); it was asked to close itself"
-                ),
+                Ok(()) => {
+                    self.shared
+                        .state
+                        .lock()
+                        .undestroyed
+                        .retain(|kept| *kept != native);
+                    log::warn!(
+                        "a hidden page window wouldn't be destroyed ({error}); it was asked to close itself"
+                    )
+                }
                 Err(late) => log::error!(
                     "a hidden page window outlives the engine: destroying failed ({error}) and so did asking it to close ({late})"
                 ),
@@ -3443,6 +3445,7 @@ mod tests {
         keeps_hidden: Mutex<bool>,
         detached: Mutex<Vec<u64>>,
         closed_later: Mutex<Vec<u64>>,
+        refuses_close_later: Mutex<bool>,
         trace: Mutex<Vec<String>>,
     }
 
@@ -3619,6 +3622,9 @@ mod tests {
 
         fn close_hidden_window_later(&self, window_handle: u64) -> EngineResult<()> {
             self.0.closed_later.lock().push(window_handle);
+            if *self.0.refuses_close_later.lock() {
+                return Err(EngineError::failed("PostMessageW and SendMessageW failed"));
+            }
             Ok(())
         }
 
@@ -4913,6 +4919,22 @@ mod tests {
             ),
             _ => panic!("the page closed and its window was destroyed: {trace:?}"),
         }
+    }
+
+    #[test]
+    fn a_hidden_window_that_refuses_every_close_stays_recorded_after_the_final_teardown() {
+        let (engine, host, _, _) = with_hidden_page();
+        *host.keeps_hidden.lock() = true;
+        *host.refuses_close_later.lock() = true;
+        let shared = engine.shared.clone();
+        drop(engine);
+        assert!(host.unmade_hidden.lock().is_empty());
+        assert_eq!(*host.closed_later.lock(), vec![0x9000]);
+        assert_eq!(
+            shared.state.lock().undestroyed,
+            vec![0x9000],
+            "a window nothing could close is never forgotten quietly"
+        );
     }
 
     #[test]

@@ -2,8 +2,8 @@ use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, IsWindow, PostMessageW, WM_CLOSE, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DestroyWindow, IsWindow, PostMessageW, SendMessageW, WM_CLOSE,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::desktop::{ApiTransport, ArdiaEngineApi, DesktopEngine};
@@ -78,9 +78,13 @@ pub(crate) fn close_hidden_window_later(window_handle: u64) -> EngineResult<()> 
     if unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } != 0 {
         return Ok(());
     }
+    let posting = std::io::Error::last_os_error();
+    unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
+    if unsafe { IsWindow(window) } == 0 {
+        return Ok(());
+    }
     Err(EngineError::failed(format!(
-        "Windows didn't take a close for a hidden page window: {}",
-        std::io::Error::last_os_error()
+        "Windows didn't take a close for a hidden page window: posting failed ({posting}) and sending one left it open"
     )))
 }
 
@@ -102,7 +106,12 @@ mod tests {
         }
 
         fn destroy(&mut self) -> EngineResult<()> {
-            self.0.take().map_or(Ok(()), destroy_hidden_window)
+            let Some(handle) = self.0 else {
+                return Ok(());
+            };
+            destroy_hidden_window(handle)?;
+            self.0 = None;
+            Ok(())
         }
     }
 
