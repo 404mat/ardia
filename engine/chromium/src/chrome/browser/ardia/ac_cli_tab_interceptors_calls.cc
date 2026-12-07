@@ -19,8 +19,10 @@
 #include "base/task/thread_pool.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors_fs.h"
+#include "chrome/browser/ardia/ac_cli_tab_interceptors_policy.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/permissions/permission_prompt.h"
 #include "components/permissions/permission_request.h"
@@ -28,6 +30,7 @@
 #include "components/permissions/request_type.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 #include "chrome/browser/enterprise/connectors/analysis/content_analysis_delegate.h"
@@ -183,6 +186,22 @@ std::unique_ptr<permissions::PermissionPrompt> MaybeCreateAgentPermissionPrompt(
   return std::make_unique<AgentPermissionPrompt>(delegate, *allow);
 }
 
+bool CanOpenSelectFileForContents(content::WebContents* contents) {
+  return contents && ChromeSelectFilePolicy(contents).CanOpenSelectFileDialog();
+}
+
+bool FileChooserFrameAllowed(content::WebContents* contents,
+                             content::RenderFrameHost* frame) {
+  if (!contents || !frame) return false;
+  content::RenderFrameHost* main = contents->GetPrimaryMainFrame();
+  if (!main) return false;
+  const url::Origin& frame_origin = frame->GetLastCommittedOrigin();
+  const url::Origin& main_origin = main->GetLastCommittedOrigin();
+  return FileChooserOriginAllowed(frame == main, frame_origin.opaque(),
+                                  main_origin.opaque(),
+                                  frame_origin.IsSameOriginWith(main_origin));
+}
+
 bool EnterpriseFileAttachedScanActive(content::WebContents* contents) {
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   if (!contents) return false;
@@ -224,13 +243,15 @@ AC_ARGS_CALL(ac_cli_set_interceptors) {
   }
   std::vector<std::string> files_to_check;
   std::string dir_to_check;
+  uint64_t request_seq = 0;
   if (!ardia::PrepareTabInterceptorsPatch(contents, call.args(),
                                           &files_to_check, &dir_to_check,
-                                          &error)) {
+                                          &request_seq, &error)) {
     return out.Error(error);
   }
   if (files_to_check.empty() && dir_to_check.empty()) {
-    auto result = ardia::CommitTabInterceptors(contents, call.args());
+    auto result =
+        ardia::CommitTabInterceptors(contents, call.args(), request_seq);
     if (!result.has_value()) {
       return out.Error(result.error());
     }
@@ -242,7 +263,7 @@ AC_ARGS_CALL(ac_cli_set_interceptors) {
                      std::move(files_to_check), std::move(dir_to_check)),
       base::BindOnce(
           [](base::WeakPtr<content::WebContents> weak_contents,
-             base::DictValue args, ardia::Reply reply,
+             base::DictValue args, uint64_t request_seq, ardia::Reply reply,
              std::string disk_error) {
             if (!weak_contents || weak_contents->IsBeingDestroyed()) {
               return reply.Error("no such tab");
@@ -250,17 +271,22 @@ AC_ARGS_CALL(ac_cli_set_interceptors) {
             if (auto refused = ardia::CliTabRefusal(weak_contents.get())) {
               return reply.Error(*refused);
             }
+            if (!ardia::IsCurrentTabInterceptorSeq(weak_contents.get(),
+                                                   request_seq)) {
+              return reply.Error("superseded by newer interceptor update");
+            }
             if (!disk_error.empty()) {
               return reply.Error(disk_error);
             }
-            auto result =
-                ardia::CommitTabInterceptors(weak_contents.get(), args);
+            auto result = ardia::CommitTabInterceptors(weak_contents.get(),
+                                                       args, request_seq);
             if (!result.has_value()) {
               return reply.Error(result.error());
             }
             reply.Ok(std::move(*result));
           },
-          contents->GetWeakPtr(), call.args().Clone(), std::move(out)));
+          contents->GetWeakPtr(), call.args().Clone(), request_seq,
+          std::move(out)));
 }
 
 AC_ARGS_CALL(ac_cli_get_interceptors) {

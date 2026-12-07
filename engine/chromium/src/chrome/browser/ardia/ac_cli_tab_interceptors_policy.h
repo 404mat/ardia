@@ -70,6 +70,42 @@ struct TabInterceptorPolicy {
   }
 };
 
+struct InterceptorPolicyGate {
+  uint64_t seq = 0;
+
+  uint64_t BeginUpdate() { return ++seq; }
+  bool IsCurrent(uint64_t expected_seq) const { return expected_seq == seq; }
+};
+
+inline bool FileChooserOriginAllowed(bool is_primary_main_frame,
+                                     bool frame_opaque,
+                                     bool main_opaque,
+                                     bool same_origin) {
+  if (is_primary_main_frame) {
+    return true;
+  }
+  return !frame_opaque && !main_opaque && same_origin;
+}
+
+inline bool ShouldFinishFileChooser(
+    bool select_file_allowed,
+    bool enterprise_scan_active,
+    bool frame_origin_allowed,
+    bool policy_seq_matches,
+    bool was_once,
+    const FileChooserPolicy& current_policy,
+    const std::vector<std::string>& armed_files) {
+  if (!select_file_allowed || enterprise_scan_active || !frame_origin_allowed ||
+      !policy_seq_matches) {
+    return false;
+  }
+  if (was_once) {
+    return true;
+  }
+  return current_policy.mode == FileChooserPolicyMode::kFiles &&
+         current_policy.files == armed_files;
+}
+
 struct CapturedDialog {
   int64_t id = 0;
   std::string kind;

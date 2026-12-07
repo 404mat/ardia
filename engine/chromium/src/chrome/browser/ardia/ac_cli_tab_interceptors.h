@@ -15,6 +15,7 @@
 #include "components/permissions/permission_prompt.h"
 
 namespace content {
+class RenderFrameHost;
 class WebContents;
 }
 
@@ -48,11 +49,21 @@ bool PrepareTabInterceptorsPatch(content::WebContents* contents,
                                  const base::DictValue& args,
                                  std::vector<std::string>* files_to_check,
                                  std::string* dir_to_check,
+                                 uint64_t* request_seq,
                                  std::string* error);
+
+bool IsCurrentTabInterceptorSeq(content::WebContents* contents,
+                                uint64_t request_seq);
 
 base::expected<base::DictValue, std::string> CommitTabInterceptors(
     content::WebContents* contents,
-    const base::DictValue& args);
+    const base::DictValue& args,
+    uint64_t expected_seq);
+
+bool CanOpenSelectFileForContents(content::WebContents* contents);
+
+bool FileChooserFrameAllowed(content::WebContents* contents,
+                             content::RenderFrameHost* frame);
 
 bool EnterpriseFileAttachedScanActive(content::WebContents* contents);
 
