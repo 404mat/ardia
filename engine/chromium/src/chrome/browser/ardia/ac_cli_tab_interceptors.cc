@@ -96,6 +96,10 @@ class TabInterceptorHost
 
   void SetPolicy(TabInterceptorPolicy policy) {
     policy_ = std::move(policy);
+    armed_chooser_ =
+        policy_.file_chooser.mode == FileChooserPolicyMode::kFiles
+            ? CaptureFileChooserBinding(web_contents(), primary_nav_epoch_)
+            : ArmedFileChooserBinding();
     policy_gate_.MarkApplied();
     if (policy_.dialog.mode != DialogPolicyMode::kQueue)
       CancelAllPendingDialogs("policy_changed");
@@ -151,18 +155,21 @@ class TabInterceptorHost
         policy_.file_chooser.mode == FileChooserPolicyMode::kCancel ||
         params.mode == Mode::kSave || params.mode == Mode::kUploadFolder ||
         (params.mode != Mode::kOpen && params.mode != Mode::kOpenMultiple) ||
-        !FileChooserFrameAllowed(web_contents(), frame) ||
+        !FileChooserFrameAllowed(web_contents(), frame, armed_chooser_,
+                                 primary_nav_epoch_) ||
         EnterpriseFileAttachedScanActive(web_contents())) {
       (*listener)->FileSelectionCanceled();
       return true;
     }
     const uint64_t expected_version = applied_policy_version();
     const bool was_once = policy_.file_chooser.once;
+    const ArmedFileChooserBinding armed_binding = armed_chooser_;
     std::vector<std::string> armed_files = policy_.file_chooser.files;
     std::vector<std::string> raw_files = armed_files;
     if (was_once) {
       policy_.file_chooser.mode = FileChooserPolicyMode::kCancel;
       policy_.file_chooser.files.clear();
+      armed_chooser_ = {};
     }
     if (params.mode == Mode::kOpen && raw_files.size() > 1) raw_files.resize(1);
     scoped_refptr<content::FileSelectListener> taken = std::move(*listener);
@@ -172,7 +179,7 @@ class TabInterceptorHost
         base::BindOnce(&TabInterceptorHost::FinishFileChooser,
                        weak_factory_.GetWeakPtr(), frame->GetGlobalId(),
                        std::move(taken), params.mode, expected_version, was_once,
-                       std::move(armed_files)));
+                       armed_binding, std::move(armed_files)));
     return true;
   }
 
@@ -183,6 +190,7 @@ class TabInterceptorHost
       blink::mojom::FileChooserParams::Mode mode,
       uint64_t expected_version,
       bool was_once,
+      ArmedFileChooserBinding armed_binding,
       std::vector<std::string> armed_files,
       std::vector<std::string> canonical_paths) {
     if (!listener) return;
@@ -193,7 +201,8 @@ class TabInterceptorHost
         !ShouldFinishFileChooser(
             CanOpenSelectFileForContents(contents),
             EnterpriseFileAttachedScanActive(contents),
-            FileChooserFrameAllowed(contents, live),
+            FileChooserFrameAllowed(contents, live, armed_binding,
+                                    host->primary_nav_epoch_),
             host->IsCurrentAppliedPolicyVersion(expected_version), was_once,
             host->policy_.file_chooser, armed_files)) {
       listener->FileSelectionCanceled();
@@ -223,63 +232,54 @@ class TabInterceptorHost
     return out;
   }
 
-  void RunJavaScriptDialog(content::WebContents* web_contents,
-                           content::RenderFrameHost* render_frame_host,
-                           content::JavaScriptDialogType dialog_type,
-                           const std::u16string& message_text,
-                           const std::u16string& default_prompt_text,
-                           DialogClosedCallback callback,
-                           bool* did_suppress_message) override {
-    if (did_suppress_message) *did_suppress_message = false;
-    if (render_frame_host && CliFrameRefused(render_frame_host)) {
-      std::move(callback).Run(false, std::u16string());
-      return;
-    }
-    const std::string url =
-        render_frame_host ? render_frame_host->GetLastCommittedURL().spec()
-                          : std::string();
-    HandleDialog(DialogTypeName(dialog_type), base::UTF16ToUTF8(message_text),
-                 base::UTF16ToUTF8(default_prompt_text), url,
-                 std::move(callback));
+  void RunJavaScriptDialog(content::WebContents*,
+                           content::RenderFrameHost* rfh,
+                           content::JavaScriptDialogType type,
+                           const std::u16string& msg,
+                           const std::u16string& def_prompt,
+                           DialogClosedCallback cb,
+                           bool* suppress) override {
+    if (suppress) *suppress = false;
+    if (rfh && CliFrameRefused(rfh)) { std::move(cb).Run(false, {}); return; }
+    HandleDialog(DialogTypeName(type), base::UTF16ToUTF8(msg),
+                 base::UTF16ToUTF8(def_prompt),
+                 rfh ? rfh->GetLastCommittedURL().spec() : std::string(),
+                 std::move(cb));
   }
 
-  void RunBeforeUnloadDialog(content::WebContents* web_contents,
-                             content::RenderFrameHost* render_frame_host,
-                             bool is_reload,
-                             DialogClosedCallback callback) override {
-    if (render_frame_host && CliFrameRefused(render_frame_host)) {
-      std::move(callback).Run(false, std::u16string());
-      return;
-    }
-    const std::string url =
-        render_frame_host ? render_frame_host->GetLastCommittedURL().spec()
-                          : std::string();
-    HandleDialog("beforeunload", std::string(), std::string(), url,
-                 std::move(callback));
+  void RunBeforeUnloadDialog(content::WebContents*,
+                             content::RenderFrameHost* rfh,
+                             bool,
+                             DialogClosedCallback cb) override {
+    if (rfh && CliFrameRefused(rfh)) { std::move(cb).Run(false, {}); return; }
+    HandleDialog("beforeunload", {}, {},
+                 rfh ? rfh->GetLastCommittedURL().spec() : std::string(),
+                 std::move(cb));
   }
 
-  void CancelDialogs(content::WebContents*, bool) override {
-    CancelAllPendingDialogs("cancelled");
-  }
-
-  void WebContentsDestroyed() override {
-    download_notifier_.reset();
-    CancelAllPendingDialogs("closed");
-  }
+  void CancelDialogs(content::WebContents*, bool) override { CancelAllPendingDialogs("cancelled"); }
+  void WebContentsDestroyed() override { download_notifier_.reset(); CancelAllPendingDialogs("closed"); }
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
-    if (navigation->HasCommitted() && !navigation->IsSameDocument() &&
-        navigation->IsInPrimaryMainFrame()) {
-      CancelAllPendingDialogs("navigated");
+    if (!navigation->HasCommitted() || navigation->IsSameDocument() ||
+        !navigation->IsInPrimaryMainFrame()) {
+      return;
+    }
+    ++primary_nav_epoch_;
+    CancelAllPendingDialogs("navigated");
+    if (policy_.file_chooser.mode == FileChooserPolicyMode::kFiles &&
+        !FileChooserFrameAllowed(web_contents(),
+                                 web_contents()->GetPrimaryMainFrame(),
+                                 armed_chooser_, primary_nav_epoch_)) {
+      policy_.file_chooser.mode = FileChooserPolicyMode::kCancel;
+      policy_.file_chooser.files.clear();
+      armed_chooser_ = {};
+      policy_gate_.MarkApplied();
     }
   }
 
-  void OnDownloadCreated(content::DownloadManager*, download::DownloadItem* item) override {
-    TrackDownload(item, true);
-  }
-  void OnDownloadUpdated(content::DownloadManager*, download::DownloadItem* item) override {
-    TrackDownload(item, false);
-  }
+  void OnDownloadCreated(content::DownloadManager*, download::DownloadItem* item) override { TrackDownload(item, true); }
+  void OnDownloadUpdated(content::DownloadManager*, download::DownloadItem* item) override { TrackDownload(item, false); }
 
  private:
   friend class content::WebContentsUserData<TabInterceptorHost>;
@@ -455,6 +455,8 @@ class TabInterceptorHost
 
   TabInterceptorPolicy policy_;
   InterceptorPolicyGate policy_gate_;
+  ArmedFileChooserBinding armed_chooser_;
+  uint64_t primary_nav_epoch_ = 1;
   int64_t next_dialog_id_ = 1;
   std::deque<CapturedDialog> dialogs_;
   std::map<int64_t, PendingDialog> pending_;

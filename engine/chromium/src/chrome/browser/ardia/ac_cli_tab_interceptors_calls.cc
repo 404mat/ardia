@@ -190,16 +190,38 @@ bool CanOpenSelectFileForContents(content::WebContents* contents) {
   return contents && ChromeSelectFilePolicy(contents).CanOpenSelectFileDialog();
 }
 
+ArmedFileChooserBinding CaptureFileChooserBinding(
+    content::WebContents* contents,
+    uint64_t nav_epoch) {
+  ArmedFileChooserBinding binding;
+  content::RenderFrameHost* main =
+      contents ? contents->GetPrimaryMainFrame() : nullptr;
+  if (!main) return binding;
+  const url::Origin& main_origin = main->GetLastCommittedOrigin();
+  binding.valid = true;
+  binding.opaque = main_origin.opaque();
+  if (!binding.opaque) binding.origin = main_origin.Serialize();
+  binding.nav_epoch = nav_epoch;
+  return binding;
+}
+
 bool FileChooserFrameAllowed(content::WebContents* contents,
-                             content::RenderFrameHost* frame) {
+                             content::RenderFrameHost* frame,
+                             const ArmedFileChooserBinding& armed,
+                             uint64_t nav_epoch) {
   if (!contents || !frame) return false;
   content::RenderFrameHost* main = contents->GetPrimaryMainFrame();
   if (!main) return false;
   const url::Origin& frame_origin = frame->GetLastCommittedOrigin();
   const url::Origin& main_origin = main->GetLastCommittedOrigin();
-  return FileChooserOriginAllowed(frame == main, frame_origin.opaque(),
-                                  main_origin.opaque(),
-                                  frame_origin.IsSameOriginWith(main_origin));
+  if (!FileChooserOriginAllowed(frame == main, frame_origin.opaque(),
+                                main_origin.opaque(),
+                                frame_origin.IsSameOriginWith(main_origin))) {
+    return false;
+  }
+  const std::string main_serialized =
+      main_origin.opaque() ? std::string() : main_origin.Serialize();
+  return armed.Matches(main_origin.opaque(), main_serialized, nav_epoch);
 }
 
 bool EnterpriseFileAttachedScanActive(content::WebContents* contents) {

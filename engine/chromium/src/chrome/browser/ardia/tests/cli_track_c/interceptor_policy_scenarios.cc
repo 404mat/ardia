@@ -186,6 +186,94 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
       q_moved.final_path.c_str(), "com.apple.quarantine", q_moved_got,
       sizeof(q_moved_got) - 1, 0, 0);
   assert(q_moved_len == static_cast<ssize_t>(sizeof(q_val) - 1));
+
+  const std::filesystem::path acl_dir = dir / "acl_inherit_dir";
+  assert(std::filesystem::create_directories(acl_dir));
+  assert(::chmod(acl_dir.c_str(), 0700) == 0);
+  uuid_t everyone_uuid = {};
+  assert(::mbr_gid_to_uuid(12, everyone_uuid) == 0);
+  int acl_dir_fd = ::open(acl_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  assert(acl_dir_fd >= 0);
+  acl_t inherit_acl = ::acl_init(1);
+  assert(inherit_acl != nullptr);
+  acl_entry_t inherit_entry = nullptr;
+  assert(::acl_create_entry(&inherit_acl, &inherit_entry) == 0);
+  assert(::acl_set_tag_type(inherit_entry, ACL_EXTENDED_ALLOW) == 0);
+  assert(::acl_set_qualifier(inherit_entry, everyone_uuid) == 0);
+  acl_permset_t inherit_perms = nullptr;
+  assert(::acl_get_permset(inherit_entry, &inherit_perms) == 0);
+  assert(::acl_add_perm(inherit_perms, ACL_READ_DATA) == 0);
+  acl_flagset_t inherit_flags = nullptr;
+  assert(::acl_get_flagset_np(inherit_entry, &inherit_flags) == 0);
+  assert(::acl_add_flag_np(inherit_flags, ACL_ENTRY_DIRECTORY_INHERIT) == 0);
+  assert(::acl_add_flag_np(inherit_flags, ACL_ENTRY_FILE_INHERIT) == 0);
+  assert(::acl_set_fd_np(acl_dir_fd, inherit_acl, ACL_TYPE_EXTENDED) == 0);
+  ::acl_free(inherit_acl);
+  assert(::mkdirat(acl_dir_fd, "raw_child", 0700) == 0);
+  int raw_child_fd = ::openat(acl_dir_fd, "raw_child",
+                              O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  assert(raw_child_fd >= 0);
+  bool child_has_acl_before = false;
+  assert(ardia::HasPosixExtendedAclEntries(raw_child_fd, &child_has_acl_before, &error));
+  assert(child_has_acl_before);
+  assert(ardia::StripAndVerifyPrivateStageAcl(raw_child_fd, &error));
+  bool child_has_acl_after = true;
+  assert(ardia::HasPosixExtendedAclEntries(raw_child_fd, &child_has_acl_after, &error));
+  assert(!child_has_acl_after);
+  ::close(raw_child_fd);
+  assert(::unlinkat(acl_dir_fd, "raw_child", AT_REMOVEDIR) == 0);
+  ::close(acl_dir_fd);
+  auto acl_reloc = ardia::RelocateDownloadFileNoOverwrite(
+      src_dl.string(), acl_dir.string(), "acl-ok.bin");
+  assert(acl_reloc.ok);
+  assert(CountStagingDirs(acl_dir) == 0);
+
+  const std::filesystem::path acl_write_dir = dir / "acl_write_dir";
+  assert(std::filesystem::create_directories(acl_write_dir));
+  assert(::chmod(acl_write_dir.c_str(), 0700) == 0);
+  int acl_wfd = ::open(acl_write_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  assert(acl_wfd >= 0);
+  acl_t write_acl = ::acl_init(1);
+  assert(write_acl != nullptr);
+  acl_entry_t write_entry = nullptr;
+  assert(::acl_create_entry(&write_acl, &write_entry) == 0);
+  assert(::acl_set_tag_type(write_entry, ACL_EXTENDED_ALLOW) == 0);
+  assert(::acl_set_qualifier(write_entry, everyone_uuid) == 0);
+  acl_permset_t write_perms = nullptr;
+  assert(::acl_get_permset(write_entry, &write_perms) == 0);
+  assert(::acl_add_perm(write_perms, ACL_ADD_FILE) == 0);
+  assert(::acl_add_perm(write_perms, ACL_DELETE_CHILD) == 0);
+  assert(::acl_set_fd_np(acl_wfd, write_acl, ACL_TYPE_EXTENDED) == 0);
+  ::acl_free(write_acl);
+  ::close(acl_wfd);
+  auto acl_blocked = ardia::RelocateDownloadFileNoOverwrite(
+      src_dl.string(), acl_write_dir.string(), "blocked.bin");
+  assert(!acl_blocked.ok);
+  assert(CountStagingDirs(acl_write_dir) == 0);
+#endif
+#if !defined(_WIN32)
+  const std::filesystem::path shared_dir = dir / "shared_non_sticky";
+  assert(std::filesystem::create_directories(shared_dir));
+  assert(::chmod(shared_dir.c_str(), 0777) == 0);
+  int shared_fd = ::open(shared_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  assert(shared_fd >= 0);
+  struct stat shared_st;
+  assert(::fstat(shared_fd, &shared_st) == 0);
+  assert(!ardia::VerifySafeDownloadStagingDir(shared_fd, shared_st, &error));
+#if !defined(__linux__) || !defined(O_TMPFILE)
+  auto shared_refused = ardia::RelocateDownloadFileNoOverwrite(
+      src_dl.string(), shared_dir.string(), "shared.bin");
+  assert(!shared_refused.ok);
+  assert(CountStagingDirs(shared_dir) == 0);
+#endif
+  assert(::chmod(shared_dir.c_str(), 01777) == 0);
+  assert(::fstat(shared_fd, &shared_st) == 0);
+  assert(ardia::VerifySafeDownloadStagingDir(shared_fd, shared_st, &error));
+  ::close(shared_fd);
+  auto sticky_ok = ardia::RelocateDownloadFileNoOverwrite(
+      src_dl.string(), shared_dir.string(), "sticky.bin");
+  assert(sticky_ok.ok);
+  assert(CountStagingDirs(shared_dir) == 0);
 #endif
 
   assert(ardia::SanitizeDownloadFilename("../../evil/report.pdf") == "report.pdf");
@@ -311,6 +399,28 @@ void TestInterceptorPolicyParsingAndSafePermissions() {
   assert(!ardia::FileChooserOriginAllowed(false, false, false, false));
   assert(!ardia::FileChooserOriginAllowed(false, true, false, true));
   assert(!ardia::FileChooserOriginAllowed(false, false, true, true));
+
+  ardia::ArmedFileChooserBinding unarmed;
+  assert(!unarmed.Matches(false, "https://a.example", 1));
+  assert(!unarmed.Matches(true, "", 0));
+
+  ardia::ArmedFileChooserBinding armed_a;
+  armed_a.valid = true;
+  armed_a.opaque = false;
+  armed_a.origin = "https://a.example";
+  armed_a.nav_epoch = 1;
+  assert(armed_a.Matches(false, "https://a.example", 1));
+  assert(armed_a.Matches(false, "https://a.example", 2));
+  assert(!armed_a.Matches(false, "https://b.example", 2));
+  assert(!armed_a.Matches(true, "", 2));
+
+  ardia::ArmedFileChooserBinding armed_opaque;
+  armed_opaque.valid = true;
+  armed_opaque.opaque = true;
+  armed_opaque.nav_epoch = 3;
+  assert(armed_opaque.Matches(true, "", 3));
+  assert(!armed_opaque.Matches(true, "", 4));
+  assert(!armed_opaque.Matches(false, "https://a.example", 4));
 
   const std::vector<std::string> armed = {"/tmp/a.txt"};
   ardia::FileChooserPolicy consumed_once;

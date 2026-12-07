@@ -94,6 +94,25 @@ inline bool FileChooserOriginAllowed(bool is_primary_main_frame,
   return !frame_opaque && !main_opaque && same_origin;
 }
 
+struct ArmedFileChooserBinding {
+  bool valid = false;
+  bool opaque = false;
+  std::string origin;
+  uint64_t nav_epoch = 0;
+
+  bool Matches(bool current_opaque,
+               std::string_view current_origin,
+               uint64_t current_nav_epoch) const {
+    if (!valid) {
+      return false;
+    }
+    if (opaque || current_opaque) {
+      return opaque && current_opaque && nav_epoch == current_nav_epoch;
+    }
+    return !origin.empty() && origin == current_origin;
+  }
+};
+
 inline bool ShouldFinishFileChooser(
     bool select_file_allowed,
     bool enterprise_scan_active,

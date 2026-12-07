@@ -28,6 +28,46 @@ struct DownloadRelocateResult {
 };
 
 #if !defined(_WIN32)
+inline bool CopyVerifyAndSyncFd(int src_fd,
+                                uint64_t src_size,
+                                int dst_fd,
+                                std::string* error) {
+  if (::lseek(src_fd, 0, SEEK_SET) < 0) {
+    return FailFs(error, std::strerror(errno));
+  }
+  char buf[65536];
+  uint64_t total_written = 0;
+  ssize_t n = 0;
+  while ((n = ::read(src_fd, buf, sizeof(buf))) > 0) {
+    for (ssize_t off = 0; off < n;) {
+      const ssize_t w = ::write(dst_fd, buf + off, static_cast<size_t>(n - off));
+      if (w <= 0) {
+        return FailFs(error, std::strerror(errno));
+      }
+      off += w;
+      total_written += static_cast<uint64_t>(w);
+    }
+  }
+  if (n < 0) {
+    return FailFs(error, std::strerror(errno));
+  }
+  if (total_written != src_size) {
+    return FailFs(error, "incomplete download copy");
+  }
+  if (!PreservePosixXattrs(src_fd, dst_fd, error)) {
+    return false;
+  }
+  if (::fsync(dst_fd) != 0) {
+    return FailFs(error, std::strerror(errno));
+  }
+  struct stat dst_st;
+  if (::fstat(dst_fd, &dst_st) != 0 ||
+      static_cast<uint64_t>(dst_st.st_size) != src_size) {
+    return FailFs(error, "staged download verification failed");
+  }
+  return true;
+}
+
 inline int PublishStagedFileNoOverwrite(int stage_fd,
                                         int dir_fd,
                                         const char* candidate) {
@@ -176,6 +216,65 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
   if (src_flags >= 0) ::fcntl(src_fd, F_SETFL, src_flags & ~O_NONBLOCK);
   const std::string canonical_dir = FdToCanonicalPath(dir_fd, dst_dir_path);
 
+#if defined(__linux__) && defined(O_TMPFILE)
+  int tmp_fd = ::openat(dir_fd, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+  if (tmp_fd >= 0) {
+    if (!CopyVerifyAndSyncFd(src_fd, static_cast<uint64_t>(src_st.st_size),
+                             tmp_fd, &out.error)) {
+      ::close(tmp_fd);
+      ::close(src_fd);
+      ::close(dir_fd);
+      return out;
+    }
+    const std::string proc_fd = "/proc/self/fd/" + std::to_string(tmp_fd);
+    bool fallback_to_stage = false;
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+      const std::string candidate =
+          attempt == 0 ? safe_name : (std::to_string(attempt) + "-" + safe_name);
+      if (::linkat(AT_FDCWD, proc_fd.c_str(), dir_fd, candidate.c_str(),
+                   AT_SYMLINK_FOLLOW) == 0) {
+        ::close(tmp_fd);
+        ::close(src_fd);
+        ::close(dir_fd);
+        out.ok = true;
+        out.final_path =
+            (std::filesystem::path(canonical_dir) / candidate).string();
+        return out;
+      }
+      const int err = errno;
+      if (err == EEXIST) continue;
+      if (err == ENOENT || err == EPERM || err == EACCES || err == EXDEV ||
+          err == EOPNOTSUPP || err == ENOTSUP) {
+        fallback_to_stage = true;
+      } else {
+        out.error = std::strerror(err);
+      }
+      break;
+    }
+    ::close(tmp_fd);
+    if (!fallback_to_stage) {
+      ::close(src_fd);
+      ::close(dir_fd);
+      if (out.error.empty()) {
+        out.error = "too many colliding filenames in download directory";
+      }
+      return out;
+    }
+  } else if (errno != EOPNOTSUPP && errno != ENOTSUP && errno != EINVAL &&
+             errno != EISDIR) {
+    out.error = std::strerror(errno);
+    ::close(src_fd);
+    ::close(dir_fd);
+    return out;
+  }
+#endif
+
+  if (!VerifySafeDownloadStagingDir(dir_fd, dir_st, &out.error)) {
+    ::close(src_fd);
+    ::close(dir_fd);
+    return out;
+  }
+
   static std::atomic<uint64_t> g_stage_seq{0};
   std::random_device rd;
   int stage_fd = -1;
@@ -195,12 +294,15 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
         break;
       }
       struct stat stage_st;
-      if (::fstat(stage_fd, &stage_st) != 0 || !S_ISDIR(stage_st.st_mode) ||
-          stage_st.st_dev != dir_st.st_dev || stage_st.st_uid != ::geteuid() ||
-          (stage_st.st_mode & 0077) != 0) {
+      const bool stage_ok =
+          StripAndVerifyPrivateStageAcl(stage_fd, &out.error) &&
+          ::fstat(stage_fd, &stage_st) == 0 && S_ISDIR(stage_st.st_mode) &&
+          stage_st.st_dev == dir_st.st_dev && stage_st.st_uid == ::geteuid() &&
+          (stage_st.st_mode & 0077) == 0;
+      if (!stage_ok) {
         ::close(stage_fd);
         stage_fd = -1;
-        out.error = "staging directory validation failed";
+        if (out.error.empty()) out.error = "staging directory validation failed";
         ::unlinkat(dir_fd, stage_name.c_str(), AT_REMOVEDIR);
         break;
       }
@@ -229,43 +331,8 @@ inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
     ::close(dir_fd);
     return out;
   }
-  bool write_ok = ::lseek(src_fd, 0, SEEK_SET) >= 0;
-  if (!write_ok) out.error = std::strerror(errno);
-  char buf[65536];
-  uint64_t total_written = 0;
-  ssize_t n = 0;
-  while (write_ok && (n = ::read(src_fd, buf, sizeof(buf))) > 0) {
-    for (ssize_t off = 0; off < n;) {
-      const ssize_t w = ::write(dst_fd, buf + off, static_cast<size_t>(n - off));
-      if (w <= 0) {
-        write_ok = false;
-        out.error = std::strerror(errno);
-        break;
-      }
-      off += w;
-      total_written += static_cast<uint64_t>(w);
-    }
-  }
-  if (write_ok && n < 0) {
-    write_ok = false;
-    out.error = std::strerror(errno);
-  } else if (write_ok && total_written != static_cast<uint64_t>(src_st.st_size)) {
-    write_ok = false;
-    out.error = "incomplete download copy";
-  }
-  if (write_ok && !PreservePosixXattrs(src_fd, dst_fd, &out.error)) {
-    write_ok = false;
-  }
-  if (write_ok && ::fsync(dst_fd) != 0) {
-    write_ok = false;
-    out.error = std::strerror(errno);
-  }
-  struct stat dst_st;
-  if (write_ok && (::fstat(dst_fd, &dst_st) != 0 ||
-                   dst_st.st_size != src_st.st_size)) {
-    write_ok = false;
-    out.error = "staged download verification failed";
-  }
+  bool write_ok = CopyVerifyAndSyncFd(
+      src_fd, static_cast<uint64_t>(src_st.st_size), dst_fd, &out.error);
   const int close_rc = ::close(dst_fd);
   if (write_ok && close_rc != 0) {
     write_ok = false;

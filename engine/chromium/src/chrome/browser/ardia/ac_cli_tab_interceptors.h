@@ -60,10 +60,18 @@ base::expected<base::DictValue, std::string> CommitTabInterceptors(
     const base::DictValue& args,
     uint64_t expected_seq);
 
+struct ArmedFileChooserBinding;
+
 bool CanOpenSelectFileForContents(content::WebContents* contents);
 
+ArmedFileChooserBinding CaptureFileChooserBinding(
+    content::WebContents* contents,
+    uint64_t nav_epoch);
+
 bool FileChooserFrameAllowed(content::WebContents* contents,
-                             content::RenderFrameHost* frame);
+                             content::RenderFrameHost* frame,
+                             const ArmedFileChooserBinding& armed,
+                             uint64_t nav_epoch);
 
 bool EnterpriseFileAttachedScanActive(content::WebContents* contents);
 

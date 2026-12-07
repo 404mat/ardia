@@ -21,6 +21,8 @@
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <copyfile.h>
+#include <membership.h>
+#include <sys/acl.h>
 #include <sys/xattr.h>
 #elif defined(__linux__)
 #include <sys/xattr.h>
@@ -447,6 +449,114 @@ inline std::string SanitizeDownloadFilename(std::string_view raw) {
   if (clean.size() > 180) clean.resize(180);
   return clean;
 }
+
+#if !defined(_WIN32)
+inline bool HasPosixExtendedAclEntries(int fd, bool* has_entries, std::string* error) {
+  *has_entries = false;
+#if defined(__APPLE__)
+  acl_t cur = ::acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+  if (!cur) {
+    if (errno == ENOENT || errno == ENOTSUP) return true;
+    return FailFs(error, std::strerror(errno));
+  }
+  acl_entry_t entry = nullptr;
+  *has_entries = (::acl_get_entry(cur, ACL_FIRST_ENTRY, &entry) == 0);
+  ::acl_free(cur);
+  return true;
+#elif defined(__linux__)
+  for (const char* attr : {"system.posix_acl_access", "system.posix_acl_default"}) {
+    const ssize_t sz = ::fgetxattr(fd, attr, nullptr, 0);
+    if (sz >= 0) {
+      *has_entries = true;
+      return true;
+    }
+    if (errno != ENODATA && errno != ENOTSUP && errno != EOPNOTSUPP) {
+      return FailFs(error, std::strerror(errno));
+    }
+  }
+  return true;
+#else
+  (void)fd;
+  (void)error;
+  return true;
+#endif
+}
+
+inline bool StripAndVerifyPrivateStageAcl(int stage_fd, std::string* error) {
+#if defined(__APPLE__)
+  acl_t empty_acl = ::acl_init(0);
+  if (!empty_acl) return FailFs(error, "could not initialize empty ACL");
+  const int set_rc = ::acl_set_fd_np(stage_fd, empty_acl, ACL_TYPE_EXTENDED);
+  const int set_err = errno;
+  ::acl_free(empty_acl);
+  if (set_rc != 0 && set_err != ENOTSUP) {
+    return FailFs(error, std::strerror(set_err));
+  }
+#elif defined(__linux__)
+  for (const char* attr : {"system.posix_acl_access", "system.posix_acl_default"}) {
+    if (::fremovexattr(stage_fd, attr) != 0 && errno != ENODATA &&
+        errno != ENOTSUP && errno != EOPNOTSUPP) {
+      return FailFs(error, std::strerror(errno));
+    }
+  }
+#endif
+  if (::fchmod(stage_fd, 0700) != 0) return FailFs(error, std::strerror(errno));
+  bool has_entries = false;
+  if (!HasPosixExtendedAclEntries(stage_fd, &has_entries, error)) return false;
+  if (has_entries) {
+    return FailFs(error, "staging directory retained inherited ACL entries");
+  }
+  return true;
+}
+
+inline bool VerifySafeDownloadStagingDir(int dir_fd,
+                                         const struct stat& dir_st,
+                                         std::string* error) {
+  if ((dir_st.st_mode & S_ISVTX) != 0) return true;
+  if (dir_st.st_uid != ::geteuid() || (dir_st.st_mode & 0022) != 0) {
+    return FailFs(
+        error,
+        "download directory must not be shared writable without sticky bit");
+  }
+#if defined(__APPLE__)
+  acl_t cur = ::acl_get_fd_np(dir_fd, ACL_TYPE_EXTENDED);
+  if (!cur) {
+    if (errno == ENOENT || errno == ENOTSUP) return true;
+    return FailFs(error, std::strerror(errno));
+  }
+  uuid_t self_uuid = {};
+  const bool have_self_uuid = (::mbr_uid_to_uuid(::geteuid(), self_uuid) == 0);
+  acl_entry_t entry = nullptr;
+  for (int id = ACL_FIRST_ENTRY; ::acl_get_entry(cur, id, &entry) == 0;
+       id = ACL_NEXT_ENTRY) {
+    acl_tag_t tag = ACL_UNDEFINED_TAG;
+    if (::acl_get_tag_type(entry, &tag) != 0 || tag != ACL_EXTENDED_ALLOW) continue;
+    acl_permset_t perms = nullptr;
+    if (::acl_get_permset(entry, &perms) != 0 || !perms) continue;
+    const bool grants_dir_mutate =
+        ::acl_get_perm_np(perms, ACL_DELETE_CHILD) == 1 ||
+        ::acl_get_perm_np(perms, ACL_ADD_SUBDIRECTORY) == 1 ||
+        ::acl_get_perm_np(perms, ACL_ADD_FILE) == 1;
+    if (!grants_dir_mutate) continue;
+    void* qual = ::acl_get_qualifier(entry);
+    const bool is_self =
+        have_self_uuid && qual &&
+        std::memcmp(qual, self_uuid, sizeof(uuid_t)) == 0;
+    if (qual) ::acl_free(qual);
+    if (!is_self) {
+      ::acl_free(cur);
+      return FailFs(
+          error,
+          "download directory ACL grants write access to another principal");
+    }
+  }
+  ::acl_free(cur);
+#else
+  (void)dir_fd;
+#endif
+  return true;
+}
+#endif
 
 }
 
