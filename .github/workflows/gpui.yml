@@ -407,6 +407,11 @@ jobs:
         env:
           GPUI_ATTACHED_CAPTURE_DIR: ${{ runner.temp }}/gpui-attached-captures
         run: python -I scripts/ci/gpui-tests.py windows "$RUNNER_TEMP/windows.json" --crates "$GPUI_CRATES" --harnesses
+      - name: Windows window icon
+        if: needs.plan.outputs.full == 'true'
+        run: |
+          cargo test --locked -p gpui_windows --lib window_icon:: 2>&1 | tee "$RUNNER_TEMP/window-icon.log"
+          grep -q "test result: ok. 7 passed" "$RUNNER_TEMP/window-icon.log"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

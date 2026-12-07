@@ -92,6 +92,7 @@ pub struct WindowsWindowState {
     initial_placement: Cell<Option<WindowOpenStatus>>,
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
+    pub(crate) window_icon: crate::window_icon::WindowIcon,
     pub mouse_position: Cell<Point<Pixels>>,
     pub exited: Cell<bool>,
     pub exit_after_capture: Cell<bool>,
@@ -203,6 +204,7 @@ impl WindowsWindowState {
             draw_coordinator,
             direct_manipulation,
             a11y: RefCell::new(None),
+            window_icon: crate::window_icon::WindowIcon::default(),
             mouse_position: Cell::new(Point::default()),
             exited: Cell::new(false),
             exit_after_capture: Cell::new(false),
@@ -615,6 +617,9 @@ impl WindowsWindow {
                 state: WindowOpenState::Windowed,
             }));
         }
+        if params.icon.is_some() {
+            this.state.window_icon.show(hwnd, params.icon);
+        }
 
         Ok(Self(this))
     }
@@ -994,6 +999,10 @@ impl PlatformWindow for WindowsWindow {
 
     fn is_subpixel_rendering_supported(&self) -> bool {
         true
+    }
+
+    fn set_icon(&mut self, icon: Option<Arc<image::RgbaImage>>) -> bool {
+        self.state.window_icon.show(self.0.hwnd, icon)
     }
 
     fn set_title(&mut self, title: &str) {

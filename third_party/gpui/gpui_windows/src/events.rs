@@ -995,6 +995,9 @@ impl WindowsWindowInner {
         self.state
             .direct_manipulation
             .set_scale_factor(new_scale_factor);
+        self.state
+            .window_icon
+            .rescale(handle, u32::from(wparam.loword()));
 
         if is_maximized {
             // Get the monitor and its work area at the new DPI

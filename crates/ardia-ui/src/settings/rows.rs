@@ -403,6 +403,12 @@ impl Row {
     }
 }
 
+pub const APP_ICON_PLACES: &str = if cfg!(target_os = "macos") {
+    "Shown in the Dock and the app switcher."
+} else {
+    "Shown on Ardia's windows, in the taskbar and the app switcher."
+};
+
 const fn row(
     id: &'static str,
     pane: Pane,
@@ -979,8 +985,8 @@ pub const ROWS: &[Row] = &[
         .keys("ring outline outlined border fill filled top apps pinned tile pinned tab selected tile active tile white ring classic")
         .when(When::Outlines, ""),
     row("appearance.appIcon", Appearance, "Look", "App Icon", Control::Custom(C::AppIcon))
-        .says("Shown in the Dock and the app switcher.")
-        .keys("dock icon logo")
+        .says(APP_ICON_PLACES)
+        .keys("dock icon taskbar icon window icon logo")
         .when(When::AppIcons, ""),
     row("appearance.interfaceScale", Appearance, "Size and text", "Interface size", Control::Custom(C::InterfaceSize))
         .explains("Resizes Ardia, not web pages.")
@@ -1799,6 +1805,42 @@ mod tests {
                     "{id} {system:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_app_icon_row_names_where_this_platform_shows_the_icon_and_is_found_by_those_words() {
+        let settings = Settings::default();
+        let app_icon = row("appearance.appIcon");
+        assert_eq!(app_icon.description, APP_ICON_PLACES);
+        assert_eq!(APP_ICON_PLACES.contains("Dock"), cfg!(target_os = "macos"));
+        assert_eq!(
+            APP_ICON_PLACES.contains("taskbar"),
+            !cfg!(target_os = "macos")
+        );
+        for system in [mac_system(), linux_system(), windows_system()] {
+            for query in ["app icon", "dock icon", "taskbar icon", "window icon"] {
+                assert!(
+                    search_in(query, &settings, &system)
+                        .iter()
+                        .any(|hit| hit.id == app_icon.id),
+                    "{query} {system:?}"
+                );
+            }
+            assert!(app_icon.shown_in(&settings, &system), "{system:?}");
+        }
+        let without_choices = System {
+            app_icons: false,
+            ..windows_system()
+        };
+        assert!(!app_icon.available_in(&without_choices));
+        for query in ["app icon", "taskbar icon"] {
+            assert!(
+                search_in(query, &settings, &without_choices)
+                    .iter()
+                    .all(|hit| hit.id != app_icon.id),
+                "{query}"
+            );
         }
     }
 
