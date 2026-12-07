@@ -267,25 +267,28 @@ impl WaylandSurfaceState {
         let toplevel = xdg_surface.get_toplevel(&globals.qh, surface.id());
         let xdg_parent = parent.as_ref().and_then(|w| w.toplevel());
 
-        if params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog {
+        let role = crate::linux::toplevel_role::ToplevelRole::of(&params.kind);
+        if role.parented {
             toplevel.set_parent(xdg_parent.as_ref());
         }
 
-        let dialog = if params.kind == WindowKind::Dialog {
-            let dialog = globals.dialog.as_ref().map(|dialog| {
+        let dialog = if role.dialog {
+            globals.dialog.as_ref().map(|dialog| {
                 let xdg_dialog = dialog.get_xdg_dialog(&toplevel, &globals.qh, ());
-                xdg_dialog.set_modal();
+                if role.modal {
+                    xdg_dialog.set_modal();
+                }
                 xdg_dialog
-            });
-
-            if let Some(parent) = parent.as_ref() {
-                parent.add_child(surface.id(), true);
-            }
-
-            dialog
+            })
         } else {
             None
         };
+
+        if role.modal
+            && let Some(parent) = parent.as_ref()
+        {
+            parent.add_child(surface.id(), true);
+        }
 
         if let Some(size) = params.window_min_size {
             toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
