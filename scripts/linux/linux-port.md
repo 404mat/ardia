@@ -785,7 +785,8 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   platform.
 - **Modes.** package.py sets every directory and executable to 0755 and every other file to 0644 before archiving,
   so a package built under a umask of 002, Ubuntu's default, matches one built under 022.
-- **Compression.** package.py streams the tar through `xz -T0 -6`, every core at once.
+- **Compression.** package.py streams the tar through `xz -T0 -6`, every core at once (`xz -T0 -0` with `--fast`, which
+  only CI's throwaway packages use).
 - **Archive contents.**
   - `bin/ardia`;
   - `lib/ardia/ardia`, the engine's `chrome` renamed so the browser's processes are named `ardia`, and the Chromium

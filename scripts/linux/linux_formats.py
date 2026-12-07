@@ -171,6 +171,11 @@ PLUGIN_SANDBOX_PACKAGE = 'bubblewrap'
 RPM_SHARED_FOLDERS = ('/usr/share/polkit-1', '/usr/share/polkit-1/actions', '/usr/share/icons/hicolor', '/usr/share/icons/hicolor/256x256',
                       '/usr/share/icons/hicolor/256x256/apps', '/usr/share/licenses')
 RPM_PAYLOAD = 'w19T.zstdio'
+RPM_FAST_PAYLOAD = 'w1T.zstdio'
+DEB_COMPRESSION = ('-Zxz',)
+DEB_FAST_COMPRESSION = ('-Zzstd', '-z1')
+APPIMAGE_ZSTD_LEVEL = 19
+APPIMAGE_FAST_ZSTD_LEVEL = 1
 RPM_REPO_FILES = {'/etc/yum.repos.d/ardia.repo': 'ardia.repo', '/etc/zypp/repos.d/ardia.repo': 'ardia-zypper.repo'}
 RPM_REPO_FOLDERS = ('/etc/yum.repos.d', '/etc/zypp', '/etc/zypp/repos.d')
 FLATPAK_ID = 'dev.ardia.Ardia'
@@ -441,7 +446,11 @@ def arch_missing_depends(runtime, pkgbuild=ARCH_PKGBUILD):
     return sorted(wanted - pkgbuild_depends(pkgbuild))
 
 
-def build_deb(root, destination, version):
+def dpkg_deb_command(tree, destination, fast=False):
+    return ['dpkg-deb', '--root-owner-group', *(DEB_FAST_COMPRESSION if fast else DEB_COMPRESSION), '--build', str(tree), str(destination)]
+
+
+def build_deb(root, destination, version, fast=False):
     if shutil.which('dpkg-deb') is None:
         raise ValueError('dpkg-deb is required to build the .deb')
     control_version = deb_version(version)
@@ -480,7 +489,7 @@ def build_deb(root, destination, version):
         for script in ('postinst', 'prerm', 'postrm'):
             shutil.copyfile(HERE / 'deb' / script, control / script)
             (control / script).chmod(0o755)
-        subprocess.run(['dpkg-deb', '--root-owner-group', '-Zxz', '--build', str(tree), str(destination)], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(dpkg_deb_command(tree, destination, fast), check=True, stdout=subprocess.DEVNULL)
     return destination
 
 
@@ -855,7 +864,12 @@ def appimage_tools(cache=None):
     return tools
 
 
-def build_appimage(root, destination, tools=None):
+def mksquashfs_command(mksquashfs, app, destination, offset, fast=False):
+    return [str(mksquashfs), str(app), str(destination), '-offset', str(offset), '-all-root', '-noappend', '-no-progress', '-quiet', '-no-xattrs',
+            '-no-fragments', '-comp', 'zstd', '-Xcompression-level', str(APPIMAGE_FAST_ZSTD_LEVEL if fast else APPIMAGE_ZSTD_LEVEL), '-b', '1048576']
+
+
+def build_appimage(root, destination, tools=None, fast=False):
     tools = tools or appimage_tools()
     with tempfile.TemporaryDirectory(prefix='ardia-appimage-') as scratch:
         app = pathlib.Path(scratch) / 'AppDir'
@@ -869,9 +883,7 @@ def build_appimage(root, destination, tools=None):
             shutil.copyfile(icon, app / 'ardia.png')
             shutil.copyfile(icon, app / '.DirIcon')
         runtime = pathlib.Path(tools['runtime']).read_bytes()
-        subprocess.run([str(tools['mksquashfs']), str(app), str(destination), '-offset', str(len(runtime)), '-all-root', '-noappend',
-                        '-no-progress', '-quiet', '-no-xattrs', '-no-fragments', '-comp', 'zstd', '-Xcompression-level', '19', '-b', '1048576'],
-                       check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(mksquashfs_command(tools['mksquashfs'], app, destination, len(runtime), fast), check=True, stdout=subprocess.DEVNULL)
         with open(destination, 'r+b') as handle:
             handle.write(runtime)
         pathlib.Path(destination).chmod(0o755)
@@ -923,7 +935,7 @@ def main():
         if args.command == 'from-tarball':
             from_tarball(args.tarball.resolve(), args.version, args.rpm and args.rpm.resolve(), args.flatpak and args.flatpak.resolve(), args.screenshots_ref)
         elif args.command == 'rpm':
-            print(rpmbuild(args.tree.resolve(), args.destination.resolve(), args.version, 'w1T.zstdio' if args.fast else RPM_PAYLOAD))
+            print(rpmbuild(args.tree.resolve(), args.destination.resolve(), args.version, RPM_FAST_PAYLOAD if args.fast else RPM_PAYLOAD))
         else:
             print(write_flatpak_manifest(args.out, args.version, {'url': release_tarball_url(args.version), 'sha256': args.sha256}, args.screenshots_ref))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

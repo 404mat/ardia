@@ -5,6 +5,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
@@ -234,6 +235,18 @@ class LinuxGpuiPackageTests(unittest.TestCase):
         self.assertNotIn('libvulkan.so.1()(64bit)', linux_formats.rpm_gpu_requires(['libEGL.so', 'libvulkan.so.1']))
         for driver in ('(Mesa-dri or mesa-dri-drivers)', '(libvulkan_lvp or mesa-vulkan-drivers)'):
             self.assertIn(driver, linux_formats.RPM_RECOMMENDS)
+
+
+    def test_the_tarball_is_xz_6_unless_the_package_is_fast(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            engine = make_fake_engine(root / 'engine')
+            app_lib = root / 'libardia_app_host.so'
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
+            for name, fast, level in (('release', False, 6), ('fast', True, 0)):
+                with self.subTest(name), mock.patch.object(package, 'write_archive') as write_archive:
+                    package.package(engine, app_lib, root / f'{name}.tar.xz', fast=fast)
+                    self.assertEqual(write_archive.call_args.args[2], level)
 
 
 if __name__ == '__main__':
