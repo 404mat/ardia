@@ -359,29 +359,18 @@ def base_originals(base, layer_paths, known=()):
     return originals
 
 
-def ardia_roots(src, layer_paths, known=(), patched=(), legacy_paths=(), base=None, protected=()):
+def ardia_roots(src, layer_paths, known=(), patched=(), base=None, protected=()):
     known_valid = validate_roots(known, "known roots")
-    legacy_valid = validate_roots(legacy_paths, "legacy paths")
     protected_paths = set(protected) | base_originals(base, layer_paths, known_valid)
     blocked_patched = {a for path in patched for a in ancestors(path, True)}
     blocked_layer = blocked_patched | {a for path in protected_paths for a in ancestors(path, True)}
-    legacy_set = set(legacy_valid)
-    blocked_legacy = blocked_patched | {
-        a for path in protected_paths if path not in legacy_set for a in ancestors(path, True)
-    }
     layer_candidates = {a for path, is_dir in layer_paths for a in ancestors(path, is_dir)} - blocked_layer
-    legacy_candidates = {a for path in legacy_valid for a in ancestors(path, False)} - blocked_legacy
     known_candidates = [root for root in known_valid if root not in blocked_patched]
-    eligible = ardia_only(src, layer_candidates | legacy_candidates | set(known_candidates))
+    eligible = ardia_only(src, layer_candidates | set(known_candidates))
     roots = set()
     for path, is_dir in layer_paths:
         for a in ancestors(path, is_dir):
             if a in layer_candidates and a in eligible:
-                roots.add(a)
-                break
-    for path in legacy_valid:
-        for a in ancestors(path, False):
-            if a in legacy_candidates and a in eligible:
                 roots.add(a)
                 break
     roots |= {root for root in known_candidates if root in eligible}
@@ -400,12 +389,36 @@ def layer_written(steps):
     return [entry for s in steps if s.kind == "layer" for entry in s.paths()]
 
 
-def layer_outputs(steps):
+def layer_outputs(steps, src=None):
+    src = SRC if src is None else src
     patched = {path for s in steps if s.kind == "chromium" for path, is_dir in s.paths() if not is_dir}
     layered = {path for path, is_dir in layer_written(steps) if not is_dir}
     only = layered - patched
-    tracked = tracked_in(SRC, only) if only else set()
+    tracked = tracked_in(src, only) if only else set()
     return set() if tracked is None else only - tracked
+
+
+def retired_layer_outputs(src, steps, earlier_layer_paths):
+    earlier = validate_roots(earlier_layer_paths, "layer_paths")
+    if not earlier:
+        return set(), set()
+    patched = patched_paths(steps)
+    written = layer_written(steps)
+    current_files = {p for p, is_dir in written if not is_dir}
+    owned_dirs = {p for p, is_dir in written if is_dir}
+    candidates = {p for p in earlier if p not in current_files and p not in patched and not under(p, owned_dirs)}
+    if not candidates:
+        return set(), set()
+    tracked = tracked_in(src, candidates)
+    if tracked is None:
+        return set(), set()
+    retired = {
+        p for p in candidates
+        if p not in tracked and (not os.path.dirname(p) or symlink_component(src, os.path.dirname(p)) is None)
+    }
+    parent_candidates = {a for p in retired for a in ancestors(p, False)}
+    prunable_parents = ardia_only(src, parent_candidates) if parent_candidates else set()
+    return retired, prunable_parents
 
 
 def files_in(root, rel):

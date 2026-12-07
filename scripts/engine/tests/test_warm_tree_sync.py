@@ -553,6 +553,10 @@ class StepFourOnAWarmTree(unittest.TestCase):
                     result = run()
                     self.assertNotEqual(result.returncode, 0, bad)
                     self.assertEqual((self.base() / 'steady.cc').read_text(), 'steady\n', bad)
+                ledger.write_text(json.dumps({**original, 'layer_paths': [bad]}) + '\n')
+                result = self.sync_alone()
+                self.assertNotEqual(result.returncode, 0, bad)
+                self.assertEqual((self.base() / 'steady.cc').read_text(), 'steady\n', bad)
         self.each_platform(body)
 
     def test_ledger_rejects_symlinked_roots_in_base_and_tree(self):
@@ -622,18 +626,25 @@ class StepFourOnAWarmTree(unittest.TestCase):
             self.check(self.step_four())
         self.each_platform(body)
 
-    def test_a_legacy_ledger_without_roots_drops_a_retired_generated_file_on_the_first_upgraded_run(self):
+    def test_a_legacy_ledger_without_roots_restores_a_dropped_helium_original(self):
         helium_patch = (
-            '--- a/helium_services/schema.cc\n'
-            '+++ b/helium_services/schema.cc\n'
+            '--- a/components/helium_services/schema.cc\n'
+            '+++ b/components/helium_services/schema.cc\n'
             '@@ -1 +1 @@\n'
             '-helium\n'
             '+helium, patched\n'
         )
 
         def body():
-            (self.tree / 'helium_services').mkdir()
-            (self.tree / 'helium_services/schema.cc').write_text('helium\n')
+            (self.tree / 'components').mkdir()
+            (self.tree / 'components/BUILD.gn').write_text('chromium\n')
+            git = clean_git_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
+                                GIT_AUTHOR_EMAIL='t@e', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@e',
+                                GIT_CEILING_DIRECTORIES=str(self.root))
+            for args in (('add', 'components/BUILD.gn'), ('commit', '-q', '-m', 'components')):
+                subprocess.run(['git', '-C', str(self.tree), *args], env=git, check=True, capture_output=True)
+            (self.tree / 'components/helium_services').mkdir()
+            (self.tree / 'components/helium_services/schema.cc').write_text('helium\n')
             (self.repo / 'engine/patches/helium.patch').write_text(helium_patch)
             (self.repo / 'engine/patches/series').write_text(
                 f'chromium steady.patch {self.platform}\n'
@@ -641,25 +652,76 @@ class StepFourOnAWarmTree(unittest.TestCase):
                 f'layer engine/core {self.platform}\n'
             )
             self.own({'kept.cc': 'kept\n'})
-            self.generated(['retired-layer/asset.txt'])
             self.check(self.step_four())
-            stale = self.base() / 'retired-layer/asset.txt'
-            stale.parent.mkdir(parents=True)
-            stale.write_text('generated retired-layer/asset.txt\n')
+            self.assertEqual((self.base() / 'components/helium_services/schema.cc').read_text(), 'helium\n')
+            self.assertEqual((self.tree / 'components/helium_services/schema.cc').read_text(), 'helium, patched\n')
             ledger = self.tree.parent / '.ardia-ci-touched.json'
             record = json.loads(ledger.read_text())
             ledger.write_text(json.dumps({'paths': record['paths']}) + '\n')
-            self.generated([])
+            (self.repo / 'engine/patches/helium.patch').unlink()
+            (self.repo / 'engine/patches/series').write_text(
+                f'chromium steady.patch {self.platform}\n'
+                f'layer engine/core {self.platform}\n'
+            )
             self.check(self.sync_alone())
-            self.assertFalse((self.tree / 'retired-layer/asset.txt').exists())
-            self.assertFalse((self.tree / 'retired-layer').exists())
-            self.assertFalse(stale.exists())
-            self.assertEqual((self.tree / 'helium_services/schema.cc').read_text(), 'helium, patched\n')
-            self.assertEqual((self.base() / 'helium_services/schema.cc').read_text(), 'helium\n')
+            self.assertEqual((self.base() / 'components/helium_services/schema.cc').read_text(), 'helium\n')
+            self.assertEqual((self.tree / 'components/helium_services/schema.cc').read_text(), 'helium\n')
             upgraded = json.loads(ledger.read_text())
-            self.assertIn('retired-layer', upgraded['roots'])
-            self.assertNotIn('helium_services', upgraded['roots'])
+            self.assertNotIn('components/helium_services', upgraded['roots'])
         self.each_platform(body)
+
+    def swap_layer_dir_to_file_with_sibling_patch(self, run):
+        helium_patch = (
+            '--- a/helium_services/schema.cc\n'
+            '+++ b/helium_services/schema.cc\n'
+            '@@ -1 +1 @@\n'
+            '-helium\n'
+            '+helium, patched\n'
+        )
+        (self.tree / 'helium_services').mkdir()
+        (self.tree / 'helium_services/schema.cc').write_text('helium\n')
+        self.own({'kept.cc': 'kept\n'})
+        self.generated(['helium_services/generated/asset.txt'])
+        self.check(self.step_four())
+        ledger = self.tree.parent / '.ardia-ci-touched.json'
+        before = json.loads(ledger.read_text())
+        self.assertIn('helium_services', before['roots'])
+        self.assertIn('helium_services/generated/asset.txt', before['layer_paths'])
+        stale = self.base() / 'helium_services/generated/asset.txt'
+        stale.parent.mkdir(parents=True)
+        stale.write_text('generated helium_services/generated/asset.txt\n')
+        (self.repo / 'engine/patches/helium.patch').write_text(helium_patch)
+        (self.repo / 'engine/patches/series').write_text(
+            f'chromium steady.patch {self.platform}\n'
+            f'chromium helium.patch {self.platform}\n'
+            f'layer engine/core {self.platform}\n'
+        )
+        self.generated(['helium_services/generated'])
+        self.check(run())
+        self.assertEqual((self.tree / 'helium_services/schema.cc').read_text(), 'helium, patched\n')
+        self.assertEqual((self.base() / 'helium_services/schema.cc').read_text(), 'helium\n')
+        self.assertEqual((self.tree / 'helium_services/generated').read_text(), 'generated helium_services/generated\n')
+        self.assertFalse((self.base() / 'helium_services/generated').exists())
+        self.check(run())
+        after = json.loads(ledger.read_text())
+        ledger.write_text(json.dumps({
+            'paths': sorted(set(after['paths']) | {'helium_services/generated/asset.txt'}),
+            'roots': after['roots'],
+            'layer_paths': sorted(set(after['layer_paths']) | {'helium_services/generated/asset.txt'}),
+        }) + '\n')
+        self.check(run())
+        self.assertEqual((self.tree / 'helium_services/generated').read_text(), 'generated helium_services/generated\n')
+        self.generated([])
+        self.check(run())
+        self.assertFalse((self.tree / 'helium_services/generated').exists())
+        self.assertEqual((self.tree / 'helium_services/schema.cc').read_text(), 'helium, patched\n')
+        self.assertEqual((self.base() / 'helium_services/schema.cc').read_text(), 'helium\n')
+
+    def test_step_four_swaps_a_layer_directory_to_a_file_when_a_sibling_patch_is_added(self):
+        self.each_platform(lambda: self.swap_layer_dir_to_file_with_sibling_patch(self.step_four))
+
+    def test_sync_alone_swaps_a_layer_directory_to_a_file_when_a_sibling_patch_is_added(self):
+        self.each_platform(lambda: self.swap_layer_dir_to_file_with_sibling_patch(self.sync_alone))
 
     def test_dropping_a_helium_patch_while_a_layer_writes_a_sibling_keeps_and_restores_the_cached_original(self):
         helium_patch = (

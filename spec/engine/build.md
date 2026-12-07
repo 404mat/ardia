@@ -488,26 +488,28 @@ so writing them moves no key.
   the pinned series bases).
   Putting back a file only an earlier series touched (a dropped patch's, say) needs the sync ledger
   (`.ardia-ci-touched.json` beside `src`), which every sync writes. The layers' own directories are the exception:
-  they are always brought to the series. A tree with a legacy ledger (holding `paths` without `roots`) still drops a
-  retired layer root's last generated output on its first upgraded sync: `sync_tree.py` derives initial Ardia-only
-  roots from those recorded `paths` using the same git-tracked and patch-touched exclusions, then writes `roots` to
-  the ledger. A tree with no ledger yet (one `series.py apply` built) keeps a dropped patch's files and any retired
-  generated layer outputs outside the current layers' directories as the earlier series left them, and nothing checks
-  them any more. Its first sync writes a ledger of the current series only, so no later sync reverts or removes what
-  was dropped before that ledger existed either. Reseed it (steps 1, 3 and 4 on a fresh checkout, as Engine seed does)
-  to be sure of every file. Remove `.ardia-ci-touched.json` beside `src` first, or use a new build root, so the old
-  ledger cannot restore a file the new series dropped.
+  they are always brought to the series. A tree with a legacy ledger (holding `paths` without `roots` or `layer_paths`)
+  never infers Ardia-only roots from `paths`, so cached Helium originals for dropped patches are still preserved and
+  restored; if a layer root or generated layer file outside the current layers' directories was retired in the same
+  upgrade from a legacy ledger, reseed it. A tree with no ledger yet (one `series.py apply` built) keeps a dropped
+  patch's files and any retired generated layer outputs outside the current layers' directories as the earlier series
+  left them, and nothing checks them any more. Its first sync writes a ledger of the current series only, so no later
+  sync reverts or removes what was dropped before that ledger existed either. Reseed it (steps 1, 3 and 4 on a fresh
+  checkout, as Engine seed does) to be sure of every file. Remove `.ardia-ci-touched.json` beside `src` first, or use
+  a new build root, so the old ledger cannot restore a file the new series dropped.
 - `capture-base`: records every file the series touches as it is before the series (the base). Step 4 runs it
   just before it applies the series, so a fresh or rebased checkout records its own (after `sync_tree.py --preflight`
   has checked every directory the sync writes in, so a refused tree leaves the base as it was). A file only a layer
   writes that Chromium's git doesn't track has no original, nor has any file under an Ardia-only root: the shallowest
-  directory above a layer's paths that holds no Chromium-tracked file and no file a patch touches (`ardia/` and
-  `chrome/browser/ardia/` today). Such a file (a generated layer output like the Linux layer's
-  `ardia/core/page_script.js`) is never captured, and one an earlier warm run captured is dropped from the base along
-  with any now-empty directories under those roots before materialization, so a directory-to-file swap goes through
-  even against a stale base. The sync ledger remembers every root it has seen, each validated as a canonical relative
-  path without symlink components and re-confirmed against Chromium's git and the current patches on every run, so the
-  last output of a layer root the series retired is removed too rather than put back. "Untracked" alone is no test: each
+  directory above a layer's paths that holds no Chromium-tracked file, no file a patch touches, and no cached original
+  in the base (`ardia/` and `chrome/browser/ardia/` today). Such a file (a generated layer output like the Linux
+  layer's `ardia/core/page_script.js`) is never captured, and one an earlier warm run captured is dropped from the base
+  along with any now-empty directories under those roots before materialization, so a directory-to-file swap goes
+  through even against a stale base. The sync ledger remembers both every Ardia-only root it has seen (`roots`) and the
+  exact layer-owned file paths (`layer_paths`), each validated as a canonical relative path without symlink components
+  and re-confirmed against Chromium's git and the current patches on every run, so the last output of a retired layer
+  root or a swapped layer directory beside a newly patched sibling is removed and its now-empty untracked parent
+  directories pruned rather than put back. "Untracked" alone is no test: each
   pinned base holds 16 or 17 originals Helium creates, which Chromium's git doesn't track
   (`components/helium_services/`, `third_party/helium/`, `chrome/browser/helium_flag_entries.h`…). When the checkout moves to
   another Chromium version, `01-sync.sh` sets the old one aside as `<base>.<old version>`

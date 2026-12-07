@@ -156,11 +156,10 @@ def load_ledger(ledger):
         sys.exit(f"sync: {ledger}: invalid ledger: {error}")
     if not isinstance(previous, dict) or "paths" not in previous:
         sys.exit(f"sync: {ledger}: ledger must be a JSON object with paths")
-    paths = validate_rel_paths(previous["paths"], f"{ledger} paths")
-    if "roots" in previous:
-        roots = validate_rel_paths(previous["roots"], f"{ledger} roots")
-        return previous, roots, []
-    return previous, [], paths
+    validate_rel_paths(previous["paths"], f"{ledger} paths")
+    roots = validate_rel_paths(previous["roots"], f"{ledger} roots") if "roots" in previous else []
+    layer_paths = validate_rel_paths(previous["layer_paths"], f"{ledger} layer_paths") if "layer_paths" in previous else []
+    return previous, roots, layer_paths
 
 
 def roots_overlap(a, b):
@@ -170,17 +169,32 @@ def roots_overlap(a, b):
     return pathguard.overlaps(str(a), str(b)) or pathguard.overlaps(str(b), str(a))
 
 
-def guard_writes(tree, base, inventory, previous, extra_roots=()):
+def guard_writes(tree, base, inventory, previous, extra_roots=(), extra_layer_paths=()):
     if roots_overlap(tree, base):
         sys.exit(f"sync: {base} overlaps {tree}: use a separate base directory")
     all_roots = sorted(set(inventory.get("roots", [])) | set(extra_roots))
-    tree_roots = sorted(set(inventory["dirs"]) | set(all_roots))
-    pathguard.require_tree_writable(str(tree), written_dirs(inventory, previous) + tree_roots, "sync_tree.py")
-    pathguard.require_tree_writable(str(base), written_dirs({"files": inventory["files"],
-                                                             "dirs": all_roots}, None),
-                                    "sync_tree.py")
-    require_safe_roots(tree, tree_roots, "roots")
-    require_safe_roots(base, all_roots, "roots")
+    retired_files = sorted(inventory.get("retired_layer_paths", []))
+    retired_parents = sorted(inventory.get("retired_parents", []))
+    layer_files = sorted(inventory.get("layer_files", []))
+    extra_parents = sorted({
+        os.path.dirname(rel)
+        for rel in set(retired_files) | set(extra_layer_paths) | set(layer_files)
+        if os.path.dirname(rel)
+    })
+    tree_roots = sorted(set(inventory["dirs"]) | set(all_roots) | set(retired_parents))
+    base_roots = sorted(set(all_roots) | set(retired_parents))
+    pathguard.require_tree_writable(
+        str(tree),
+        written_dirs(inventory, previous) + tree_roots + extra_parents + retired_files,
+        "sync_tree.py",
+    )
+    pathguard.require_tree_writable(
+        str(base),
+        written_dirs({"files": inventory["files"] + retired_files + layer_files, "dirs": base_roots + extra_parents}, None),
+        "sync_tree.py",
+    )
+    require_safe_roots(tree, sorted(set(tree_roots) | set(extra_parents)), "roots")
+    require_safe_roots(base, sorted(set(base_roots) | set(extra_parents)), "roots")
 
 
 def prune_empty_dirs(tree, want, owned):
@@ -199,12 +213,40 @@ def prune_empty_dirs(tree, want, owned):
     return pruned
 
 
+def prune_empty_parents(root_dir, files, prunable_parents, want=None):
+    allowed = set(require_safe_roots(root_dir, prunable_parents, "retired parents"))
+    if not allowed:
+        return []
+    parents = []
+    for rel in validate_rel_paths(list(files), "retired layer paths"):
+        parts = rel.split("/")[:-1]
+        for n in range(len(parts), 0, -1):
+            parent = "/".join(parts[:n])
+            if parent in allowed:
+                parents.append(parent)
+    pruned = []
+    for parent in sorted(set(parents), key=lambda p: (p.count("/"), p), reverse=True):
+        full = pathlib.Path(root_dir, parent)
+        if not real_dir(full):
+            continue
+        if os.listdir(full) or (want is not None and real_dir(pathlib.Path(want, parent))):
+            continue
+        os.rmdir(full)
+        pruned.append(parent + "/")
+    return pruned
+
+
 def real_dir(path):
     return os.path.isdir(path) and not os.path.islink(path)
 
 
-def drop_from_base(base, roots):
+def drop_from_base(base, roots, retired_files=(), prunable_parents=(), layer_files=()):
     validated = require_safe_roots(base, roots, "roots")
+    validated_files = validate_rel_paths(sorted(set(retired_files) | set(layer_files)), "retired layer paths")
+    file_parents = sorted({os.path.dirname(rel) for rel in validated_files if os.path.dirname(rel)})
+    if validated_files:
+        pathguard.require_tree_writable(str(base), validated_files + file_parents, "sync_tree.py")
+        require_safe_roots(base, file_parents, "retired parents")
     dropped = []
     for root in validated:
         top = pathlib.Path(base, root)
@@ -220,6 +262,12 @@ def drop_from_base(base, roots):
         for dirpath, _, _ in os.walk(top, topdown=False):
             if not os.listdir(dirpath):
                 os.rmdir(dirpath)
+    for rel in validated_files:
+        target = pathlib.Path(base, rel)
+        if os.path.lexists(target) and not real_dir(target):
+            os.unlink(target)
+            dropped.append(rel)
+    prune_empty_parents(base, retired_files, prunable_parents)
     return dropped
 
 
@@ -232,6 +280,7 @@ def reconcile(tree, want, inventory, previous, original_of):
     owned_now = files_under(tree, inventory["dirs"])
     earlier = set(previous["paths"]) if previous else set()
     roots = inventory.get("roots", [])
+    retired_layer = set(inventory.get("retired_layer_paths", []))
     changed, removed, restored = [], [], []
     writes, restores = [], []
     for rel in sorted(desired | owned_now | earlier):
@@ -243,7 +292,7 @@ def reconcile(tree, want, inventory, previous, original_of):
                 remove(target)
                 removed.append(rel)
             continue
-        original = None if under_roots(rel, roots) else original_of(rel)
+        original = None if (under_roots(rel, roots) or rel in retired_layer) else original_of(rel)
         if original is None:
             if os.path.lexists(target) and not real_dir(target):
                 remove(target)
@@ -251,6 +300,7 @@ def reconcile(tree, want, inventory, previous, original_of):
         else:
             restores.append((rel, original))
     removed += prune_empty_dirs(tree, want, sorted(set(inventory["dirs"]) | set(roots)))
+    removed += prune_empty_parents(tree, retired_layer, inventory.get("retired_parents", []), want=want)
     for rel in writes:
         target, wanted = pathlib.Path(tree, rel), pathlib.Path(want, rel)
         if not same(wanted, target):
@@ -283,8 +333,8 @@ def tracked_in_git(tree, rel):
     ).returncode == 0
 
 
-def write_ledger(ledger, paths, roots, complete=True):
-    record = {"paths": sorted(paths), "roots": sorted(roots)}
+def write_ledger(ledger, paths, roots, layer_paths=(), complete=True):
+    record = {"paths": sorted(paths), "roots": sorted(roots), "layer_paths": sorted(layer_paths)}
     if not complete:
         record["complete"] = False
     handle, tmp_ledger = tempfile.mkstemp(prefix=ledger.name + ".", suffix=".tmp", dir=ledger.parent)
@@ -301,9 +351,10 @@ def write_ledger(ledger, paths, roots, complete=True):
 def hydrate_base(tree, base, inventory, previous, is_tracked=None):
     earlier = set(previous["paths"]) if previous else set()
     created = set(inventory["created"])
+    layer_files = set(inventory.get("layer_files", []))
     hydrated = []
     for rel in inventory["files"]:
-        if rel in created or rel in earlier or os.path.lexists(pathlib.Path(base, rel)):
+        if rel in created or rel in earlier or rel in layer_files or os.path.lexists(pathlib.Path(base, rel)):
             continue
         if under_roots(rel, inventory.get("roots", [])):
             continue
@@ -345,10 +396,11 @@ def main():
     env = dict(os.environ, CHROMIUM_SRC=str(src), AC_SERIES_BASE=str(base), AC_TARGET_OS=target_os,
                AC_TARGET_CPU=target_cpu, AC_CHROMIUM_BUILD=str(src.parents[2]))
     platform_args = ["--platform", target_os, "--cpu", target_cpu]
-    previous, known_roots, legacy_paths = load_ledger(ledger)
+    previous, known_roots, earlier_layer_paths = load_ledger(ledger)
     try:
         inventory = series_inventory.inventory(target_os, target_cpu, src=str(src),
-                                               known_roots=known_roots, legacy_paths=legacy_paths,
+                                               known_roots=known_roots,
+                                               earlier_layer_paths=earlier_layer_paths,
                                                base=str(base))
     except ValueError as error:
         sys.exit(f"sync: {error}")
@@ -357,13 +409,19 @@ def main():
         if UNSUPPORTED.search(text):
             sys.exit(f"sync: {patch} deletes, renames, copies or changes a mode, which series.py can't inventory")
     check_base_target(base, target_os, target_cpu)
-    guard_writes(src, base, inventory, previous, known_roots)
+    guard_writes(src, base, inventory, previous, known_roots, earlier_layer_paths)
     pathguard.require_tree_writable(str(src.parent), [ledger.name], "sync_tree.py")
     if a.preflight:
         print(f"sync: {src} and {base} are safe to write")
         return
     had_complete_ledger = previous is not None and previous.get("complete", True)
-    dropped = drop_from_base(base, inventory["roots"])
+    dropped = drop_from_base(
+        base,
+        inventory["roots"],
+        retired_files=inventory.get("retired_layer_paths", []),
+        prunable_parents=inventory.get("retired_parents", []),
+        layer_files=inventory.get("layer_files", []),
+    )
     hydrated = hydrate_base(
         src,
         base,
@@ -392,10 +450,18 @@ def main():
         run_series(env, "materialize", "--until", inventory["last"], str(want), *platform_args)
         earlier = set(previous["paths"]) if previous else set()
         desired = set(inventory["files"]) | files_under(want, inventory["dirs"])
-        write_ledger(ledger, earlier | desired, inventory["roots"], complete=had_complete_ledger)
+        patched_set = set(inventory.get("patched", []))
+        current_layer_paths = (set(inventory.get("layer_files", [])) | files_under(want, inventory["dirs"])) - patched_set
+        write_ledger(
+            ledger,
+            earlier | desired,
+            inventory["roots"],
+            set(earlier_layer_paths) | current_layer_paths,
+            complete=had_complete_ledger,
+        )
         result = reconcile(src, want, inventory, previous, original_of)
     run_series(env, "check", *platform_args)
-    write_ledger(ledger, result["paths"], inventory["roots"])
+    write_ledger(ledger, result["paths"], inventory["roots"], current_layer_paths)
     print(f"sync: {len(dropped)} dropped from the base, {len(hydrated)} added to it, {len(result['changed'])} written, "
           f"{len(result['restored'])} put back to the base, {len(result['removed'])} removed")
     for rel in hydrated[:100]:

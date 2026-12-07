@@ -800,7 +800,7 @@ class SyncHydrateBaseTest(Scratch):
                 sync_tree.main()
 
         recorded = json.loads(ledger.read_text())
-        self.assertEqual(recorded, {"paths": ["chrome/created.cc", "chrome/existing.cc"], "roots": []})
+        self.assertEqual(recorded, {"paths": ["chrome/created.cc", "chrome/existing.cc"], "roots": [], "layer_paths": []})
         self.assertEqual((src / "chrome/created.cc").read_text(), "generated")
         self.assertEqual(
             sync_tree.hydrate_base(src, self.base, {"files": ["chrome/created.cc"], "dirs": [], "created": []}, recorded),
@@ -830,7 +830,7 @@ class SyncHydrateBaseTest(Scratch):
                 sync_tree.main()
 
         recorded = json.loads(ledger.read_text())
-        self.assertEqual(recorded, {"complete": False, "paths": ["chrome/created.cc"], "roots": []})
+        self.assertEqual(recorded, {"complete": False, "paths": ["chrome/created.cc"], "roots": [], "layer_paths": []})
         retry_inventory = {"patches": [], "files": ["chrome/seed_created.cc"], "dirs": [], "created": [], "last": "step", "roots": []}
         with patch.object(sync_tree.series_inventory, "inventory", return_value=retry_inventory), \
                 patch.object(sync_tree, "tracked_in_git", return_value=False), \
