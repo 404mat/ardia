@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { accessSync, chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
@@ -577,7 +577,7 @@ export function swayOutput(text) {
   return [x, y, width, height].every(Number.isInteger) ? { name: active[0].name, x, y, width, height, scale: active[0].scale ?? 1 } : null;
 }
 
-export async function startSway(runtimeDir, { command = "sway", swaymsg = "swaymsg", timeoutMs = 15_000, output = SWAY_OUTPUT } = {}) {
+export async function startSway(runtimeDir, { command = "sway", swaymsg = "swaymsg", timeoutMs = 15_000, output = SWAY_OUTPUT, onSpawn = null } = {}) {
   mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
   chmodSync(runtimeDir, 0o700);
   const config = join(runtimeDir, "sway.config");
@@ -612,6 +612,7 @@ export async function startSway(runtimeDir, { command = "sway", swaymsg = "swaym
       if (exitInfo) return;
     }
   };
+  onSpawn?.({ stop, log: () => log });
   const tail = () => log.trim().split(/\r?\n/).slice(-5).join(" | ");
   const said = () => (tail() ? `: ${tail()}` : "");
   const deadline = Date.now() + timeoutMs;
@@ -1354,7 +1355,7 @@ export async function quitOnceReady(dataDir, { signal = null, until = Date.now()
   return false;
 }
 
-export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_000, drive = null) {
+export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_000, drive = null, onFamily = null) {
   const [command, args] = backtraceCommand({ debuggerPath, launcher: launch.launcher, args: launch.args, xvfb: launch.xvfb, compositor: launch.compositor });
   return new Promise((resolvePromise) => {
     let text = "";
@@ -1364,6 +1365,7 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
     let driving = Promise.resolve();
     const child = spawn(command, args, { cwd: launch.cwd, env: launch.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const family = child.pid ? watchProcessFamily(child.pid, { marker: launch.env?.[RUN_MARKER] }) : null;
+    if (family) onFamily?.(family);
     const drained = Promise.all([once(child.stdout, "close"), once(child.stderr, "close")]).catch(() => {});
     const finish = (lines) => {
       if (settled) return;
@@ -1541,11 +1543,85 @@ export async function runSmoke(options) {
   let quitSent = false;
   let exited = null;
   let sway = null;
+  let swayStarting = null;
   let swayRuntime = null;
   const stdoutPath = join(outRoot, "stdout.log");
   const stderrPath = join(outRoot, "stderr.log");
   const summaryPath = join(outRoot, "smoke-gpui.md");
   const resultsPath = join(outRoot, "results.json");
+  let interrupted = false;
+  let tornDown = null;
+  const teardown = () =>
+    (tornDown ??= (async () => {
+      try {
+        if (client) client.close();
+        if (family) await family.stop();
+        if (server) await server.close().catch(() => {});
+        try {
+          const swayHandle = sway ?? swayStarting;
+          if (swayHandle) {
+            try {
+              writeFileSync(join(outRoot, "sway.log"), swayHandle.log(), "utf8");
+            } catch (error) {
+              results.push(`INFO  could not write sway.log: ${error.message}`);
+            }
+            await swayHandle.stop();
+          }
+        } finally {
+          if (swayRuntime) rmSync(swayRuntime, { recursive: true, force: true });
+        }
+        if (scratch) {
+          try {
+            rmSync(scratch, { recursive: true, force: true });
+          } catch (error) {
+            results.push(`INFO  could not remove the unpacked package: ${error.message}`);
+          }
+        }
+        for (const kept of ["logs", "session.json"]) {
+          if (!existsSync(join(dataDir, kept))) continue;
+          try {
+            cpSync(join(dataDir, kept), join(keptData, kept), { recursive: true });
+          } catch (error) {
+            results.push(`INFO  could not keep ${kept} from the scratch profile: ${error.message}`);
+          }
+        }
+        writeFileSync(stdoutPath, stdoutText, "utf8");
+        writeFileSync(stderrPath, stderrText, "utf8");
+        const markdown = ["### Linux GPUI smoke", "```", ...results, "```", ""].join("\n");
+        writeFileSync(summaryPath, markdown, "utf8");
+        writeFileSync(resultsPath, JSON.stringify({ ok: !results.some((line) => line.startsWith("FAIL")), results }, null, 2) + "\n", "utf8");
+        for (const line of results) console.log(line);
+        const launchLog = join(dataDir, "logs/launch.log");
+        if (existsSync(launchLog)) {
+          const tail = readFileSync(launchLog, "utf8").split(/\r?\n/).slice(-60);
+          if (tail.some(Boolean)) {
+            console.log("--- launch.log ---");
+            for (const line of tail) console.log(line);
+          }
+        }
+        if (stderrText.trim()) {
+          const tail = stderrText.split(/\r?\n/).slice(-60);
+          console.log("--- stderr (tail) ---");
+          for (const line of tail) console.log(line);
+        }
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true });
+      }
+    })());
+  const stopOn = (signal) => () => {
+    if (interrupted) return;
+    interrupted = true;
+    results.push(`FAIL  interrupted by ${signal}`);
+    teardown().finally(() => process.exit(128 + osConstants.signals[signal]));
+  };
+  const trackFamily = (watched) => {
+    family = watched;
+    if (interrupted) watched.stop().catch(() => {});
+  };
+  const onTerminate = stopOn("SIGTERM");
+  const onInterrupt = stopOn("SIGINT");
+  process.on("SIGTERM", onTerminate);
+  process.on("SIGINT", onInterrupt);
 
   try {
     let layout;
@@ -1567,7 +1643,13 @@ export async function runSmoke(options) {
         throw new Error(`'${layout.runtime}' has no ${SHARED_WAYLAND_LIBRARY}, so this engine can't run pages natively on Wayland`);
       }
       swayRuntime = mkdtempSync(join(tmpdir(), "ardia-sway-"));
-      sway = await startSway(swayRuntime, { command: options.sway ?? "sway", swaymsg: options.swaymsg ?? "swaymsg" });
+      sway = await startSway(swayRuntime, {
+        command: options.sway ?? "sway",
+        swaymsg: options.swaymsg ?? "swaymsg",
+        onSpawn: (handle) => {
+          swayStarting = handle;
+        },
+      });
       results.push(`PASS  headless sway serving ${sway.name} on a ${sway.output.width}x${sway.output.height} output (${sway.output.name ?? "headless"}), with no X display`);
     }
 
@@ -1773,76 +1855,27 @@ export async function runSmoke(options) {
     }
     const afterQuit = launch && connected && quitSent && crashedBeforeSocket(exitInfo);
     const beforeSocket = launch && !connected && crashedBeforeSocket(exitInfo);
-    if (afterQuit || beforeSocket) {
+    if (!interrupted && (afterQuit || beforeSocket)) {
       if (client) client.close();
       client = null;
       if (family) await family.stop();
       family = null;
+      if (interrupted) throw error;
       rmSync(join(dataDir, SOCKET_NAME), { force: true });
       const retry = { ...launch, env: { ...launch.env, [RUN_MARKER]: randomUUID() } };
       if (afterQuit) {
         results.push("INFO  rerunning Ardia under the debugger to catch the crash after quit");
         const until = Date.now() + 240_000;
-        results.push(...(await captureBacktrace(retry, options.debugger ?? "gdb", outRoot, 240_000, (signal) => quitOnceReady(dataDir, { signal, until }))));
+        results.push(...(await captureBacktrace(retry, options.debugger ?? "gdb", outRoot, 240_000, (signal) => quitOnceReady(dataDir, { signal, until }), trackFamily)));
       } else {
-        results.push(...(await captureBacktrace(retry, options.debugger ?? "gdb", outRoot)));
+        results.push(...(await captureBacktrace(retry, options.debugger ?? "gdb", outRoot, 180_000, null, trackFamily)));
       }
     }
     throw error;
   } finally {
-    try {
-      if (client) client.close();
-      if (family) await family.stop();
-      if (server) await server.close().catch(() => {});
-      try {
-        if (sway) {
-          try {
-            writeFileSync(join(outRoot, "sway.log"), sway.log(), "utf8");
-          } catch (error) {
-            results.push(`INFO  could not write sway.log: ${error.message}`);
-          }
-          await sway.stop();
-        }
-      } finally {
-        if (swayRuntime) rmSync(swayRuntime, { recursive: true, force: true });
-      }
-      if (scratch) {
-        try {
-          rmSync(scratch, { recursive: true, force: true });
-        } catch (error) {
-          results.push(`INFO  could not remove the unpacked package: ${error.message}`);
-        }
-      }
-      for (const kept of ["logs", "session.json"]) {
-        if (!existsSync(join(dataDir, kept))) continue;
-        try {
-          cpSync(join(dataDir, kept), join(keptData, kept), { recursive: true });
-        } catch (error) {
-          results.push(`INFO  could not keep ${kept} from the scratch profile: ${error.message}`);
-        }
-      }
-      writeFileSync(stdoutPath, stdoutText, "utf8");
-      writeFileSync(stderrPath, stderrText, "utf8");
-      const markdown = ["### Linux GPUI smoke", "```", ...results, "```", ""].join("\n");
-      writeFileSync(summaryPath, markdown, "utf8");
-      writeFileSync(resultsPath, JSON.stringify({ ok: !results.some((line) => line.startsWith("FAIL")), results }, null, 2) + "\n", "utf8");
-      for (const line of results) console.log(line);
-      const launchLog = join(dataDir, "logs/launch.log");
-      if (existsSync(launchLog)) {
-        const tail = readFileSync(launchLog, "utf8").split(/\r?\n/).slice(-60);
-        if (tail.some(Boolean)) {
-          console.log("--- launch.log ---");
-          for (const line of tail) console.log(line);
-        }
-      }
-      if (stderrText.trim()) {
-        const tail = stderrText.split(/\r?\n/).slice(-60);
-        console.log("--- stderr (tail) ---");
-        for (const line of tail) console.log(line);
-      }
-    } finally {
-      rmSync(dataDir, { recursive: true, force: true });
-    }
+    await teardown();
+    process.off("SIGTERM", onTerminate);
+    process.off("SIGINT", onInterrupt);
   }
 }
 

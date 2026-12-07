@@ -441,6 +441,31 @@ test("a launcher that dies leaves no child of its process group running", async 
   assert.equal(alive(child), false, `the launcher's child ${child} outlived the smoke`);
 });
 
+test("SIGTERM stops the launched Ardia's process family and still writes the report and logs", async (t) => {
+  const dir = makeTempDir(t, (folder) => killRecorded(join(folder, "child.pid")));
+  const runtime = join(dir, "app/lib/ardia");
+  const out = join(dir, "out");
+  const pidFile = join(dir, "child.pid");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "chrome"), `#!/bin/sh\necho "launched before the signal"\n"${process.execPath}" -e "setTimeout(() => {}, 60000)" &\necho $! > "${pidFile}"\nwait\n`, "utf8");
+  chmodSync(join(runtime, "chrome"), 0o755);
+  const smoke = spawn(process.execPath, [new URL("./smoke-gpui.mjs", import.meta.url).pathname, "--app", join(dir, "app"), "--out", out, "--no-xvfb", "--timeout-seconds", "60"], { stdio: ["ignore", "pipe", "pipe"] });
+  const exited = once(smoke, "exit");
+  const until = Date.now() + 15_000;
+  while (!existsSync(pidFile) && Date.now() < until) await new Promise((settle) => setTimeout(settle, 50));
+  assert.ok(existsSync(pidFile), "the launcher never started its child");
+  const child = Number(readFileSync(pidFile, "utf8"));
+  assert.ok(child > 0 && alive(child));
+  smoke.kill("SIGTERM");
+  const [code, signal] = await exited;
+  assert.deepEqual([code, signal], [143, null]);
+  assert.equal(alive(child), false, `the launcher's child ${child} outlived the interrupted smoke`);
+  assert.match(readFileSync(join(out, "smoke-gpui.md"), "utf8"), /FAIL  interrupted by SIGTERM/);
+  assert.equal(JSON.parse(readFileSync(join(out, "results.json"), "utf8")).ok, false);
+  assert.match(readFileSync(join(out, "stdout.log"), "utf8"), /launched before the signal/);
+});
+
 test("a debugger run past its deadline is stopped with every process it started, even one in its own process group", async (t) => {
   const dir = makeTempDir(t);
   const pidFile = join(dir, "child.pid");
@@ -1074,6 +1099,32 @@ test("a sway that exits, never serves its display, or shows the wrong output siz
   const wide = join(dir, "wide");
   mkdirSync(wide);
   await assert.rejects(startSway(join(dir, "d"), { command: fakeSway(dir), swaymsg: fakeSwaymsg(wide, { output: { width: 1920, height: 1080 } }), timeoutMs: 1_000 }), /sway did not serve a 1280x1024 Wayland output within 1000 ms \(1920x1080\)/);
+});
+
+test("startSway hands over its stop handle as soon as sway starts, before it serves a display", async (t) => {
+  const dir = makeTempDir(t);
+  const silent = script(join(dir, "sway-silent"), 'console.log("sway starting");\nsetInterval(() => {}, 60000);\n');
+  let handle = null;
+  const starting = startSway(join(dir, "run"), { command: silent, swaymsg: fakeSwaymsg(dir), timeoutMs: 30_000, onSpawn: (spawned) => { handle = spawned; } });
+  const settled = starting.catch((error) => error);
+  assert.ok(handle, "startSway did not hand over its stop handle when it spawned sway");
+  const until = Date.now() + 10_000;
+  while (!handle.log().includes("sway starting") && Date.now() < until) await new Promise((settle) => setTimeout(settle, 50));
+  assert.match(handle.log(), /sway starting/);
+  await handle.stop();
+  assert.match((await settled).message, /sway exited before serving a Wayland display \(code=null, signal=SIGTERM\)/);
+});
+
+test("captureBacktrace hands over the process family it watches so an interrupted smoke can stop the debugger", async (t) => {
+  const dir = makeTempDir(t);
+  const launcher = join(dir, "chrome");
+  writeFileSync(launcher, "#!/bin/sh\n");
+  const quickGdb = join(dir, "gdb");
+  writeFileSync(quickGdb, "#!/bin/sh\necho '#0  0x1 in crash ()'\n", "utf8");
+  chmodSync(quickGdb, 0o755);
+  let watched = null;
+  await captureBacktrace({ launcher, args: [], env: process.env, cwd: dir, xvfb: false }, quickGdb, dir, 60_000, null, (family) => { watched = family; });
+  assert.equal(typeof watched?.stop, "function");
 });
 
 test("the seat gets a virtual pointer from zwlr_virtual_pointer_manager_v1 for as long as it is held", async (t) => {
