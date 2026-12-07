@@ -1007,7 +1007,8 @@ pub fn follow_page(
     s.room = Room::default();
     s.frames = Rc::new(Vec::new());
     s.source = None;
-    s.lift = LiftPhase::ReliftPending { queued: false };
+    let queued = matches!(s.lift, LiftPhase::ReliftPending { queued: true });
+    s.lift = LiftPhase::ReliftPending { queued };
     true
 }
 
@@ -4944,7 +4945,9 @@ mod tests {
         assert!(s.lift.needs_relift() && s.frames.is_empty() && s.spot.is_none());
         assert_eq!(s.order.as_slice(), order.as_slice());
         assert!(!follow(&mut s, &work));
+        s.lift = LiftPhase::ReliftPending { queued: true };
         assert!(follow(&mut s, &home));
+        assert_eq!(s.lift, LiftPhase::ReliftPending { queued: true });
         assert_eq!(s.page, Some(home));
 
         let head = id("head");
