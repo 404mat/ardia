@@ -409,12 +409,14 @@ class RunnerTest(unittest.TestCase):
                 racing[0] -= job.race
             return {job.identity(name) for name in job.names}
 
-        passed = gpui.run_libtest_jobs(jobs, workers=4, race_limit=2, run_job=run)
+        with contextlib.redirect_stdout(io.StringIO()):
+            passed = gpui.run_libtest_jobs(jobs, workers=4, race_limit=2, run_job=run)
         self.assertEqual(most[0], 2)
         self.assertEqual(len(passed), 14)
         order.clear()
         two_racing.set()
-        gpui.run_libtest_jobs(list(reversed(jobs)), workers=1, race_limit=2, run_job=run)
+        with contextlib.redirect_stdout(io.StringIO()):
+            gpui.run_libtest_jobs(list(reversed(jobs)), workers=1, race_limit=2, run_job=run)
         self.assertEqual(order, [True] * 6 + [False] * 8)
 
     def test_libtest_jobs_run_everything_before_reporting_every_failure(self):
@@ -427,8 +429,10 @@ class RunnerTest(unittest.TestCase):
                 raise ValueError(f"{job.names[0]} failed")
             return {job.identity("b")}
 
-        with self.assertRaises(ValueError) as caught:
+        progress = io.StringIO()
+        with self.assertRaises(ValueError) as caught, contextlib.redirect_stdout(progress):
             gpui.run_libtest_jobs(jobs, workers=1, race_limit=2, run_job=run)
+        self.assertEqual(progress.getvalue().count(" FAILED p/t "), 2)
         self.assertEqual(sorted(ran), ["a", "b", "c"])
         self.assertIn("a failed", str(caught.exception))
         self.assertIn("c failed", str(caught.exception))
@@ -439,15 +443,15 @@ class RunnerTest(unittest.TestCase):
         one = "running 1 test\ntest a::one ... ok\n\ntest result: ok. 1 passed\n"
 
         def finished(stdout, code=0):
-            return gpui.subprocess.CompletedProcess([], code, stdout=stdout)
+            return code, stdout
 
-        with patch.object(gpui.subprocess, "run", return_value=finished(both)) as run:
+        with patch.object(gpui, "run_logged", return_value=finished(both)) as run:
             self.assertEqual(gpui.run_libtest_job(job), {"ardia-ui/ardia_ui/a::one", "ardia-ui/ardia_ui/a::two"})
         self.assertEqual(run.call_args.args[0][1:4], ["--exact", "--test-threads=1", "a::one"])
-        with patch.object(gpui.subprocess, "run", return_value=finished(one)):
+        with patch.object(gpui, "run_logged", return_value=finished(one)):
             with self.assertRaisesRegex(ValueError, "a::two"):
                 gpui.run_libtest_job(job)
-        with patch.object(gpui.subprocess, "run", return_value=finished(both, 101)):
+        with patch.object(gpui, "run_logged", return_value=finished(both, 101)):
             with self.assertRaisesRegex(ValueError, "exit 101"):
                 gpui.run_libtest_job(job)
 
@@ -459,14 +463,13 @@ class RunnerTest(unittest.TestCase):
             "test calls::plain ... ok\n\n"
             "test result: ok. 2 passed\n"
         )
-        finished = gpui.subprocess.CompletedProcess([], 0, stdout=stdout)
-        with patch.object(gpui.subprocess, "run", return_value=finished):
+        with patch.object(gpui, "run_logged", return_value=(0, stdout)):
             self.assertEqual(
                 gpui.run_libtest_job(job),
                 {"ardia-app/ardia_app/calls::refused", "ardia-app/ardia_app/calls::plain"},
             )
         failed = "test calls::refused - should panic ... FAILED\ntest calls::plain ... ok\n"
-        with patch.object(gpui.subprocess, "run", return_value=gpui.subprocess.CompletedProcess([], 101, stdout=failed)):
+        with patch.object(gpui, "run_logged", return_value=(101, failed)):
             with self.assertRaisesRegex(ValueError, "calls::refused"):
                 gpui.run_libtest_job(job)
 
@@ -502,7 +505,18 @@ class RunnerTest(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("exit 101", message)
         self.assertIn("\u201cexpected \u2713 got \u2717\u201d", message)
-        self.assertEqual(seen, [("utf-8", "replace", None)] * 2)
+        self.assertEqual(seen[0], ("utf-8", "replace", None))
+
+    def test_a_chunk_returns_when_it_exits_even_if_a_child_keeps_its_output_open(self):
+        if gpui.os.name == "nt":
+            self.skipTest("needs a POSIX shell")
+        program = self.scratch / "leaves_a_child"
+        program.write_text("#!/bin/sh\nsleep 30 &\nprintf 'test a::one ... ok\\n'\nexit 0\n")
+        program.chmod(0o755)
+        job = gpui.LibtestJob("ardia-app", "ardia_app", program, self.scratch, ["a::one"])
+        started = gpui.time.monotonic()
+        self.assertEqual(gpui.run_libtest_job(job), {"ardia-app/ardia_app/a::one"})
+        self.assertLess(gpui.time.monotonic() - started, 10)
 
     def test_windows_runs_chunked_libtests_then_its_harnesses_one_at_a_time_beside_doctests(self):
         doc_started = threading.Event()

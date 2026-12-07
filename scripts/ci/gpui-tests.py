@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 try:
     import tomllib
 except ImportError:
@@ -193,6 +194,13 @@ def build_all_tests(flags, expected_harnesses=(), *, require_translate_shim=Fals
     return harnesses, standard
 
 
+def run_logged(command, *, cwd, env, timeout=2400):
+    with tempfile.TemporaryFile() as log:
+        finished = subprocess.run(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+        log.seek(0)
+        return finished.returncode, log.read().decode(**UTF8_OUTPUT)
+
+
 def run_harness_binary(exe, manifest_dir, *, xvfb_display=None, capture_output=False, env_extra=None):
     env = os.environ.copy()
     env["CARGO_MANIFEST_DIR"] = str(manifest_dir)
@@ -205,13 +213,10 @@ def run_harness_binary(exe, manifest_dir, *, xvfb_display=None, capture_output=F
         print("+", *command, flush=True)
         subprocess.run(command, cwd=manifest_dir, env=env, check=True, timeout=2400)
         return ""
-    result = subprocess.run(
-        command, cwd=manifest_dir, env=env, **UTF8_OUTPUT,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2400,
-    )
-    if result.returncode != 0:
-        raise ValueError(f"harness {exe.name} failed (exit {result.returncode}):\n{result.stdout}")
-    return f"+ {' '.join(command)}\n{result.stdout}"
+    returncode, output = run_logged(command, cwd=manifest_dir, env=env)
+    if returncode != 0:
+        raise ValueError(f"harness {exe.name} failed (exit {returncode}):\n{output}")
+    return f"+ {' '.join(command)}\n{output}"
 
 
 TOML_HELPER = (
@@ -692,16 +697,13 @@ def windows_libtest_jobs(standard, packages):
 
 def run_libtest_job(job):
     command = [str(job.exe), "--exact", "--test-threads=1", *job.names]
-    result = subprocess.run(
-        command, cwd=job.manifest_dir, env=libtest_env(job.manifest_dir), **UTF8_OUTPUT,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2400,
-    )
-    outcomes = dict(LIBTEST_OUTCOME.findall(result.stdout))
+    returncode, output = run_logged(command, cwd=job.manifest_dir, env=libtest_env(job.manifest_dir))
+    outcomes = dict(LIBTEST_OUTCOME.findall(output))
     passed = {name for name, outcome in outcomes.items() if outcome == "ok"}
-    if result.returncode != 0 or passed != set(job.names):
+    if returncode != 0 or passed != set(job.names):
         missing = sorted(set(job.names) - passed)
         raise ValueError(
-            f"{job.package}/{job.target}: exit {result.returncode}, did not pass {missing}:\n{result.stdout}"
+            f"{job.package}/{job.target}: exit {returncode}, did not pass {missing}:\n{output}"
         )
     return {job.identity(name) for name in passed}
 
@@ -712,6 +714,7 @@ def run_libtest_jobs(jobs, *, workers, race_limit, run_job=None):
     ready = threading.Condition()
     running_races = [0]
     passed, failures = set(), []
+    total, done = len(pending), [0]
 
     def take():
         with ready:
@@ -729,9 +732,12 @@ def run_libtest_jobs(jobs, *, workers, race_limit, run_job=None):
             job = take()
             if job is None:
                 return
+            started = time.monotonic()
+            outcome = "ok"
             try:
                 names = run_job(job)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
+                outcome = "FAILED"
                 with ready:
                     failures.append(str(error))
             else:
@@ -740,6 +746,12 @@ def run_libtest_jobs(jobs, *, workers, race_limit, run_job=None):
             finally:
                 with ready:
                     running_races[0] -= job.race
+                    done[0] += 1
+                    print(
+                        f"[{done[0]}/{total}] {outcome} {job.package}/{job.target} "
+                        f"{len(job.names)} test(s) in {time.monotonic() - started:.1f}s",
+                        flush=True,
+                    )
                     ready.notify_all()
 
     threads = [threading.Thread(target=work) for _ in range(max(1, workers))]
