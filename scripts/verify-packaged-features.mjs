@@ -255,9 +255,9 @@ export function judgeExtensionsList(list, targets = []) {
 
 export function judgeExtensionsPage(probe) {
   if (!probe) return unanswered("chrome://extensions never answered DevTools");
-  const state = `url ${probe.url}, readyState ${probe.readyState}, title ${JSON.stringify(probe.title)}, extensions-manager ${probe.manager ? "present" : "missing"}, toolbar ${probe.toolbar ? "present" : "missing"}, extension list ${probe.list ? "shown" : "hidden or missing"}, ${probe.items} items, ${probe.listText} characters in the list and ${probe.textLength} in all, through its shadow roots`;
+  const state = `url ${probe.url}, readyState ${probe.readyState}, title ${JSON.stringify(probe.title)}, extensions-manager ${probe.manager ? "present" : "missing"}, toolbar ${probe.toolbar ? "present" : "missing"}, extension list ${probe.list ? (probe.listRendered ? "shown and rendered" : "shown but not rendered") : "hidden or missing"}, ${probe.items} items, ${probe.listText} characters in the list and ${probe.textLength} in all, through its shadow roots`;
   if (probe.readyState !== "complete" && !probe.errorPage) return { ok: false, symptom: null, detail: `chrome://extensions never finished loading (${state})` };
-  const ok = /^chrome:\/\/extensions\/?/.test(probe.url) && probe.manager && probe.toolbar && probe.list && (probe.items > 0 || probe.listText > 0) && !probe.errorPage;
+  const ok = /^chrome:\/\/extensions\/?/.test(probe.url) && probe.manager && probe.toolbar && probe.list && (probe.items > 0 || probe.listText > 0 || probe.listRendered) && !probe.errorPage;
   return { ok: Boolean(ok), symptom: ok ? null : "not-rendered", detail: ok ? state : `chrome://extensions didn't render (${state}${probe.errorPage ? ", an error page" : ""})` };
 }
 
@@ -574,7 +574,7 @@ async function checkBlocking({ cdpPort, fixture, out, deadline }) {
 
 export const EXTENSIONS_PROBE = `(() => {
   const unrendered = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
-  const seen = { text: 0, listText: 0, items: 0, toolbar: false, list: false };
+  const seen = { text: 0, listText: 0, items: 0, toolbar: false, list: false, listRendered: false };
   const hidden = (node) => Boolean(node.hidden) || Boolean(node.hasAttribute && node.hasAttribute("hidden"));
   const walk = (node, inList) => {
     if (node.shadowRoot) walk(node.shadowRoot, inList);
@@ -589,6 +589,7 @@ export const EXTENSIONS_PROBE = `(() => {
         if (isList) seen.list = true;
         if (child.localName === "extensions-item") seen.items += 1;
         if (child.localName === "extensions-toolbar") seen.toolbar = true;
+        if (inList && child.id === "content-wrapper") seen.listRendered = true;
         walk(child, inList || isList);
       }
     }
@@ -602,6 +603,7 @@ export const EXTENSIONS_PROBE = `(() => {
     manager: Boolean(manager),
     toolbar: seen.toolbar,
     list: seen.list,
+    listRendered: seen.listRendered,
     listText: seen.listText,
     items: seen.items,
     textLength: seen.text,
@@ -854,6 +856,15 @@ export async function freePort() {
   });
 }
 
+export function spawnPlan(options, { dataDir, marker, cdpPort }, find = launcherOf) {
+  const launcher = find(options.app, options.platform);
+  return {
+    launcher,
+    args: launchArgs({ platform: options.platform, cdpPort, noSandbox: options.noSandbox }),
+    env: launchEnv({ platform: options.platform, dataDir, marker, cdpPort }),
+  };
+}
+
 async function launchScratch(options, scratch) {
   const { dataDir, marker, cdpPort } = scratch;
   seedSession(dataDir);
@@ -865,10 +876,9 @@ async function launchScratch(options, scratch) {
     if (!opened.settled) throw new Error(`${options.app} opened no control socket within 90 s`);
     return [socket];
   }
-  const launcher = launcherOf(options.app, options.platform);
-  const env = launchEnv({ platform: options.platform, dataDir, marker, cdpPort });
+  const { launcher, args, env } = spawnPlan(options, scratch);
   if (env.HOME !== process.env.HOME) mkdirSync(env.HOME, { recursive: true });
-  const child = spawn(launcher, launchArgs({ platform: options.platform, cdpPort, noSandbox: options.noSandbox }), { cwd: dirname(launcher), env, stdio: ["ignore", "ignore", "ignore"] });
+  const child = spawn(launcher, args, { cwd: dirname(launcher), env, stdio: ["ignore", "ignore", "ignore"] });
   scratch.child = child;
   let exited = null;
   child.on("exit", (code, signal) => {

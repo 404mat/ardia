@@ -14,6 +14,7 @@ import {
   NOT_SET_UP,
   EXTENSIONS_PROBE,
   UBO_ID,
+  spawnPlan,
   checkExtensionsPage,
   classify,
   gapOf,
@@ -618,8 +619,8 @@ async function silentDevtools() {
   };
 }
 
-function element(localName, children = [], shadow = null, { hidden = false } = {}) {
-  const node = { nodeType: 1, localName, nodeName: localName.toUpperCase(), childNodes: children, shadowRoot: shadow, hidden, hasAttribute: (name) => name === "hidden" && hidden };
+function element(localName, children = [], shadow = null, { hidden = false, id = "" } = {}) {
+  const node = { nodeType: 1, localName, id, nodeName: localName.toUpperCase(), childNodes: children, shadowRoot: shadow, hidden, hasAttribute: (name) => name === "hidden" && hidden };
   for (const child of children) child.parentNode = node;
   return node;
 }
@@ -650,6 +651,41 @@ test("the extensions page probe reads text and items through nested shadow roots
   assert.equal(judgeExtensionsPage(probe).ok, true);
   const empty = runProbe(element("extensions-manager", [], fragment([element("extensions-toolbar", [], fragment([])), element("extensions-item-list", [], fragment([text("No extensions found")]))])));
   assert.equal(judgeExtensionsPage(empty).ok, true, "a profile with no extensions renders its empty list");
+});
+
+function emptyItemList({ hidden = false } = {}) {
+  const section = (id, label) => element("div", [element("h2", [text(label)])], null, { id, hidden: true });
+  const wrapper = element("div", [
+    element("div", [element("span", [text("No search results found")])], null, { id: "no-search-results", hidden: true }),
+    section("extensions-section", "All extensions"),
+    section("chrome-apps-section", "Chrome Apps"),
+  ], null, { id: "content-wrapper" });
+  const container = element("div", [element("managed-footnote", [], fragment([]), { hidden: true }), wrapper], null, { id: "container" });
+  return element("extensions-item-list", [], fragment([element("style", [text(":host{}")]), container]), { hidden });
+}
+
+test("a chrome://extensions page with no extensions renders its empty list and passes", () => {
+  const toolbar = element("extensions-toolbar", [], fragment([text("Extensions"), text("Developer mode")]));
+  const probe = runProbe(element("extensions-manager", [], fragment([toolbar, emptyItemList()])));
+  assert.deepEqual([probe.list, probe.listRendered, probe.items, probe.listText], [true, true, 0, 0], "Chromium hides every section of an empty list, so it has no text");
+  assert.equal(judgeExtensionsPage(probe).ok, true, JSON.stringify(probe));
+  const loading = runProbe(element("extensions-manager", [], fragment([toolbar, emptyItemList({ hidden: true })])));
+  assert.deepEqual([loading.list, loading.listRendered], [false, false], "until getExtensionsInfo the manager hides the list, rendered or not");
+  assert.equal(judgeExtensionsPage(loading).ok, false);
+  const unrendered = runProbe(element("extensions-manager", [], fragment([toolbar, element("extensions-item-list", [], fragment([]))])));
+  assert.deepEqual([unrendered.list, unrendered.listRendered], [true, false]);
+  assert.equal(judgeExtensionsPage(unrendered).ok, false, "a shown list whose template never rendered fails");
+});
+
+test("a standalone launch gives Windows its debugging port through the environment and Linux through a switch", () => {
+  const scratch = { dataDir: "/scratch/d", marker: "m1", cdpPort: 9444 };
+  const windows = spawnPlan({ app: "C:/copy", platform: "windows" }, scratch, () => "C:/copy/Ardia.exe");
+  assert.equal(windows.env.ARDIA_REMOTE_DEBUGGING_PORT, "9444");
+  assert.ok(!windows.args.some((arg) => arg.startsWith("--remote-debugging-port")));
+  assert.equal(windows.launcher, "C:/copy/Ardia.exe");
+  const linux = spawnPlan({ app: "/opt/ardia", platform: "linux" }, scratch, () => "/opt/ardia/bin/ardia");
+  assert.ok(linux.args.includes("--remote-debugging-port=9444"));
+  assert.equal(linux.env.ARDIA_REMOTE_DEBUGGING_PORT, undefined);
 });
 
 test("the extensions page probe fails while the list waits for getExtensionsInfo or only noscript text shows", () => {
