@@ -68,6 +68,38 @@ test("health checks answer even after an address, or every unknown address, has 
   await h.close();
 });
 
+test("flooding /healthz coalesces concurrent checks and caches the ping so it cannot starve the database pool", async () => {
+  const h = await harness("memory");
+  let pings = 0;
+  let healthy = true;
+  const waiters: Array<() => void> = [];
+  h.repo.ping = () => {
+    pings++;
+    return new Promise<boolean>((resolve) => {
+      waiters.push(() => resolve(healthy));
+    });
+  };
+
+  const burst = Array.from({ length: 20 }, () => call(h, "GET", "/healthz"));
+  while (waiters.length === 0) await Promise.resolve();
+  assert.equal(pings, 1);
+  waiters.pop()?.();
+  const answers = await Promise.all(burst);
+  for (const answer of answers) assert.equal(answer.status, 200);
+
+  assert.equal((await call(h, "GET", "/healthz")).status, 200);
+  assert.equal(pings, 1);
+
+  h.clock.now += 2_000;
+  healthy = false;
+  const down = call(h, "GET", "/healthz");
+  while (waiters.length === 0) await Promise.resolve();
+  waiters.pop()?.();
+  assert.equal((await down).status, 503);
+  assert.equal(pings, 2);
+  await h.close();
+});
+
 test("Better Auth's sign-in limit follows the socket address on an unproxied server, so spoofed forwarded hops can't reset it", async () => {
   const h = await harness("memory", { authRateLimit: true, perIpPerMinute: 1000 });
   await signUp(h, "victim@example.com");

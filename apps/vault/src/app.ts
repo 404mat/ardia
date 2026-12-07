@@ -6,6 +6,7 @@ import { vaultRoutes } from "./routes.ts";
 import { RateLimiter, bounded, clientIp, corsHeaders, forwardedHeaders, json, secured } from "./security.ts";
 
 const HEALTH_PATH = "/healthz";
+const HEALTH_CACHE_MS = 2_000;
 
 export type AppOptions = {
   auth: Auth;
@@ -26,6 +27,25 @@ export function createApp(options: AppOptions) {
   const perIp = new RateLimiter(options.perIpPerMinute ?? 600, 60_000, now);
   const allowed = new Set(options.allowedOrigins);
   const https = options.baseURL.startsWith("https://");
+  let healthCache: { ok: boolean; expiresAt: number } | null = null;
+  let healthPending: Promise<boolean> | null = null;
+
+  const checkHealth = (): Promise<boolean> => {
+    if (healthCache && now() < healthCache.expiresAt) return Promise.resolve(healthCache.ok);
+    if (!healthPending) {
+      healthPending = options.repo
+        .ping()
+        .catch(() => false)
+        .then((ok) => {
+          healthCache = { ok, expiresAt: now() + HEALTH_CACHE_MS };
+          return ok;
+        })
+        .finally(() => {
+          healthPending = null;
+        });
+    }
+    return healthPending;
+  };
 
   const app = new Elysia({ normalize: false })
     .onError(({ code }) => {
@@ -34,7 +54,7 @@ export function createApp(options: AppOptions) {
       return json(500, { error: "the vault server hit a problem" });
     })
     .get(HEALTH_PATH, async () => {
-      const db = await options.repo.ping();
+      const db = await checkHealth();
       return db ? { ok: true, db: true } : json(503, { ok: false, db: false });
     })
     .mount(options.auth.handler)

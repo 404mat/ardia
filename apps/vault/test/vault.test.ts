@@ -198,6 +198,7 @@ for (const store of STORES) {
     assert.equal((await call(h, "GET", "/nope")).status, 404);
     if (h.pool) {
       await h.pool.end();
+      h.clock.now += 2_000;
       const down = await call(h, "GET", "/healthz");
       assert.equal(down.status, 503);
       assert.deepEqual(down.body, { ok: false, db: false });
