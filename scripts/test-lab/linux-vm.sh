@@ -30,30 +30,34 @@ pin_host_key() {
   [ -s "$known_hosts" ] && return 0
   mkdir -p "$(dirname "$known_hosts")"
   chmod 700 "$(dirname "$known_hosts")"
-  python3 -I - "$linux_vm" "$known_hosts" <<'PIN'
+  with_file_lock "$known_hosts.lock" python3 -I - "$linux_vm" "$known_hosts" <<'PIN'
 import os, re, subprocess, sys, time
 vm, path = sys.argv[1:]
+if os.path.exists(path) and os.path.getsize(path) > 0:
+    sys.exit(0)
 regenerate = path + ".regenerate"
 deadline = time.monotonic() + 120
+last_error = ""
 while (remaining := deadline - time.monotonic()) > 0:
     try:
         if os.path.exists(regenerate):
-            subprocess.run(["tart", "exec", vm, "sudo", "-n", "bash", "-c", "rm -f /etc/ssh/ssh_host_* && ssh-keygen -A && (systemctl restart ssh || systemctl restart sshd)"], check=True, capture_output=True, timeout=remaining)
+            subprocess.run(["tart", "exec", vm, "sudo", "-n", "bash", "-c", "rm -f /etc/ssh/ssh_host_* && ssh-keygen -A && (systemctl restart ssh || systemctl restart sshd)"], check=True, capture_output=True, text=True, timeout=remaining)
             os.unlink(regenerate)
             continue
         result = subprocess.run(["tart", "exec", vm, "cat", "/etc/ssh/ssh_host_ed25519_key.pub"], capture_output=True, text=True, timeout=remaining)
         match = re.match(r"^ssh-ed25519 [A-Za-z0-9+/=]+", result.stdout)
         if result.returncode == 0 and match:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            fd = os.open(path + ".pending", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as output:
                 output.write(f"{vm} {match[0]}\n")
+            os.replace(path + ".pending", path)
             sys.exit(0)
-    except subprocess.CalledProcessError:
-        pass
+    except subprocess.CalledProcessError as error:
+        last_error = f"; regeneration failed: {error.stderr or error}"
     except subprocess.TimeoutExpired:
         break
     time.sleep(max(0, min(2, deadline - time.monotonic())))
-sys.exit("the Tart guest agent never returned the ssh host key in 120 s; refusing network trust")
+sys.exit("the Tart guest agent never returned the ssh host key in 120 s; refusing network trust" + last_error)
 PIN
 }
 
@@ -107,8 +111,8 @@ case "$cmd" in
       note "cloning $image into $linux_vm"
       mkdir -p "$(dirname "$known_hosts")"
       rm -f "$known_hosts"
-      tart clone "$image" "$linux_vm"
       touch "$known_hosts.regenerate"
+      tart clone "$image" "$linux_vm"
       tart set "$linux_vm" --cpu "${ARDIA_LAB_VM_CPUS:-4}" --memory "${ARDIA_LAB_VM_MEMORY_MB:-6144}" --disk-size "${ARDIA_LAB_VM_DISK_GB:-40}" --display 1600x1000
     fi
     if [ "$(state)" != running ]; then
@@ -135,7 +139,7 @@ case "$cmd" in
     tart_bin="$(command -v tart)"
     addr="$(guest)" || die "$linux_vm isn't running; linux-vm.sh up first, so its host key gets pinned"
     block="$(printf '%s\nHost %s\n  User %s\n  IdentityFile "%s"\n  IdentitiesOnly yes\n  HostKeyAlias %s\n  UserKnownHostsFile "%s"\n  StrictHostKeyChecking yes\n  LogLevel ERROR\n  ProxyCommand /bin/sh -c '"'"'exec nc "$(%s ip %s --wait 60)" 22'"'"'\nHost *\n%s' \
-      "$begin" "$alias_name" "$linux_vm_user" "$linux_vm_key" "$linux_vm" "$known_hosts" "$tart_bin" "$linux_vm" "$end")"
+      "$begin" "$alias_name" "$linux_vm_user" "$linux_vm_key" "$linux_vm" "$known_hosts" tart "$linux_vm" "$end")"
     python3 -I - "$config" "$begin" "$end" "$block" <<'PY'
 import sys
 path, begin, end, block = sys.argv[1:5]
