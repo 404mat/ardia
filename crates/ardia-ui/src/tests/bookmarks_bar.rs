@@ -314,6 +314,134 @@ fn bookmark_page_shows_the_added_dialog(cx: &mut TestAppContext) {
     assert!(bar_titles(&browser).is_empty());
 }
 
+#[gpui::test]
+fn the_toolbar_star_opens_the_bookmark_dialog_to_add_and_to_edit(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    for (key, value) in [("addressBar", "toolbar"), ("addressBarButtons", "always")] {
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set(key, value),
+                from_sync: false,
+            },
+        );
+    }
+    browser.new_tab(cx, SOLO);
+    browser.redraw(cx);
+    let star_label = |title: &str| {
+        crate::content::find_bar::with_shortcut(
+            title,
+            crate::keybindings::hint(&browser.state(), "bookmarkPage"),
+        )
+        .to_string()
+    };
+    assert!(browser.bounds(cx, "url-bookmark").is_some());
+    assert!(spoken_buttons(&browser, cx).contains(&star_label("Bookmark This Page")));
+
+    browser.click(cx, "url-bookmark");
+    browser.redraw(cx);
+    assert!(
+        browser
+            .bounds(cx, "bookmark-dialog-title:Bookmark Added")
+            .is_some(),
+        "the star opens the Bookmark Added dialog"
+    );
+    let added = bar_node(&browser, SOLO);
+    browser.click(cx, "bookmark-dialog-button:Done");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "bookmark-dialog").is_none());
+    assert!(spoken_buttons(&browser, cx).contains(&star_label("Edit Bookmark")));
+
+    browser.click(cx, "url-bookmark");
+    browser.redraw(cx);
+    assert!(
+        browser
+            .bounds(cx, "bookmark-dialog-title:Edit Bookmark")
+            .is_some(),
+        "the star on a bookmarked page opens the Edit Bookmark dialog"
+    );
+    assert!(
+        browser
+            .bounds(cx, "bookmark-dialog-button:Remove")
+            .is_some()
+    );
+    assert_eq!(
+        bar_node(&browser, SOLO).id(),
+        added.id(),
+        "clicking the star again keeps the bookmark"
+    );
+    assert_eq!(bar_titles(&browser).len(), 1);
+}
+
+fn star_pane_left_of_middle(browser: &Browser, cx: &mut TestAppContext) -> bool {
+    browser.redraw(cx);
+    let split = browser.bounds(cx, "split-view").expect("the split");
+    let star = browser.bounds(cx, "url-bookmark").expect("a pane's star");
+    star.center().x < split.center().x
+}
+
+#[gpui::test]
+fn the_star_on_an_inactive_split_pane_bookmarks_that_pane(cx: &mut TestAppContext) {
+    const LEFT: &str = "https://left.example/";
+    const RIGHT: &str = "https://right.example/";
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("addressBarButtons", "always"),
+            from_sync: false,
+        },
+    );
+    let left = browser.new_tab(cx, LEFT);
+    let right = browser.new_tab(cx, RIGHT);
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![left.clone(), right.clone()],
+            orientation: ardia_state::model::Orientation::Horizontal,
+        },
+    );
+    browser.redraw(cx);
+    let window: gpui::AnyWindowHandle = browser.handle.into();
+    let stars = window
+        .update(cx, |_, window, _| window.debug_bounds_count("url-bookmark"))
+        .expect("the window is open");
+    assert_eq!(stars, 2, "each split pane shows its own star");
+
+    browser.act(cx, Action::ActivateTab { tab: left.clone() });
+    let (clicked, url, other, other_url) = if star_pane_left_of_middle(&browser, cx) {
+        browser.act(cx, Action::ActivateTab { tab: right.clone() });
+        (left, LEFT, right, RIGHT)
+    } else {
+        (right, RIGHT, left, LEFT)
+    };
+    assert_eq!(
+        star_pane_left_of_middle(&browser, cx),
+        url == LEFT,
+        "the star under test stays on the inactive pane"
+    );
+    assert_eq!(browser.active(), other);
+
+    browser.click(cx, "url-bookmark");
+    browser.redraw(cx);
+    assert!(
+        browser
+            .bounds(cx, "bookmark-dialog-title:Bookmark Added")
+            .is_some()
+    );
+    assert_eq!(browser.active(), clicked, "the clicked pane becomes active");
+    let state = browser.state();
+    let tree = state.bookmarks_of(&profile(&browser)).unwrap();
+    assert!(
+        tree.find_url(url).is_some(),
+        "the clicked pane's page is saved"
+    );
+    assert!(
+        tree.find_url(other_url).is_none(),
+        "the other pane's page is not saved"
+    );
+}
+
 fn point_at(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
     let at = browser
         .bounds(cx, selector)

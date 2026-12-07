@@ -361,6 +361,26 @@ pub fn profile_indicator(c: &Chrome, room: f32) -> AnyElement {
     .into_any_element()
 }
 
+fn toggle_downloads_panel(
+    emit: &crate::msg::Emit,
+    window_id: &ardia_state::WindowId,
+    open: bool,
+    pressed: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if pressed && crate::popovers::downloads::click_closed_panel(window_id) {
+        ardia_telemetry::counts::count("downloads_panel_closes_button");
+        return;
+    }
+    ardia_telemetry::counts::count(if open {
+        "downloads_panel_closes_button"
+    } else {
+        "downloads_panel_opens_button"
+    });
+    emit.send(Msg::command("downloads"), window, cx);
+}
+
 pub fn downloads_button(c: &Chrome) -> AnyElement {
     let p = *c.p;
     let progress = c.state.downloads.active_progress();
@@ -391,18 +411,8 @@ pub fn downloads_button(c: &Chrome) -> AnyElement {
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
             move |event, window, cx| {
-                if matches!(event, gpui::ClickEvent::Mouse(_))
-                    && crate::popovers::downloads::click_closed_panel(&window_id)
-                {
-                    ardia_telemetry::counts::count("downloads_panel_closes_button");
-                    return;
-                }
-                ardia_telemetry::counts::count(if open {
-                    "downloads_panel_closes_button"
-                } else {
-                    "downloads_panel_opens_button"
-                });
-                emit.send(Msg::command("downloads"), window, cx);
+                let pressed = matches!(event, gpui::ClickEvent::Mouse(_));
+                toggle_downloads_panel(&emit, &window_id, open, pressed, window, cx);
             }
         })
         .on_mouse_down(MouseButton::Right, {
@@ -420,6 +430,25 @@ pub fn downloads_button(c: &Chrome) -> AnyElement {
             !open && !matches!(c.ui.menu, Some((MenuTarget::DownloadsButton, _))),
             |this| this.tooltip(tooltip(tip, c.p)),
         )
+        .when_some(
+            crate::pages::downloads::newest_draggable_download(c.state, &c.window.id),
+            |this, newest| {
+                crate::primitives::file_drag::drags_file_privately(
+                    this,
+                    &newest.path,
+                    newest.file,
+                    c.host
+                        .file_icon(&newest.path, crate::primitives::file_drag::FILE_DRAG_ICON),
+                )
+            },
+        )
+        .on_drop({
+            let emit = c.emit.clone();
+            let window_id = c.window.id.clone();
+            move |_: &crate::primitives::file_drag::PrivateFileDrag, window, cx| {
+                toggle_downloads_panel(&emit, &window_id, open, true, window, cx);
+            }
+        })
         .child(icon(
             Icon::ArrowDownCircle,
             DOWNLOADS_GLYPH,

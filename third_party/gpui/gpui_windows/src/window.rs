@@ -109,6 +109,7 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) is_movable: bool,
     pub(crate) is_resizable: bool,
     pub(crate) is_minimizable: bool,
+    rounds_corners: bool,
     pub(crate) executor: ForegroundExecutor,
     pub(crate) validation_number: usize,
     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
@@ -309,6 +310,7 @@ impl WindowsWindowInner {
             is_movable: context.is_movable,
             is_resizable: context.is_resizable,
             is_minimizable: context.is_minimizable,
+            rounds_corners: context.rounds_corners,
             executor: context.executor.clone(),
             validation_number: context.validation_number,
             main_receiver: context.main_receiver.clone(),
@@ -365,6 +367,10 @@ impl WindowsWindowInner {
                     }
                 };
                 set_non_rude_hwnd(this.hwnd, !this.state.is_fullscreen());
+                set_corner_preference(
+                    this.hwnd,
+                    window_corner_preference(this.rounds_corners, this.state.is_fullscreen()),
+                );
                 unsafe { set_window_long(this.hwnd, GWL_STYLE, style.0 as isize) };
                 unsafe {
                     SetWindowPos(
@@ -436,6 +442,7 @@ struct WindowCreateContext {
     is_movable: bool,
     is_resizable: bool,
     is_minimizable: bool,
+    rounds_corners: bool,
     min_size: Option<Size<Pixels>>,
     executor: ForegroundExecutor,
     current_cursor: Option<HCURSOR>,
@@ -549,6 +556,7 @@ impl WindowsWindow {
             is_movable: params.is_movable,
             is_resizable: params.is_resizable,
             is_minimizable: params.is_minimizable,
+            rounds_corners: rounds_corners(&params.kind),
             min_size: params.window_min_size,
             executor,
             current_cursor,
@@ -591,6 +599,7 @@ impl WindowsWindow {
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
+        set_corner_preference(hwnd, window_corner_preference(this.rounds_corners, false));
         this.state.border_offset.update(hwnd)?;
         let placement =
             retrieve_window_placement(hwnd, display, params.bounds, &this.state.border_offset)?;
@@ -649,6 +658,39 @@ impl Drop for WindowsWindow {
             })
             .detach();
     }
+}
+
+fn rounds_corners(kind: &WindowKind) -> bool {
+    matches!(
+        kind,
+        WindowKind::Normal | WindowKind::Floating | WindowKind::Dialog
+    )
+}
+
+fn window_corner_preference(
+    rounds_corners: bool,
+    is_fullscreen: bool,
+) -> Option<DWM_WINDOW_CORNER_PREFERENCE> {
+    rounds_corners.then_some(if is_fullscreen {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_ROUND
+    })
+}
+
+fn set_corner_preference(hwnd: HWND, preference: Option<DWM_WINDOW_CORNER_PREFERENCE>) {
+    let Some(preference) = preference else {
+        return;
+    };
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const preference).cast(),
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        )
+    }
+    .ok();
 }
 
 fn zoom_show_command(is_maximized: bool) -> SHOW_WINDOW_CMD {
@@ -1890,10 +1932,12 @@ fn is_cloaked(hwnd: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClickState, titlebar_double_click_command, window_move_command, zoom_show_command,
+        ClickState, rounds_corners, titlebar_double_click_command, window_corner_preference,
+        window_move_command, zoom_show_command,
     };
-    use gpui::{DevicePixels, MouseButton, point};
+    use gpui::{DevicePixels, MouseButton, WindowKind, point};
     use std::time::Duration;
+    use windows::Win32::Graphics::Dwm::{DWMWCP_DONOTROUND, DWMWCP_ROUND};
     use windows::Win32::UI::WindowsAndMessaging::{
         HTCAPTION, SC_MAXIMIZE, SC_MOVE, SC_RESTORE, SW_MAXIMIZE, SW_NORMAL,
     };
@@ -1966,6 +2010,25 @@ mod tests {
         );
         assert_eq!(titlebar_double_click_command(false, false, false), None);
         assert_eq!(titlebar_double_click_command(true, true, false), None);
+    }
+
+    #[test]
+    fn app_windows_ask_for_rounded_corners_and_popups_keep_the_system_shape() {
+        assert!(rounds_corners(&WindowKind::Normal));
+        assert!(rounds_corners(&WindowKind::Floating));
+        assert!(rounds_corners(&WindowKind::Dialog));
+        assert!(!rounds_corners(&WindowKind::PopUp));
+    }
+
+    #[test]
+    fn a_rounded_window_turns_square_only_while_full_screen() {
+        assert_eq!(window_corner_preference(true, false), Some(DWMWCP_ROUND));
+        assert_eq!(
+            window_corner_preference(true, true),
+            Some(DWMWCP_DONOTROUND)
+        );
+        assert_eq!(window_corner_preference(false, false), None);
+        assert_eq!(window_corner_preference(false, true), None);
     }
 
     #[test]

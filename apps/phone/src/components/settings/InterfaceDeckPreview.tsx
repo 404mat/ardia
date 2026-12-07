@@ -1,4 +1,4 @@
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { mixColors, withAlpha } from "../../lib/color";
 import type { InterfaceStyleChoice } from "../../lib/appearance";
 import { capsule, ChromeSurface, FrostSource, GlassPrivacy, GlassSource, PlateInk, smoothCorners, space, Symbol, useProfileLook, useReduceTransparency, useTheme } from "../ui";
@@ -25,8 +25,9 @@ export function InterfaceDeckPreview({ choice }: { choice: InterfaceStyleChoice 
   const dark = material ? materialDark : theme.dark;
   const page = dark ? appearancePreviewInk.dark : appearancePreviewInk.light;
   const accent = material ? scheme.primary : look.swatch;
-  const wash = mixColors(theme.canvas, accent, dark ? 0.22 : 0.20);
-  const backdrop = `linear-gradient(135deg, ${theme.canvas}, ${wash})`;
+  const wash = mixColors(theme.canvas, accent, dark ? 0.24 : 0.20);
+  const band = mixColors(theme.canvas, accent, dark ? 0.62 : 0.48);
+  const backdrop = `linear-gradient(180deg, ${theme.canvas} 0%, ${wash} 46%, ${band} 100%)`;
   const sceneBase = material ? scheme.surface : theme.canvas;
   const backPage = mixColors(page.page, sceneBase, 0.55);
   const middlePage = mixColors(page.page, sceneBase, 0.28);
@@ -51,7 +52,6 @@ export function InterfaceDeckPreview({ choice }: { choice: InterfaceStyleChoice 
             <View style={styles.materialControl}><IncognitoEyes incognito={false} size={MATERIAL_GLYPH} color={scheme.onSurfaceVariant} /></View>
             <View style={[styles.materialField, { backgroundColor: scheme.surfaceContainerHigh }]}>
               <Symbol name="magnifyingglass" size={MATERIAL_GLYPH} color={scheme.onSurfaceVariant} />
-              <Text allowFontScaling={false} numberOfLines={1} style={[styles.materialSearch, { color: scheme.onSurfaceVariant }]}>Search Tabs</Text>
             </View>
             <View style={styles.materialControl}><Symbol name="plus" size={MATERIAL_GLYPH} color={scheme.onSurfaceVariant} /></View>
           </MaterialBottomBarSurface>
@@ -93,12 +93,11 @@ const styles = StyleSheet.create({
     gap: materialPreviewSize(materialBottomBar.gap),
     elevation: 1,
   },
-  materialField: { flex: 1, height: materialPreviewSize(materialBottomBar.field), flexDirection: "row", alignItems: "center", borderRadius: materialShape.full, paddingLeft: 3, gap: 2 },
+  materialField: { flex: 1, height: materialPreviewSize(materialBottomBar.field), flexDirection: "row", alignItems: "center", borderRadius: materialShape.full, paddingLeft: 4 },
   materialControl: { width: materialPreviewSize(materialBottomBar.field), alignItems: "center", justifyContent: "center" },
-  materialSearch: { fontSize: 5, flex: 1, includeFontPadding: false },
-  card: { position: "absolute", top: -12, width: "70%", height: 52, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, justifyContent: "flex-end", padding: space.xs, gap: 3 },
-  backCard: { left: "5%", height: 43 },
-  middleCard: { left: "13%", height: 48 },
+  card: { position: "absolute", top: -10, width: "70%", height: 58, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, justifyContent: "flex-end", padding: space.xs, paddingBottom: 14, gap: 3 },
+  backCard: { left: "5%", height: 48 },
+  middleCard: { left: "13%", height: 53 },
   frontCard: { right: "5%" },
   line: { height: 2, borderRadius: 1 },
   accentLine: { width: "83%" },

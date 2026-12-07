@@ -65,7 +65,11 @@ for index in "${!publics[@]}"; do
   [ ! -d "${publics[$index]}" ] || die "${publics[$index]} is a folder"
 done
 
-home=$(mktemp -d "${TMPDIR:-/tmp}/ardia-rpm-gnupg.XXXXXX")
+if [ "$(uname -s)" = Darwin ]; then
+  home=$(mktemp -d /tmp/agpg.XXXXXX)
+else
+  home=$(mktemp -d "${TMPDIR:-/tmp}/ardia-rpm-gnupg.XXXXXX")
+fi
 staged=()
 placed=()
 backups=()

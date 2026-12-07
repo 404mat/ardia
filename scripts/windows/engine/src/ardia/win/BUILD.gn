@@ -79,6 +79,7 @@ source_set("win") {
     "profile_ops.h",
     "profiles.cc",
     "profiles.h",
+    "region_shape.h",
     "public/EngineApi.h",
     "renderer_efficiency.cc",
     "renderer_efficiency.h",

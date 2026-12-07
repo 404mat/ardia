@@ -6,7 +6,7 @@ import { contrastBetween } from "../../lib/color";
 import { linearGradientCss } from "../../lib/gradient";
 import { wallpaperColorsEnabled } from "../../lib/material/schemePick";
 import { rainbow } from "../../lib/themeEditor";
-import { androidInterfaceStylesStack, BAR_MATCH_WORDS, barMatchOffered, INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES, type InterfaceStyleChoice } from "../../lib/appearance";
+import { ANDROID_INTERFACE_STYLES, androidInterfaceStyleChange, androidInterfaceStylesStack, appearanceColorSection, BAR_MATCH_WORDS, barMatchOffered, INTERFACE_STYLE_NAMES, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES, selectedAndroidInterfaceStyle, type AndroidInterfaceStyle } from "../../lib/appearance";
 import { syncOffered } from "../../state/sync/offer";
 import { setBarMatchesPage, setColorChoice, setDynamicColors, setGlassClarity, setInterfaceStyle, setSchemeChoice, settleGlassClarity } from "../../state/settings/actions";
 import { useAppearanceSummary } from "../../state/settings/appearance";
@@ -51,6 +51,31 @@ export function AppearancePage() {
   const { reveal, change } = useMaterialYouSwitch(material, () => selectedStyle.current);
   const glass = useGlassClarityOffer();
   const barMatch = barMatchOffered(useDesign());
+  const colorSection = appearanceColorSection(material, wallpaper);
+  const options = (
+    <>
+      <Group header={android ? actionWords.color : undefined} footer={colorSection.footer}>
+        {colorSection.showsDynamicColors ? <ToggleRow title="Dynamic Colors" value={wallpaper} onChange={setDynamicColors} /> : null}
+        {colorSection.showsColorSwatches ? <ColorRow labelled={false} showLabel={!android} customAvailable={colorSection.customAvailable} /> : null}
+        {syncEnabled ? <MatchMyMac labelled={false} /> : null}
+      </Group>
+      {android ? null : (
+        <Group header="Interface style">
+          <View style={styles.picturesBox}>
+            <InterfaceStylePictures />
+          </View>
+        </Group>
+      )}
+      {glass === "hidden" ? null : <GlassGroup reduced={glass === "reduced"} />}
+      {barMatch ? <BarMatchGroup /> : null}
+      <Group header="Light or dark" footer={offersSync ? "Match My Mac follows your Mac. System follows this device." : "System follows this device."}>
+        {schemeChoices.map((choice, index) => (
+          <CheckRow key={choice} title={SCHEME_NAMES[choice]} checked={scheme === choice} divider={index < schemeChoices.length - 1} onPress={() => setSchemeChoice(choice)} />
+        ))}
+      </Group>
+      <AppIconGroup />
+    </>
+  );
   return (
     <SettingsPage title="Appearance" onBack={popSettings} revealRef={reveal}>
       {android ? (
@@ -64,28 +89,7 @@ export function AppearancePage() {
           </View>
         </Group>
       )}
-      <AppearanceOptions material={material}>
-        <Group header={android ? actionWords.color : undefined} footer={wallpaper ? "Uses your device wallpaper colors." : material ? "Custom themes are available in Glass and Classic." : undefined}>
-          {material ? <ToggleRow title="Dynamic Colors" value={wallpaper} onChange={setDynamicColors} /> : null}
-          {wallpaper ? null : <ColorRow labelled={false} showLabel={!android} customAvailable={!material} />}
-          {syncEnabled ? <MatchMyMac labelled={false} /> : null}
-        </Group>
-        {android ? null : (
-          <Group header="Interface style">
-            <View style={styles.picturesBox}>
-              <InterfaceStylePictures />
-            </View>
-          </Group>
-        )}
-        {glass === "hidden" ? null : <GlassGroup reduced={glass === "reduced"} />}
-        {barMatch ? <BarMatchGroup /> : null}
-        <Group header="Light or dark" footer={offersSync ? "Match My Mac follows your Mac. System follows this device." : "System follows this device."}>
-          {schemeChoices.map((choice, index) => (
-            <CheckRow key={choice} title={SCHEME_NAMES[choice]} checked={scheme === choice} divider={index < schemeChoices.length - 1} onPress={() => setSchemeChoice(choice)} />
-          ))}
-        </Group>
-        <AppIconGroup />
-      </AppearanceOptions>
+      {android ? <AppearanceOptions material={material}>{options}</AppearanceOptions> : options}
     </SettingsPage>
   );
 }
@@ -131,18 +135,15 @@ function BarMatchGroup() {
   );
 }
 
-const ANDROID_INTERFACE_STYLES = [...INTERFACE_STYLES, "material"] as const;
-
-type AndroidInterfaceStyle = InterfaceStyleChoice | "material";
-
 function AndroidInterfaceStyles({ material, selectedRef, onMaterialYou }: { material: boolean; selectedRef: Ref<ViewInstance>; onMaterialYou: (value: boolean) => void }) {
   const interfaceStyle = usePreferences((p) => p.interfaceStyle);
   const stacks = androidInterfaceStylesStack(useWindowDimensions().fontScale, settingsLayout.accessibilityFontScale);
-  const selected = material ? "material" : interfaceStyle;
+  const selected = selectedAndroidInterfaceStyle(material, interfaceStyle);
   const select = (choice: AndroidInterfaceStyle) => {
-    if (choice === selected) return;
-    if (choice !== "material") setInterfaceStyle(choice);
-    if (material !== (choice === "material")) onMaterialYou(choice === "material");
+    const next = androidInterfaceStyleChange({ material, interfaceStyle }, choice);
+    if (!next) return;
+    if (next.interfaceStyle !== undefined) setInterfaceStyle(next.interfaceStyle);
+    if (next.materialYou !== undefined) onMaterialYou(next.materialYou);
   };
   return (
     <View accessibilityRole="radiogroup" accessibilityLabel="Interface style" style={[styles.specimens, stacks ? styles.specimensStacked : null]}>

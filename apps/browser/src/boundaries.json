@@ -2244,17 +2244,18 @@
     {
       "id": "rust-external-drop:ardia-ui/src/primitives/file_drag.rs",
       "source": "other-app",
-      "guard": "Outbound only: dragging a finished download out of the downloads panel or page hands another app the file paths the downloads list already holds; outbound keeps only paths that still exist and nothing another app sends is read here",
+      "guard": "Outbound only: dragging a finished download out of the Downloads circle, panel or page hands another app or a web page the file path the downloads list already holds. dragged_file takes only absolute paths with no . or .. segment; when the drag starts verified_file checks off the UI thread, by opening the path without following a symlink (O_NOFOLLOW, or a reparse point on Windows) and reading the open file, that it is a regular file and the file the download recorded (same device and inode) or, with nothing recorded, that no folder on the way is a symlink; that answer belongs to that one drag (finish_check drops answers from earlier drags), outbound offers the path only once it passed, and a failed check stops the drag. The circle drags its own PrivateFileDrag type, so it never takes another app's file drop. Nothing another app sends is read here",
       "checks": [
         "crates/ardia-ui/src/primitives/file_drag.rs#pub fn outbound",
-        "crates/ardia-ui/src/primitives/file_drag.rs#pub fn dragged_file"
+        "crates/ardia-ui/src/primitives/file_drag.rs#pub fn dragged_file",
+        "crates/ardia-ui/src/primitives/file_drag.rs#pub fn verified_file"
       ],
-      "count": 7
+      "count": 3
     },
     {
       "id": "phone-sync:loginMirror",
       "source": "sync",
-      "guard": "A desktop sealed pws record reaching the iPhone's app-private password mirror. The companion read-only view validates canonical HTTPS origins, record keys, bounded usernames/seals/owners and escaped-byte budgets. LoginIndex accepts only a bounded regular no-follow file whose authenticated content, activation, connection and digest match the device-only Keychain state. The new in-app vault service owns exactly state and key accounts; deleting them cannot delete unrelated app credentials. The password key requires user presence and is never synchronized. LoginsPublisher's existing rule table, epochs and locks activate a current view, hold transient unavailable reads, and revoke denied/off/disconnected or replaced state. The app-owned persisted opt-in replaces OS provider lookup, invalidates pending attempts immediately, and prevents refresh after opt-out or Remove Passwords. Keychain state/key cleanup, off markers and failed-delete retries retain the reviewed fail-closed behavior. All sync transitions use the existing serial queue, leases and connection serials; a late or timed-out transition cannot publish for a replaced connection. Stop Syncing revokes before deleting sync state; Change Folder clears read-side scopes and file cursors, retaining only queued app writes, and persists folder identity before granting access. A fresh accepted snapshot and its offered-content digest bind both picker rows and the locked handoff to the current folder. Disabled consent removes the enable marker instead of allocating a replacement file. Index, off marker, lock and opt-in are in one private Application Support directory excluded from backup; no credential-provider extension or shared login access group participates.",
+      "guard": "A desktop sealed pws record reaching the iPhone's app-private password mirror. The companion read-only view validates canonical HTTPS origins, record keys, bounded usernames/seals/owners and escaped-byte budgets. LoginIndex accepts only a bounded regular no-follow file whose authenticated content, activation, connection and digest match the device-only Keychain state. The new in-app vault service owns exactly state, key-tag and key accounts; deleting them cannot delete unrelated app credentials. The password key requires user presence and is never synchronized; non-interactive keyTag checks read the unsecret key-tag item and check key existence with interactionNotAllowed=true so status and sync passes never trigger Face ID, while authenticated fills still verify the key item's own kSecAttrGeneric tag. LoginsPublisher's existing rule table, epochs and locks activate a current view, hold transient unavailable reads, and revoke denied/off/disconnected or replaced state. The app-owned persisted opt-in replaces OS provider lookup, invalidates pending attempts immediately, and prevents refresh after opt-out or Remove Passwords. Keychain state/key cleanup, off markers and failed-delete retries retain the reviewed fail-closed behavior. All sync transitions use the existing serial queue, leases and connection serials; a late or timed-out transition cannot publish for a replaced connection. Stop Syncing revokes before deleting sync state; Change Folder clears read-side scopes and file cursors, retaining only queued app writes, and persists folder identity before granting access. A fresh accepted snapshot and its offered-content digest bind both picker rows and the locked handoff to the current folder. Disabled consent removes the enable marker instead of allocating a replacement file. Index, off marker, lock and opt-in are in one private Application Support directory excluded from backup; no credential-provider extension or shared login access group participates.",
       "checks": [
         "packages/sync/src/companion/logins.ts#fillableOrigin",
         "packages/sync/src/companion/logins.ts#viewLogins",
@@ -2267,6 +2268,8 @@
         "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginsPublisher.swift#deny",
         "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginStore.swift#deleteAll",
         "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginStore.swift#kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly",
+        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginStore.swift#keyTag",
+        "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/KeychainLoginStoreTests.swift#backgroundChecksAndRefreshesNeverTriggerUserPresence",
         "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/VaultLock.swift#held",
         "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/RegularFile.swift#RegularFile",
         "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#dropLoginsConnection",
@@ -2809,6 +2812,18 @@
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn parse",
         "crates/ardia-ui/src/keybindings/plugins.rs#fn satisfiable",
         "crates/ardia-ui/src/keybindings/plugins.rs#oversized_when_and_binding_strings_are_rejected"
+      ],
+      "detected": false
+    },
+    {
+      "id": "live-github-session:parse_pulls_page",
+      "source": "main-world",
+      "guard": "GitHub live-folder session extraction evaluates a fixed page script through AppCoordinator::evaluate_engine_tab (post('result', JSON.stringify(...))), distinguishes auth redirects (401/403, /login, or empty user-login meta) from transient HTTP/network/error-page/shape errors, and parse_pulls_page + map_pulls_page fail closed on non-object, missing-list, errored, or malformed-row payloads, require non-empty id, repo, title, positive number and https://github.com/ PR URL, and cap/hex-validate up to 20 labels per pull request",
+      "checks": [
+        "crates/ardia-state/src/live/github_session.rs#pub fn parse_pulls_page",
+        "crates/ardia-state/src/live/github_session.rs#pub fn map_pulls_page",
+        "crates/ardia-state/src/live/github_session.rs#maps_signed_in_sections_labels_conflicts_and_unknown_comments",
+        "crates/ardia-state/src/live/github_session.rs#parse_pulls_page_distinguishes_signed_out_from_extractor_errors"
       ],
       "detected": false
     }
