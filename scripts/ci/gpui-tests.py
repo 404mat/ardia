@@ -835,13 +835,22 @@ def start_clippy(packages, target_dir):
     return process, log
 
 
-def finish_clippy(clippy):
+def finish_clippy(clippy, *, cancel=False):
     process, log = clippy
     try:
+        if cancel:
+            raise KeyboardInterrupt
         code = process.wait(timeout=2400)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+        finally:
+            signal.signal(signal.SIGINT, previous)
         raise
     finally:
         log.seek(0)
@@ -884,7 +893,10 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
         )
     finally:
         if linting is not None:
-            finish_clippy(linting)
+            if sys.exc_info()[0] is KeyboardInterrupt:
+                finish_clippy(linting, cancel=True)
+            else:
+                finish_clippy(linting)
     allowed_packages = set(packages)
     base_filter = standard_nextest_filter(packages)
     data, expected, ignored, identities, allowed_binaries = list_nextest(
