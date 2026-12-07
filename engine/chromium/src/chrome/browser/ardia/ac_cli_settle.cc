@@ -101,7 +101,8 @@ class SettleOp : public content::WebContentsObserver {
     ++CliCounts().settles;
     started_ = base::TimeTicks::Now();
     content::WebContents* contents = web_contents();
-    if (std::optional<std::string> refused = CliTabRefusal(contents)) {
+    if (std::optional<std::string> refused =
+            CliReadRefusal(contents, args_.allow_file_pages)) {
       return Fail(*refused);
     }
     if (!args_.owner.empty()) {
@@ -119,7 +120,8 @@ class SettleOp : public content::WebContentsObserver {
                     base::BindOnce(&SettleOp::TimedOut,
                                    base::Unretained(this)));
     std::string error;
-    cdp_ = CdpSession::Attach(contents, CdpAccess{}, &error);
+    const CdpAccess access{.allow_file_pages = args_.allow_file_pages};
+    cdp_ = CdpSession::Attach(contents, access, &error);
     if (!cdp_) {
       return Fail(error);
     }
@@ -179,7 +181,8 @@ class SettleOp : public content::WebContentsObserver {
   }
 
   void PolicyChanged() {
-    if (std::optional<std::string> refused = CliTabRefusal(web_contents())) {
+    if (std::optional<std::string> refused =
+            CliReadRefusal(web_contents(), args_.allow_file_pages)) {
       Fail(*refused);
     }
   }

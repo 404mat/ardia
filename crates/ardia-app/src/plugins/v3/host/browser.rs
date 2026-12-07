@@ -197,6 +197,7 @@ impl TabWatch {
                     .get(&tab.id)
                     .is_some_and(|old| Arc::ptr_eq(old, tab))
                     && Arc::ptr_eq(&previous.windows, &state.windows)
+                    && Arc::ptr_eq(&previous.profiles, &state.profiles)
             });
             let info = match (unchanged, self.seen.get(&id)) {
                 (true, Some(known)) => known.clone(),
@@ -287,6 +288,30 @@ pub fn disallowed_url(url: &str) -> bool {
     )
 }
 
+fn looks_like_local_path(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    drive || matches!(bytes.first(), Some(b'/' | b'\\' | b'~'))
+}
+
+fn is_app_page(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case(ardia_state::omnibox::url::APP_SCHEME)
+    }) && !ardia_state::tabs::is_new_tab_address(url)
+}
+
+pub fn plugin_may_open(url: &str) -> bool {
+    let input = url.trim();
+    if disallowed_url(input) || looks_like_local_path(input) || is_app_page(input) {
+        return false;
+    }
+    ardia_state::omnibox::url::fixup_url(input)
+        .is_none_or(|resolved| !disallowed_url(&resolved) && !is_app_page(&resolved))
+}
+
 fn is_file_url(url: &str) -> bool {
     url.trim_start()
         .get(..5)
@@ -312,7 +337,7 @@ fn checked_url(args: &[Value]) -> Result<String, String> {
     if url.is_empty() || url.len() > MAX_URL_BYTES || url.chars().any(char::is_control) {
         return Err(format!("url must be 1 to {MAX_URL_BYTES} bytes"));
     }
-    if disallowed_url(&url) {
+    if !plugin_may_open(&url) {
         return Err("plugins can't open local or privileged URLs".into());
     }
     Ok(url)
@@ -476,7 +501,7 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
                     && params
                         .get("url")
                         .and_then(Value::as_str)
-                        .is_some_and(disallowed_url)
+                        .is_some_and(|url| !plugin_may_open(url))
                 {
                     return responder.reject("plugins can't open local or privileged URLs");
                 }
@@ -559,12 +584,33 @@ mod tests {
             assert!(disallowed_url(blocked), "{blocked} must be refused");
             assert!(checked_url(&[json!(blocked)]).is_err(), "{blocked}");
         }
+        for fixed_up in [
+            "/etc/passwd",
+            "  /Users/me/.ssh/id_ed25519",
+            "~/secret",
+            "~",
+            "C:\\Users\\me\\secret.txt",
+            "c:/Windows/win.ini",
+            "\\\\server\\share\\secret.txt",
+            "about:settings",
+            "ardia://settings",
+            "view-source:ardia://settings",
+        ] {
+            assert!(
+                !plugin_may_open(fixed_up),
+                "{fixed_up} resolves to a local or privileged page"
+            );
+            assert!(checked_url(&[json!(fixed_up)]).is_err(), "{fixed_up}");
+        }
         for allowed in [
             "https://example.com/path",
             "http://localhost:3000",
             "about:blank",
             "example.com",
+            "example.com/path?q=1",
+            "search words",
         ] {
+            assert!(plugin_may_open(allowed), "{allowed} should be allowed");
             assert!(!disallowed_url(allowed), "{allowed} should be allowed");
             assert!(checked_url(&[json!(allowed)]).is_ok(), "{allowed}");
         }

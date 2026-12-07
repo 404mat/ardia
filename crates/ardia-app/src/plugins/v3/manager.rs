@@ -281,6 +281,13 @@ impl Manager {
             .and_then(|entry| entry.found.manifest.as_ref().ok().cloned())
     }
 
+    fn folder(&self, id: &str) -> Option<PathBuf> {
+        self.plugins
+            .lock()
+            .get(id)
+            .map(|entry| entry.found.dir.clone())
+    }
+
     fn effective(&self, id: &str) -> Option<grants::Effective> {
         let manifest = self.manifest(id)?;
         let book = self.book.lock();
@@ -538,13 +545,15 @@ impl Manager {
     ) -> Result<bool, String> {
         let mut book = self.book.lock();
         let manifest = self.manifest(id);
-        if on
-            && let Some(reviewed) = reviewed
-            && manifest
-                .as_ref()
-                .is_none_or(|manifest| manifest.capability_hash() != reviewed)
-        {
-            return Err(STALE_REVIEW.to_owned());
+        if on && let Some(reviewed) = reviewed {
+            let matches = |manifest: &ManifestV3| manifest.capability_hash() == reviewed;
+            let on_disk = self
+                .folder(id)
+                .and_then(|dir| discovery::load(&dir, id))
+                .and_then(Result::ok);
+            if !manifest.as_ref().is_some_and(matches) || !on_disk.as_ref().is_some_and(matches) {
+                return Err(STALE_REVIEW.to_owned());
+            }
         }
         let changed = match manifest {
             Some(manifest) => book.set(&manifest, toggle, on),
@@ -570,6 +579,7 @@ impl Manager {
             Err(problem) if problem == STALE_REVIEW => {
                 self.env.toast("Plugin access wasn't saved", STALE_REVIEW);
                 self.env.changed();
+                self.refresh_in_background();
                 return false;
             }
             Err(problem) => self.report(id, problem),
@@ -592,6 +602,18 @@ impl Manager {
             log::warn!(target: "ardia_app::plugins::v3", "couldn't apply a plugin grant change");
         }
         true
+    }
+
+    fn refresh_in_background(self: &Arc<Self>) {
+        let manager = Arc::clone(self);
+        let spawned =
+            crate::counted::thread_under("ardia-plugins-v3", crate::counted::token(), move || {
+                manager.discover();
+                manager.env.changed();
+            });
+        if spawned.is_err() {
+            log::warn!(target: "ardia_app::plugins::v3", "couldn't refresh plugin manifests");
+        }
     }
 
     fn report(&self, id: &str, problem: &str) {

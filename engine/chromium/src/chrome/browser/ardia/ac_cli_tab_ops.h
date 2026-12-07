@@ -37,6 +37,7 @@ struct TabOpArgs {
   std::string button = "left";
   int click_count = 1;
   int modifiers = 0;
+  bool allow_file_pages = true;
 };
 
 void StartTabOp(content::WebContents* contents, TabOpArgs args, Reply out);

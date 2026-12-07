@@ -64,6 +64,30 @@ export default function View(props, cx) {
 }
 "#;
 
+const CASCADE_PROBE: &str = r#"
+import { tick, holding, hold, probe } from "ardia/probe";
+import { text } from "ardia/ui";
+holding.on(() => hold());
+let left = 0;
+export default function View(props, cx) {
+  const [count, setCount] = cx.useState(0);
+  const started = cx.useRef(false);
+  if (!started.current) {
+    started.current = true;
+    tick.on((n) => {
+      left = 20;
+      setCount(n);
+    });
+  }
+  if (left > 0) {
+    left -= 1;
+    probe();
+    if (left > 0) cx.notify();
+  }
+  return text(`${count}`);
+}
+"#;
+
 fn held_runtime(
     now: Arc<Mutex<Option<Arc<str>>>>,
 ) -> (ShellRuntime, Gate, Arc<Mutex<Vec<Option<String>>>>) {
@@ -231,6 +255,43 @@ fn a_view_dirtied_before_opt_in_renders_under_its_own_consent_in_a_mixed_batch()
             .iter()
             .all(|scope| scope.as_deref() == Some("before opt-in")),
         "the render a pre-opt-in event caused never counts under the later consent: {rendered:?}"
+    );
+    assert!(runtime.shutdown(TIMEOUT));
+}
+
+#[test]
+fn a_render_cascade_longer_than_one_turn_keeps_the_consent_it_started_under() {
+    let now: Arc<Mutex<Option<Arc<str>>>> = Arc::new(Mutex::new(Some(Arc::from("mounting"))));
+    let (runtime, gate, seen) = carried_runtime(Arc::clone(&now), &[("view.js", CASCADE_PROBE)]);
+    runtime.mount(MountSpec::new("view.js"), Arc::new(Mailbox::new(None)));
+    assert!(runtime.barrier(TIMEOUT));
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "nothing probes until the tick"
+    );
+    hold_the_worker(&runtime, &gate);
+    *now.lock().unwrap() = Some(Arc::from("before opt-in"));
+    let tick = runtime.emitter("ardia/probe", "tick").unwrap();
+    assert!(tick.emit(&json!(1)));
+    *now.lock().unwrap() = Some(Arc::from("after opt-in"));
+    let chunk = runtime.emitter("ardia/probe", "chunk").unwrap();
+    assert!(chunk.emit(&json!("later")));
+    gate.release.send(()).unwrap();
+    for _ in 0..4 {
+        assert!(runtime.barrier(TIMEOUT));
+    }
+    let rendered = seen.lock().unwrap().clone();
+    assert_eq!(
+        rendered.len(),
+        20,
+        "the cascade outlived {} render passes",
+        ardia_shell::runtime::MAX_CASCADE_RENDERS
+    );
+    assert!(
+        rendered
+            .iter()
+            .all(|scope| scope.as_deref() == Some("before opt-in")),
+        "a render deferred past the cascade cap keeps the consent that dirtied it: {rendered:?}"
     );
     assert!(runtime.shutdown(TIMEOUT));
 }

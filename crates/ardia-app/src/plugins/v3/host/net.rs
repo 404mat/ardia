@@ -30,6 +30,9 @@ pub const WS_MESSAGE_OVERHEAD: usize = 64;
 pub const WS_WRITE_BUFFER_BYTES: usize = 256 * 1024;
 pub const MAX_WS_WRITE_BUFFER_BYTES: usize = 1024 * 1024;
 pub const MAX_WS_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_WS_SEND_MESSAGE_BYTES: usize = 512 * 1024;
+pub const WS_MESSAGE_TOO_BIG: &str = "WebSocket messages can be at most 512 KB";
+pub const WS_CLOSED: &str = "the WebSocket was closed";
 
 type StreamParts = (
     Box<dyn Read + Send>,
@@ -166,7 +169,41 @@ fn time_left(deadline: Instant) -> Result<Duration, String> {
         .ok_or_else(|| "connecting timed out".to_owned())
 }
 
-fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, String> {
+enum Waited<T> {
+    Got(T),
+    TimedOut,
+    Canceled,
+}
+
+fn wait_for<T>(
+    answer: &std::sync::mpsc::Receiver<T>,
+    deadline: Instant,
+    canceled: &dyn Fn() -> bool,
+) -> Waited<T> {
+    loop {
+        if canceled() {
+            return Waited::Canceled;
+        }
+        let Ok(left) = time_left(deadline) else {
+            return Waited::TimedOut;
+        };
+        match answer.recv_timeout(left.min(SOCKET_POLL)) {
+            Ok(value) => return Waited::Got(value),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Waited::TimedOut,
+        }
+    }
+}
+
+fn resolve(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Vec<SocketAddr>, String> {
+    if canceled() {
+        return Err(WS_CLOSED.into());
+    }
     let (found, answer) = std::sync::mpsc::sync_channel(1);
     let name = host.to_owned();
     crate::counted::thread_under("ardia-plugin-resolve", crate::counted::token(), move || {
@@ -176,19 +213,50 @@ fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, 
         let _ = found.send(addresses);
     })
     .map_err(|error| format!("couldn't find {host} ({error})"))?;
-    match answer.recv_timeout(time_left(deadline)?) {
-        Ok(Ok(addresses)) => Ok(addresses),
-        Ok(Err(error)) => Err(format!("couldn't find {host} ({error})")),
-        Err(_) => Err(format!("couldn't find {host} in time")),
+    match wait_for(&answer, deadline, canceled) {
+        Waited::Got(Ok(addresses)) => Ok(addresses),
+        Waited::Got(Err(error)) => Err(format!("couldn't find {host} ({error})")),
+        Waited::TimedOut => Err(format!("couldn't find {host} in time")),
+        Waited::Canceled => Err(WS_CLOSED.into()),
     }
 }
 
-fn dial(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, String> {
-    let addresses = resolve(host, port, deadline)?;
+fn connect_one(
+    address: SocketAddr,
+    deadline: Instant,
+    canceled: &dyn Fn() -> bool,
+) -> Result<std::io::Result<TcpStream>, String> {
+    let budget = time_left(deadline)?;
+    let (connected, answer) = std::sync::mpsc::sync_channel(1);
+    crate::counted::thread_under("ardia-plugin-dial", crate::counted::token(), move || {
+        let _ = connected.send(TcpStream::connect_timeout(&address, budget));
+    })
+    .map_err(|error| format!("couldn't connect ({error})"))?;
+    match wait_for(&answer, deadline, canceled) {
+        Waited::Got(outcome) => Ok(outcome),
+        Waited::TimedOut => Err("connecting timed out".to_owned()),
+        Waited::Canceled => Err(WS_CLOSED.into()),
+    }
+}
+
+fn dial(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+    canceled: &dyn Fn() -> bool,
+) -> Result<TcpStream, String> {
+    let addresses = resolve(host, port, deadline, canceled)?;
     let mut last = None;
     for address in addresses {
-        match TcpStream::connect_timeout(&address, time_left(deadline)?) {
+        if canceled() {
+            return Err(WS_CLOSED.into());
+        }
+        match connect_one(address, deadline, canceled)? {
             Ok(stream) => {
+                if canceled() {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    return Err(WS_CLOSED.into());
+                }
                 stream
                     .set_write_timeout(Some(WRITE_TIMEOUT))
                     .map_err(|error| error.to_string())?;
@@ -456,7 +524,7 @@ impl Deadlined {
         if self.shared.canceled.load(Ordering::Acquire) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::ConnectionAborted,
-                "the WebSocket was closed",
+                WS_CLOSED,
             ));
         }
         let left = time_left(deadline)
@@ -527,13 +595,14 @@ fn connect_socket(
     use tungstenite::client::IntoClientRequest as _;
     let host = url.host_str().ok_or("the URL has no host")?.to_owned();
     let port = url.port_or_known_default().unwrap_or(443);
-    let tcp = dial(&host, port, deadline)?;
+    let canceled = || !still_open() || shared.canceled.load(Ordering::Acquire);
+    let tcp = dial(&host, port, deadline, &canceled)?;
     tcp.set_nodelay(true).ok();
     let control = tcp.try_clone().map_err(|error| error.to_string())?;
     *shared.stream.lock() = Some(tcp.try_clone().map_err(|error| error.to_string())?);
-    if !still_open() || shared.canceled.load(Ordering::Acquire) {
+    if canceled() {
         let _ = tcp.shutdown(Shutdown::Both);
-        return Err("the WebSocket was closed".into());
+        return Err(WS_CLOSED.into());
     }
     let inner: Box<dyn Duplex> = if url.scheme() == "wss" {
         let name = rustls::pki_types::ServerName::try_from(host)
@@ -582,6 +651,69 @@ fn transient(error: &tungstenite::Error) -> bool {
     )
 }
 
+type Pending = Option<(tungstenite::Message, usize)>;
+
+fn send_outgoing<S: Read + Write>(
+    socket: &mut tungstenite::WebSocket<S>,
+    id: u64,
+    outgoing: &Receiver<Outgoing>,
+    queued: &AtomicUsize,
+    pending: &mut Pending,
+) -> Option<Value> {
+    use tungstenite::Message;
+    let mut flushed_for_it = false;
+    loop {
+        let (message, charge) = match pending.take() {
+            Some(waiting) => waiting,
+            None => {
+                let next = outgoing.try_recv();
+                let charge = next.as_ref().map_or(0, Outgoing::charge);
+                match next {
+                    Ok(Outgoing::Text(text)) => (Message::text(text), charge),
+                    Ok(Outgoing::Binary(bytes)) => (Message::binary(bytes), charge),
+                    Ok(Outgoing::Close) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let _ = socket.close(None);
+                        let _ = socket.flush();
+                        return Some(json!({ "id": id, "code": 1000 }));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                }
+            }
+        };
+        match socket.send(message) {
+            Ok(()) => {
+                flushed_for_it = false;
+                queued.fetch_sub(charge, Ordering::AcqRel);
+            }
+            Err(tungstenite::Error::WriteBufferFull(message)) => {
+                *pending = Some((*message, charge));
+                match socket.flush() {
+                    Ok(()) if !flushed_for_it => flushed_for_it = true,
+                    Ok(()) => {
+                        let _ = socket.close(None);
+                        return Some(
+                            json!({ "id": id, "error": "a WebSocket message didn't fit its write buffer" }),
+                        );
+                    }
+                    Err(error) if transient(&error) => return None,
+                    Err(error) => {
+                        let _ = socket.close(None);
+                        return Some(json!({ "id": id, "error": error.to_string() }));
+                    }
+                }
+            }
+            Err(error) if transient(&error) => {
+                flushed_for_it = false;
+                queued.fetch_sub(charge, Ordering::AcqRel);
+            }
+            Err(error) => {
+                let _ = socket.close(None);
+                return Some(json!({ "id": id, "error": error.to_string() }));
+            }
+        }
+    }
+}
+
 fn pump_socket(
     ctx: &Arc<PluginCtx>,
     id: u64,
@@ -591,36 +723,14 @@ fn pump_socket(
     still_open: &dyn Fn() -> bool,
 ) -> Value {
     use tungstenite::Message;
+    let mut pending: Pending = None;
     loop {
         if !ctx.alive() {
             let _ = socket.close(None);
             return json!({ "id": id, "error": STOPPED });
         }
-        loop {
-            let next = outgoing.try_recv();
-            let charge = next.as_ref().map_or(0, Outgoing::charge);
-            let sent = match next {
-                Ok(Outgoing::Text(text)) => socket.send(Message::text(text)),
-                Ok(Outgoing::Binary(bytes)) => socket.send(Message::binary(bytes)),
-                Ok(Outgoing::Close) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    let _ = socket.close(None);
-                    let _ = socket.flush();
-                    return json!({ "id": id, "code": 1000 });
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-            };
-            match sent {
-                Ok(()) => {
-                    queued.fetch_sub(charge, Ordering::AcqRel);
-                }
-                Err(error) if transient(&error) => {
-                    queued.fetch_sub(charge, Ordering::AcqRel);
-                }
-                Err(error) => {
-                    let _ = socket.close(None);
-                    return json!({ "id": id, "error": error.to_string() });
-                }
-            }
+        if let Some(closed) = send_outgoing(&mut socket, id, outgoing, queued, &mut pending) {
+            return closed;
         }
         match socket.read() {
             Ok(Message::Text(text)) => {
@@ -827,6 +937,9 @@ fn send_on(open: &Open, args: &[Value]) -> Result<Value, String> {
             } else {
                 Outgoing::Text(data)
             };
+            if message.charge() > MAX_WS_SEND_MESSAGE_BYTES + WS_MESSAGE_OVERHEAD {
+                return Err(WS_MESSAGE_TOO_BIG.to_owned());
+            }
             let len = message.charge();
             queued
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
@@ -1094,9 +1207,10 @@ mod tests {
                 ready: Arc::new(AtomicBool::new(true)),
             })
             .unwrap();
-        let chunk = "x".repeat(MAX_WS_SEND_QUEUE_BYTES / 2 - WS_MESSAGE_OVERHEAD);
-        send_on(&open, &[json!(id), json!(chunk)]).unwrap();
-        send_on(&open, &[json!(id), json!(chunk)]).unwrap();
+        let chunk = "x".repeat(MAX_WS_SEND_MESSAGE_BYTES - WS_MESSAGE_OVERHEAD);
+        for _ in 0..MAX_WS_SEND_QUEUE_BYTES / MAX_WS_SEND_MESSAGE_BYTES {
+            send_on(&open, &[json!(id), json!(chunk)]).unwrap();
+        }
         assert_eq!(queued.load(Ordering::Acquire), MAX_WS_SEND_QUEUE_BYTES);
         let overflow = send_on(&open, &[json!(id), json!("y")]);
         assert!(overflow.is_err(), "exceeding send queue cap must reject");
@@ -1104,6 +1218,158 @@ mod tests {
         let first = incoming.recv().unwrap();
         queued.fetch_sub(first.charge(), Ordering::AcqRel);
         send_on(&open, &[json!(id), json!("y")]).unwrap();
+    }
+
+    #[test]
+    fn an_oversized_websocket_message_is_refused_without_closing_the_socket() {
+        const {
+            assert!(
+                MAX_WS_SEND_MESSAGE_BYTES + WS_MESSAGE_OVERHEAD + 14 < MAX_WS_WRITE_BUFFER_BYTES
+            );
+        }
+        let open = Open::default();
+        let (outgoing, incoming) = channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let id = open
+            .add(Handle::Socket {
+                outgoing,
+                queued: Arc::clone(&queued),
+                control: Arc::default(),
+                ready: Arc::new(AtomicBool::new(true)),
+            })
+            .unwrap();
+        let too_big = "x".repeat(MAX_WS_SEND_MESSAGE_BYTES + 1);
+        assert_eq!(
+            send_on(&open, &[json!(id), json!(too_big)]),
+            Err(WS_MESSAGE_TOO_BIG.to_owned())
+        );
+        let too_big_binary =
+            base64::engine::general_purpose::STANDARD
+                .encode(vec![0u8; MAX_WS_SEND_MESSAGE_BYTES + 1]);
+        assert_eq!(
+            send_on(
+                &open,
+                &[json!(id), json!(too_big_binary), json!({ "binary": true })]
+            ),
+            Err(WS_MESSAGE_TOO_BIG.to_owned())
+        );
+        assert_eq!(queued.load(Ordering::Acquire), 0, "nothing was reserved");
+        assert!(incoming.try_recv().is_err(), "nothing was queued");
+        assert!(open.holds(id), "the socket stays open");
+        let largest = "x".repeat(MAX_WS_SEND_MESSAGE_BYTES);
+        send_on(&open, &[json!(id), json!(largest)]).unwrap();
+        assert!(
+            matches!(incoming.try_recv(), Ok(Outgoing::Text(text)) if text.len() == MAX_WS_SEND_MESSAGE_BYTES)
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct Gate {
+        open: Arc<AtomicBool>,
+        written: Arc<AtomicUsize>,
+    }
+
+    impl Read for Gate {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    impl Write for Gate {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.open.load(Ordering::Acquire) {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            self.written.fetch_add(buf.len(), Ordering::AcqRel);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.open.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_write_buffer_is_backpressure_and_never_closes_the_socket() {
+        let gate = Gate::default();
+        let mut socket = tungstenite::WebSocket::from_raw_socket(
+            gate.clone(),
+            tungstenite::protocol::Role::Client,
+            Some(socket_config()),
+        );
+        let (outgoing, incoming) = channel();
+        let queued = AtomicUsize::new(0);
+        let message = "x".repeat(MAX_WS_SEND_MESSAGE_BYTES);
+        let charge = Outgoing::Text(message.clone()).charge();
+        for _ in 0..3 {
+            outgoing.send(Outgoing::Text(message.clone())).unwrap();
+            queued.fetch_add(charge, Ordering::AcqRel);
+        }
+        let mut pending: Pending = None;
+        assert_eq!(
+            send_outgoing(&mut socket, 7, &incoming, &queued, &mut pending),
+            None,
+            "a full write buffer waits instead of closing"
+        );
+        assert!(pending.is_some(), "the message that didn't fit is kept");
+        assert!(
+            queued.load(Ordering::Acquire) >= charge,
+            "a message still waiting keeps its place in the send budget"
+        );
+        gate.open.store(true, Ordering::Release);
+        for _ in 0..4 {
+            assert_eq!(
+                send_outgoing(&mut socket, 7, &incoming, &queued, &mut pending),
+                None
+            );
+        }
+        assert!(pending.is_none());
+        assert_eq!(queued.load(Ordering::Acquire), 0);
+        socket.flush().unwrap();
+        assert!(gate.written.load(Ordering::Acquire) >= 3 * MAX_WS_SEND_MESSAGE_BYTES);
+        drop(outgoing);
+        assert_eq!(
+            send_outgoing(&mut socket, 7, &incoming, &queued, &mut pending),
+            Some(json!({ "id": 7, "code": 1000 }))
+        );
+    }
+
+    #[test]
+    fn a_canceled_websocket_stops_resolving_and_dialing_at_once() {
+        let started = std::time::Instant::now();
+        let deadline = started + HANDSHAKE_TIMEOUT;
+        assert_eq!(
+            resolve("example.invalid", 80, deadline, &|| true)
+                .err()
+                .as_deref(),
+            Some(WS_CLOSED)
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(
+            dial("127.0.0.1", port, deadline, &|| true).err().as_deref(),
+            Some(WS_CLOSED)
+        );
+        let flip = Arc::new(AtomicBool::new(false));
+        let flipper = Arc::clone(&flip);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            flipper.store(true, Ordering::Release);
+        });
+        let canceled = || flip.load(Ordering::Acquire);
+        let dialing = std::time::Instant::now();
+        let blackholed = dial("10.255.255.1", 9, dialing + CONNECT_TIMEOUT, &canceled);
+        assert!(blackholed.is_err());
+        assert!(
+            dialing.elapsed() < Duration::from_secs(2),
+            "dialing kept going for {:?} after it was canceled",
+            dialing.elapsed()
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

@@ -51,6 +51,22 @@ fn listed(root: &Path) -> Vec<String> {
     names
 }
 
+pub fn load(dir: &Path, name: &str) -> Option<Result<ManifestV3, Vec<String>>> {
+    let text = read_manifest_text(dir)?;
+    if !declares_v3(&text) {
+        return None;
+    }
+    Some(parse(&text).and_then(|manifest| {
+        if manifest.id == name {
+            Ok(manifest)
+        } else {
+            Err(vec![format!(
+                "{MANIFEST_FILE}: id must be {name}, the folder's name"
+            )])
+        }
+    }))
+}
+
 pub fn discover(roots: &[(PathBuf, Source)]) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     for (root, source) in roots {
@@ -62,21 +78,9 @@ pub fn discover(roots: &[(PathBuf, Source)]) -> Vec<Found> {
                 continue;
             }
             let dir = root.join(&name);
-            let Some(text) = read_manifest_text(&dir) else {
+            let Some(manifest) = load(&dir, &name) else {
                 continue;
             };
-            if !declares_v3(&text) {
-                continue;
-            }
-            let manifest = parse(&text).and_then(|manifest| {
-                if manifest.id == name {
-                    Ok(manifest)
-                } else {
-                    Err(vec![format!(
-                        "{MANIFEST_FILE}: id must be {name}, the folder's name"
-                    )])
-                }
-            });
             out.push(Found {
                 id: name,
                 dir,

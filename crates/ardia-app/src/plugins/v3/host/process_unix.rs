@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 pub const PATH_SEPARATOR: char = ':';
-pub const EXTENSIONS: &[&str] = &[""];
+
+pub fn extensions(_command: &str) -> Vec<String> {
+    vec![String::new()]
+}
 pub const LOGIN_PATH_TIMEOUT: Duration = Duration::from_secs(3);
 pub const PIPE_POLL: Duration = Duration::from_millis(25);
 pub const STDIN_CHUNK: usize = 512;

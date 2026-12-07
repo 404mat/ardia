@@ -7,19 +7,59 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
-use windows_sys::Win32::System::IO::CancelIoEx;
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::JobObjects as job;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread,
-    THREAD_SUSPEND_RESUME,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateEventW, INFINITE,
+    OpenThread, ResumeThread, SetEvent, THREAD_SUSPEND_RESUME, WaitForMultipleObjects,
 };
 
 pub const PATH_SEPARATOR: char = ';';
-pub const EXTENSIONS: &[&str] = &["", ".exe", ".cmd", ".bat", ".com"];
+pub const LAUNCHABLE: &[&str] = &[".com", ".exe", ".bat", ".cmd"];
+pub const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+
+pub fn launchable_extensions(pathext: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for listed in pathext.split(';').map(str::trim) {
+        let lower = listed.to_ascii_lowercase();
+        if LAUNCHABLE.contains(&lower.as_str()) && !found.contains(&lower) {
+            found.push(lower);
+        }
+    }
+    if found.is_empty() {
+        return LAUNCHABLE.iter().map(|ext| (*ext).to_owned()).collect();
+    }
+    found
+}
+
+pub fn extensions_for(command: &str, pathext: &str) -> Vec<String> {
+    let launchable = launchable_extensions(pathext);
+    let named = Path::new(command)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            launchable
+                .iter()
+                .any(|known| known[1..].eq_ignore_ascii_case(ext))
+        });
+    if named {
+        vec![String::new()]
+    } else {
+        launchable
+    }
+}
+
+pub fn extensions(command: &str) -> Vec<String> {
+    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_PATHEXT.to_owned());
+    extensions_for(command, &pathext)
+}
 
 pub struct Launch<'a> {
     pub program: &'a Path,
@@ -91,13 +131,32 @@ impl Drop for Tree {
     }
 }
 
-#[derive(Clone, Default)]
+fn manual_event() -> std::io::Result<OwnedHandle> {
+    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    if event.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedHandle::from_raw_handle(event) })
+}
+
+#[derive(Clone)]
 pub struct StdinWaker {
     live: Arc<Mutex<Option<usize>>>,
+    closing: Arc<OwnedHandle>,
 }
 
 impl StdinWaker {
+    fn new() -> std::io::Result<Self> {
+        Ok(StdinWaker {
+            live: Arc::default(),
+            closing: Arc::new(manual_event()?),
+        })
+    }
+
     pub fn wake(&self) {
+        unsafe {
+            SetEvent(self.closing.as_raw_handle());
+        }
         let live = self.live.lock();
         if let Some(handle) = *live {
             unsafe {
@@ -107,20 +166,71 @@ impl StdinWaker {
     }
 }
 
+fn write_until_closed(
+    pipe: RawHandle,
+    done: RawHandle,
+    closing: RawHandle,
+    buf: &[u8],
+) -> std::io::Result<usize> {
+    let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+    let mut overlapped = OVERLAPPED {
+        hEvent: done,
+        ..OVERLAPPED::default()
+    };
+    let started = unsafe {
+        WriteFile(
+            pipe,
+            buf.as_ptr(),
+            len,
+            std::ptr::null_mut(),
+            &raw mut overlapped,
+        )
+    };
+    if started == 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+            return Err(error);
+        }
+    }
+    let waits = [done, closing];
+    let woke = unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, INFINITE) };
+    if woke != WAIT_OBJECT_0 {
+        unsafe {
+            CancelIoEx(pipe, &raw const overlapped);
+        }
+    }
+    let mut written = 0u32;
+    let finished = unsafe { GetOverlappedResult(pipe, &raw const overlapped, &mut written, 1) };
+    if finished == 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "its stdin was closed",
+            ));
+        }
+        return Err(error);
+    }
+    Ok(written as usize)
+}
+
 struct CancellableStdin {
     pipe: Option<ChildStdin>,
+    done: OwnedHandle,
     closed: Arc<AtomicBool>,
     waker: StdinWaker,
 }
 
 impl CancellableStdin {
-    fn new(pipe: ChildStdin, closed: Arc<AtomicBool>, waker: StdinWaker) -> Self {
+    fn new(pipe: ChildStdin, closed: Arc<AtomicBool>, waker: StdinWaker) -> std::io::Result<Self> {
+        let done = manual_event()?;
         *waker.live.lock() = Some(pipe.as_raw_handle() as usize);
-        CancellableStdin {
+        Ok(CancellableStdin {
             pipe: Some(pipe),
+            done,
             closed,
             waker,
-        }
+        })
     }
 
     fn pipe(&mut self) -> std::io::Result<&mut ChildStdin> {
@@ -138,7 +248,10 @@ impl CancellableStdin {
 
 impl Write for CancellableStdin {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.pipe()?.write(buf)
+        let done = self.done.as_raw_handle();
+        let closing = self.waker.closing.as_raw_handle();
+        let pipe = self.pipe()?.as_raw_handle();
+        write_until_closed(pipe, done, closing, buf)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -257,14 +370,27 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
         return Err("couldn't resume it".into());
     }
     let stdin_closed = Arc::new(AtomicBool::new(false));
-    let stdin_waker = StdinWaker::default();
-    let stdin = child.stdin.take().map(|pipe| {
-        Box::new(CancellableStdin::new(
-            pipe,
-            Arc::clone(&stdin_closed),
-            stdin_waker.clone(),
-        )) as Box<dyn Write + Send>
+    let prepared = StdinWaker::new().and_then(|waker| {
+        let stdin = match child.stdin.take() {
+            Some(pipe) => Some(Box::new(CancellableStdin::new(
+                pipe,
+                Arc::clone(&stdin_closed),
+                waker.clone(),
+            )?) as Box<dyn Write + Send>),
+            None => None,
+        };
+        Ok((waker, stdin))
     });
+    let (stdin_waker, stdin) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            unsafe {
+                job::TerminateJobObject(tree_job.as_raw_handle(), 1);
+            }
+            let _ = child.wait();
+            return Err(format!("couldn't set up its stdin ({error})"));
+        }
+    };
     let stdout: Box<dyn Read + Send> = match child.stdout.take() {
         Some(pipe) => Box::new(pipe),
         None => Box::new(std::io::empty()),
@@ -300,6 +426,55 @@ pub fn login_path() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pathext_decides_which_extensions_windows_can_launch() {
+        assert_eq!(
+            launchable_extensions(".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC"),
+            vec![".com", ".exe", ".bat", ".cmd"]
+        );
+        assert_eq!(
+            launchable_extensions(".CMD;.EXE;.cmd"),
+            vec![".cmd", ".exe"]
+        );
+        assert_eq!(
+            launchable_extensions(""),
+            vec![".com", ".exe", ".bat", ".cmd"]
+        );
+        assert_eq!(extensions_for("tool.cmd", DEFAULT_PATHEXT), vec![""]);
+        assert_eq!(extensions_for("Node.EXE", DEFAULT_PATHEXT), vec![""]);
+        assert_eq!(
+            extensions_for("tool", DEFAULT_PATHEXT),
+            vec![".com", ".exe", ".bat", ".cmd"]
+        );
+        assert_eq!(
+            extensions_for("tool.v2", DEFAULT_PATHEXT),
+            vec![".com", ".exe", ".bat", ".cmd"]
+        );
+    }
+
+    #[test]
+    fn an_npm_shim_folder_resolves_to_the_cmd_and_never_the_shell_script() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("tool"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.path().join("tool.cmd"), "@echo off\r\n").unwrap();
+        std::fs::write(dir.path().join("only"), "#!/bin/sh\n").unwrap();
+        let path = dir.path().to_string_lossy().into_owned();
+        assert_eq!(
+            super::super::resolve_program("tool", &path, None),
+            Some(dir.path().join("tool.cmd"))
+        );
+        assert_eq!(
+            super::super::resolve_program("tool.cmd", &path, None),
+            Some(dir.path().join("tool.cmd"))
+        );
+        assert_eq!(super::super::resolve_program("only", &path, None), None);
+        let explicit = dir.path().join("tool");
+        assert_eq!(
+            super::super::resolve_program(&explicit.to_string_lossy(), &path, None),
+            Some(dir.path().join("tool.cmd"))
+        );
+    }
 
     #[test]
     fn killing_the_job_ends_the_child_and_its_children() {

@@ -117,14 +117,14 @@ class CliSession : public content::WebContentsObserver {
   CliSession(int id,
              std::string owner,
              bool full,
-             bool local_files,
+             bool allow_file_pages,
              content::WebContents* contents,
              std::unique_ptr<CdpSession> cdp)
       : content::WebContentsObserver(contents),
         id_(id),
         owner_(std::move(owner)),
         full_(full),
-        local_files_(local_files),
+        allow_file_pages_(allow_file_pages),
         cdp_(std::move(cdp)) {
     cdp_->SetEventSink(base::BindRepeating(&CliSession::Event,
                                            weak_factory_.GetWeakPtr()));
@@ -166,7 +166,7 @@ class CliSession : public content::WebContentsObserver {
       return PolicyChanged();
     }
     if (reached_local_file_ ||
-        (!local_files_ && CliShowsLocalFile(contents))) {
+        (!allow_file_pages_ && CliShowsLocalFile(contents))) {
       out.Error(kLocalFileTab);
       return ReachedLocalFile();
     }
@@ -199,13 +199,13 @@ class CliSession : public content::WebContentsObserver {
 
   void ReadyToCommitNavigation(
       content::NavigationHandle* navigation) override {
-    if (!local_files_ && navigation->GetURL().SchemeIsFile()) {
+    if (!allow_file_pages_ && navigation->GetURL().SchemeIsFile()) {
       ReachedLocalFile();
     }
   }
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
-    if (!local_files_ && navigation->HasCommitted() &&
+    if (!allow_file_pages_ && navigation->HasCommitted() &&
         navigation->GetURL().SchemeIsFile()) {
       ReachedLocalFile();
     }
@@ -331,7 +331,7 @@ class CliSession : public content::WebContentsObserver {
   int id_;
   std::string owner_;
   bool full_;
-  bool local_files_;
+  bool allow_file_pages_;
   bool reached_local_file_ = false;
   std::unique_ptr<CdpSession> cdp_;
   base::ScopedClosureRunner drawing_;
@@ -410,13 +410,14 @@ AC_ARGS_CALL(ac_cli_devtools_open) {
     return out.Error("scope must be full or inspect");
   }
   const bool full = scope == "full";
-  const bool local_files =
-      full && call.args().FindBool("localFiles").value_or(true);
+  const bool allow_file_pages =
+      call.args().FindBool("localFiles").value_or(true);
+  const bool local_files = full && allow_file_pages;
   if (std::optional<std::string> refused = ardia::CliTabRefusal(contents)) {
     ++ardia::CliCounts().sessions_refused;
     return out.Error(*refused);
   }
-  if (!local_files && ardia::CliShowsLocalFile(contents)) {
+  if (!allow_file_pages && ardia::CliShowsLocalFile(contents)) {
     ++ardia::CliCounts().sessions_refused;
     return out.Error(ardia::kLocalFileTab);
   }
@@ -435,6 +436,7 @@ AC_ARGS_CALL(ac_cli_devtools_open) {
   std::unique_ptr<ardia::CdpSession> cdp = ardia::CdpSession::Attach(
       contents,
       ardia::CdpAccess{.local_files = local_files,
+                       .allow_file_pages = allow_file_pages,
                        .max_event_bytes = full ? ardia::kMaxSocketEventBytes
                                                : ardia::kMaxInspectEventBytes,
                        .max_reply_bytes = full ? ardia::kMaxSocketEventBytes
@@ -447,8 +449,9 @@ AC_ARGS_CALL(ac_cli_devtools_open) {
   static int last = 0;
   const int id = ++last;
   ardia::Sessions().emplace(
-      id, std::make_unique<ardia::CliSession>(id, owner, full, local_files,
-                                              contents, std::move(cdp)));
+      id, std::make_unique<ardia::CliSession>(id, owner, full,
+                                              allow_file_pages, contents,
+                                              std::move(cdp)));
   ++ardia::CliCounts().sessions_opened;
   out.Send(base::DictValue()
                .Set("session", id)

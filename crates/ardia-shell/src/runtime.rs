@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
@@ -627,7 +627,8 @@ impl ShellRuntime {
                     cache: StyleCache::new(palette),
                     stats: worker_stats,
                     pending_events: worker_pending,
-                    pending_render: BTreeSet::new(),
+                    pending_render: BTreeMap::new(),
+                    turn_stamp: None,
                     barriers: Vec::new(),
                     epoch: 0,
                     generation_floor: 0,
@@ -819,7 +820,8 @@ struct Worker {
     cache: StyleCache,
     stats: Arc<RuntimeStats>,
     pending_events: Arc<AtomicUsize>,
-    pending_render: BTreeSet<ViewId>,
+    pending_render: BTreeMap<ViewId, DispatchStamp>,
+    turn_stamp: DispatchStamp,
     barriers: Vec<SyncSender<()>>,
     epoch: Epoch,
     generation_floor: u64,
@@ -916,17 +918,27 @@ fn sum_scroll(earlier: &str, later: &str) -> Option<String> {
 
 impl Worker {
     fn deliver(&mut self, stamp: &DispatchStamp, work: impl FnOnce(&mut Self) -> bool) -> bool {
-        let Some(carry) = self.carry.clone() else {
-            return work(self);
-        };
-        let mut work = Some(work);
-        let mut outcome = true;
-        (carry.deliver)(stamp, &mut || {
-            if let Some(work) = work.take() {
-                outcome = work(&mut *self);
+        let outer = std::mem::replace(&mut self.turn_stamp, stamp.clone());
+        let outcome = match self.carry.clone() {
+            None => work(self),
+            Some(carry) => {
+                let mut work = Some(work);
+                let mut outcome = true;
+                (carry.deliver)(stamp, &mut || {
+                    if let Some(work) = work.take() {
+                        outcome = work(&mut *self);
+                    }
+                });
+                outcome
             }
-        });
+        };
+        self.turn_stamp = outer;
         outcome
+    }
+
+    fn mark_dirty(&mut self, view: ViewId) {
+        let stamp = self.turn_stamp.clone();
+        self.pending_render.entry(view).or_insert(stamp);
     }
 
     fn run(mut self, rx: Receiver<Queued>) {
@@ -956,10 +968,7 @@ impl Worker {
                 if let Some(previous) = last.take()
                     && previous != stamp
                 {
-                    self.deliver(&previous, |worker| {
-                        worker.after_turn();
-                        true
-                    });
+                    self.after_turn(&previous);
                 }
                 running = self.deliver(&stamp, |worker| worker.handle(message));
                 drop(held);
@@ -968,10 +977,7 @@ impl Worker {
                     break;
                 }
             }
-            self.deliver(&last.flatten(), |worker| {
-                worker.after_turn();
-                true
-            });
+            self.after_turn(&last.flatten());
             for barrier in self.barriers.drain(..) {
                 let _ = barrier.send(());
             }
@@ -1130,7 +1136,9 @@ impl Worker {
                     .filter(|(_, record)| record.mounted && !record.failed)
                     .map(|(view, _)| *view)
                     .collect();
-                self.pending_render.extend(live);
+                for view in live {
+                    self.mark_dirty(view);
+                }
             }
             WorkerMsg::Barrier(reply) => self.barriers.push(reply),
             WorkerMsg::Shutdown => return false,
@@ -1161,7 +1169,7 @@ impl Worker {
                     record.mounted = true;
                     record.failed = false;
                 }
-                self.pending_render.insert(view);
+                self.mark_dirty(view);
                 None
             }
             Err(error) => {
@@ -1191,18 +1199,32 @@ impl Worker {
         }
     }
 
-    fn after_turn(&mut self) {
+    fn after_turn(&mut self, turn: &DispatchStamp) {
+        self.deliver(turn, |worker| {
+            worker.collect_dirty();
+            true
+        });
         for _ in 0..MAX_CASCADE_RENDERS {
-            self.collect_dirty();
             if self.pending_render.is_empty() {
                 return;
             }
-            let pending = std::mem::take(&mut self.pending_render);
-            for view in pending {
-                self.render_commit(view);
+            let mut groups: Vec<(DispatchStamp, Vec<ViewId>)> = Vec::new();
+            for (view, stamp) in std::mem::take(&mut self.pending_render) {
+                match groups.iter_mut().find(|(known, _)| *known == stamp) {
+                    Some((_, views)) => views.push(view),
+                    None => groups.push((stamp, vec![view])),
+                }
+            }
+            for (stamp, views) in groups {
+                self.deliver(&stamp, |worker| {
+                    for view in views {
+                        worker.render_commit(view);
+                    }
+                    worker.collect_dirty();
+                    true
+                });
             }
         }
-        self.collect_dirty();
         if !self.pending_render.is_empty() {
             log::warn!(
                 target: "ardia_shell",
@@ -1217,11 +1239,13 @@ impl Worker {
             return;
         };
         match engine.take_dirty() {
-            Ok(dirty) => self.pending_render.extend(
-                dirty
-                    .into_iter()
-                    .filter(|view| self.views.contains_key(view)),
-            ),
+            Ok(dirty) => {
+                for view in dirty {
+                    if self.views.contains_key(&view) {
+                        self.mark_dirty(view);
+                    }
+                }
+            }
             Err(error) => self.fail_all(error),
         }
     }

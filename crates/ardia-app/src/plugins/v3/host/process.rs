@@ -63,7 +63,10 @@ pub mod os {
     }
 
     pub const PATH_SEPARATOR: char = ':';
-    pub const EXTENSIONS: &[&str] = &[""];
+
+    pub fn extensions(_command: &str) -> Vec<String> {
+        vec![String::new()]
+    }
 }
 
 use std::collections::HashMap;
@@ -88,6 +91,8 @@ pub const MAX_ENV: usize = 256;
 pub const CHUNK_BYTES: usize = 64 * 1024;
 pub const TERMINATE_GRACE: Duration = Duration::from_millis(1500);
 pub const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+pub const PTY_STDIN: &str =
+    "closeStdin isn't supported on PTY processes; write \\u0004 or kill the process";
 pub const SUBPROCESSES_OFF: &str =
     "Subprocesses are off for this plugin. Turn them on in Settings › Plugins.";
 
@@ -130,21 +135,20 @@ pub fn resolve_program(command: &str, path: &str, cwd: Option<&Path>) -> Option<
             Some(cwd) if given.is_relative() => cwd.join(given),
             _ => given,
         };
-        return os::EXTENSIONS
+        return os::extensions(command)
             .iter()
             .map(|extension| {
-                if extension.is_empty() {
-                    full.clone()
-                } else {
-                    full.with_extension(extension.trim_start_matches('.'))
-                }
+                let mut named = full.clone().into_os_string();
+                named.push(extension);
+                PathBuf::from(named)
             })
             .find(|candidate| os::is_executable(candidate));
     }
+    let extensions = os::extensions(command);
     path.split(os::PATH_SEPARATOR)
         .filter(|dir| !dir.is_empty())
         .flat_map(|dir| {
-            os::EXTENSIONS
+            extensions
                 .iter()
                 .map(move |extension| Path::new(dir).join(format!("{command}{extension}")))
         })
@@ -161,6 +165,7 @@ struct Proc {
     stdin: Mutex<StdinPipe>,
     stdin_closed: Arc<AtomicBool>,
     stdin_waker: os::StdinWaker,
+    pty: bool,
     ended: Mutex<bool>,
     ending: Condvar,
 }
@@ -395,6 +400,7 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
         stdin: Mutex::new(spawned.stdin),
         stdin_closed: spawned.stdin_closed,
         stdin_waker: spawned.stdin_waker,
+        pty: request.pty.is_some(),
         ended: Mutex::new(false),
         ending: Condvar::new(),
     });
@@ -453,6 +459,7 @@ fn close_stdin_of(table: &Table, args: &[Value]) -> Result<Value, String> {
     let id = number_arg(args, 0, "id")?;
     let proc = table.live.lock().get(&id).cloned();
     match proc {
+        Some(proc) if proc.pty => Err(PTY_STDIN.into()),
         Some(proc) => Ok(Value::Bool(proc.close_stdin())),
         None if id > 0 && id <= table.next.load(Ordering::Acquire) => Ok(Value::Bool(false)),
         None => Err(format!("there's no running process {id}")),
@@ -616,6 +623,7 @@ mod tests {
             stdin: Mutex::new(spawned.stdin),
             stdin_closed: spawned.stdin_closed,
             stdin_waker: spawned.stdin_waker,
+            pty: false,
             ended: Mutex::new(false),
             ending: Condvar::new(),
         });
@@ -664,6 +672,7 @@ mod tests {
             stdin: Mutex::new(spawned.stdin),
             stdin_closed: spawned.stdin_closed,
             stdin_waker: spawned.stdin_waker,
+            pty: false,
             ended: Mutex::new(false),
             ending: Condvar::new(),
         });
@@ -697,6 +706,10 @@ mod tests {
     }
 
     fn adopt(spawned: os::Spawned) -> Arc<Proc> {
+        adopt_as(spawned, false)
+    }
+
+    fn adopt_as(spawned: os::Spawned, pty: bool) -> Arc<Proc> {
         Arc::new(Proc {
             id: 1,
             pid: spawned.pid,
@@ -705,6 +718,7 @@ mod tests {
             stdin: Mutex::new(spawned.stdin),
             stdin_closed: spawned.stdin_closed,
             stdin_waker: spawned.stdin_waker,
+            pty,
             ended: Mutex::new(false),
             ending: Condvar::new(),
         })
@@ -812,6 +826,65 @@ mod tests {
             started.elapsed()
         );
         assert!(proc.stdin.lock().is_none(), "the pipe is dropped");
+        proc.tree.kill();
+        proc.tree.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_stdin_on_a_pty_process_says_it_cannot_send_eof() {
+        let proc = adopt_as(
+            os::spawn(&os::Launch {
+                program: Path::new("/bin/sh"),
+                args: &["-c".to_owned(), "sleep 30".to_owned()],
+                cwd: None,
+                env: &[],
+                pty: Some((80, 24)),
+            })
+            .expect("sh starts"),
+            true,
+        );
+        let table = Table::default();
+        table.next.store(1, Ordering::Release);
+        table.live.lock().insert(1, Arc::clone(&proc));
+        let refused = close_stdin_of(&table, &[json!(1)]);
+        assert_eq!(refused, Err(PTY_STDIN.to_owned()));
+        assert!(
+            !proc.stdin_closed.load(Ordering::SeqCst),
+            "the PTY's input stays open for a \\u0004 write"
+        );
+        proc.tree.kill();
+        proc.tree.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_write_that_starts_after_the_close_signal_still_gives_up() {
+        let comspec =
+            std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+        let proc = adopt(
+            os::spawn(&os::Launch {
+                program: Path::new(&comspec),
+                args: &["/C".to_owned(), "ping -n 30 127.0.0.1 > NUL".to_owned()],
+                cwd: None,
+                env: &[],
+                pty: None,
+            })
+            .expect("cmd starts"),
+        );
+        proc.stdin_waker.wake();
+        let started = Instant::now();
+        let written = {
+            let mut stdin = proc.stdin.lock();
+            let pipe = stdin.as_mut().expect("the pipe is still held");
+            pipe.write_all(&vec![b'x'; 4 * 1024 * 1024])
+        };
+        assert!(written.is_err(), "{written:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "a write racing past the closed check gave up after {:?}",
+            started.elapsed()
+        );
         proc.tree.kill();
         proc.tree.wait();
     }

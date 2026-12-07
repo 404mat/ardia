@@ -228,6 +228,7 @@ fn plugin_key_interceptor(
         }
         let stroke = crate::keybindings::plugins::Stroke::from_keystroke(&event.keystroke);
         if crate::keybindings::plugins::dispatch_live_in(
+            Some(me),
             stroke,
             crate::sidebar::motion_clock::now(),
             crate::chrome_slots::private_window(window_id.as_str()),
@@ -403,6 +404,11 @@ impl BrowserWindowView {
                 this.sync_theme_key_look(window, cx)
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                crate::keybindings::plugins::note_window_activation(
+                    window.window_handle().window_id(),
+                    window.is_window_active(),
+                    cx,
+                );
                 if !window.is_window_active()
                     && crate::sidebar::tab_switcher::is_open(this.window_id.as_str())
                 {

@@ -107,6 +107,29 @@ pub fn plugin_open_args(chrome_tab: i32, owner: &str) -> Value {
     json!({ "tab": chrome_tab, "owner": owner, "scope": "full", "localFiles": false })
 }
 
+pub const FILE_ACCESS_UNCONFIRMED: &str =
+    "this Ardia engine build can't open a file-free DevTools session";
+
+pub fn shape_opened(
+    opened: &Value,
+    profile: String,
+    close: impl FnOnce(i64),
+) -> Result<Value, String> {
+    let session = opened.get("session").and_then(Value::as_i64).unwrap_or(0);
+    if session == 0 {
+        return Err("the DevTools session didn't open".into());
+    }
+    if opened.get("localFiles").and_then(Value::as_bool) != Some(false) {
+        close(session);
+        return Err(FILE_ACCESS_UNCONFIRMED.into());
+    }
+    Ok(json!({
+        "session": session,
+        "targetId": opened.get("targetId").cloned().unwrap_or(Value::Null),
+        "profile": profile,
+    }))
+}
+
 fn control_failure(error: crate::ipc::ControlError) -> String {
     format!("{}: {}", error.code, error.message)
 }
@@ -124,6 +147,14 @@ fn answer_control(c: &AppCoordinator, method: &str, params: Value, done: Done) {
         .and_then(|()| entry.checked(&params))
     {
         return done(Err(control_failure(problem)));
+    }
+    if crate::control_ops::tab_engine::plugin_reads_page(method) {
+        return crate::control_ops::tab_engine::read_page_for_plugin(
+            c,
+            method,
+            params,
+            Box::new(move |answer| done(answer.map_err(control_failure))),
+        );
     }
     later(
         c,
@@ -181,21 +212,24 @@ impl V3Env for CoordinatorV3Env {
                 };
                 let profile = target.profile.clone();
                 let args = plugin_open_args(target.chrome_tab, &owner);
+                let closer = c.engine();
                 engine_reply(
                     c,
                     "ac_cli_devtools_open",
                     target.profile,
                     args,
                     move |opened| {
-                        let session = opened.get("session").and_then(Value::as_i64).unwrap_or(0);
-                        if session == 0 {
-                            return Err("the DevTools session didn't open".into());
-                        }
-                        Ok(json!({
-                            "session": session,
-                            "targetId": opened.get("targetId").cloned().unwrap_or(Value::Null),
-                            "profile": profile,
-                        }))
+                        let close_profile = profile.clone();
+                        shape_opened(&opened, profile, move |session| {
+                            let close = json!({ "session": session, "owner": owner });
+                            if let Some(engine) = closer {
+                                drop(engine.call_service(
+                                    "ac_cli_devtools_close",
+                                    &close_profile,
+                                    &close.to_string(),
+                                ));
+                            }
+                        })
                     },
                     done,
                 );
@@ -286,6 +320,38 @@ mod tests {
 
     fn tab(profile: ProfileId, url: &str) -> Tab {
         Tab::new(TabId::new("t1"), WindowId::new("w1"), profile, url, 0)
+    }
+
+    #[test]
+    fn an_engine_that_does_not_confirm_a_file_free_session_has_it_closed() {
+        for reply in [
+            json!({ "session": 7, "targetId": "t" }),
+            json!({ "session": 7, "targetId": "t", "localFiles": true }),
+            json!({ "session": 7, "targetId": "t", "localFiles": "false" }),
+        ] {
+            let mut closed = None;
+            let shaped = shape_opened(&reply, "p".into(), |session| closed = Some(session));
+            assert_eq!(shaped, Err(FILE_ACCESS_UNCONFIRMED.to_owned()), "{reply}");
+            assert_eq!(
+                closed,
+                Some(7),
+                "the unconfirmed session is closed: {reply}"
+            );
+        }
+        let mut closed = None;
+        let shaped = shape_opened(
+            &json!({ "session": 7, "targetId": "t", "localFiles": false }),
+            "p".into(),
+            |session| closed = Some(session),
+        );
+        assert_eq!(
+            shaped,
+            Ok(json!({ "session": 7, "targetId": "t", "profile": "p" }))
+        );
+        assert_eq!(closed, None);
+        let mut closed = None;
+        assert!(shape_opened(&json!({}), "p".into(), |session| closed = Some(session)).is_err());
+        assert_eq!(closed, None);
     }
 
     #[test]

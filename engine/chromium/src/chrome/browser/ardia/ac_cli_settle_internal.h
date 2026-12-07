@@ -31,6 +31,7 @@ struct SettleArgs {
   int max_inflight = 0;
   bool idle = true;
   bool frame = true;
+  bool allow_file_pages = true;
 };
 
 struct SettleSummary {

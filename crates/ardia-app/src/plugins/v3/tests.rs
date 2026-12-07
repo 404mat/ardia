@@ -624,6 +624,35 @@ fn the_tab_stream_reports_opens_updates_activation_and_closes() {
 }
 
 #[test]
+fn renaming_a_profile_updates_the_tabs_that_carry_its_name() {
+    let world = World::new();
+    let first = world.active();
+    let mut watch = TabWatch::default();
+    let snapshot = world.host.store().snapshot();
+    watch.prime(&snapshot, false);
+    let profile = snapshot.tab(first.as_str()).unwrap().profile_id.clone();
+    world
+        .host
+        .store()
+        .dispatch(Action::UpdateProfile {
+            profile,
+            patch: ardia_state::ProfilePatch {
+                name: Some("Renamed Space".into()),
+                ..ardia_state::ProfilePatch::default()
+            },
+        })
+        .unwrap();
+    let events = watch.changes(&world.host.store().snapshot(), false);
+    let renamed = events.iter().find_map(|event| match event {
+        TabEvent::Updated(tab) if tab.id == first.to_string() => Some(tab.clone()),
+        _ => None,
+    });
+    let renamed = renamed.expect("the rename reaches the tab stream");
+    assert_eq!(renamed.profile_name, "Renamed Space");
+    assert_eq!(renamed.to_json()["space"], json!("Renamed Space"));
+}
+
+#[test]
 fn disclosures_gate_root_viewport_and_webview_grants() {
     let world = World::new();
     world.plugin(
@@ -787,6 +816,47 @@ fn an_approval_reviewed_on_an_older_manifest_is_refused_but_off_still_works() {
     );
     world.wait_for_changes(before + 1);
     assert!(!world.manager.is_running("swap"));
+    world.manager.shutdown();
+}
+
+#[test]
+fn an_approval_is_refused_when_plugin_json_changed_on_disk_before_the_cache_refreshed() {
+    let world = World::new();
+    let dir = world.plugin(
+        "sneak",
+        manifest("sneak", json!({ "tabs": true })),
+        &[("main.ts", "")],
+    );
+    let reviewed = world.shown("sneak");
+    std::fs::write(
+        dir.join("plugin.json"),
+        manifest("sneak", json!({ "tabs": true, "clipboard": true })).to_string(),
+    )
+    .unwrap();
+    let before = world.env.changed.load(Ordering::Acquire);
+    assert!(
+        !world
+            .manager
+            .set_toggle("sneak", AccessToggle::Enabled, true, &reviewed),
+        "plugin.json changed on disk, so the cached card the person saw is stale"
+    );
+    world.wait_for_changes(before + 2);
+    assert!(!world.manager.is_running("sneak"));
+    assert!(!world.manager.disclosures()[0].is_on(AccessToggle::Enabled));
+    assert_ne!(
+        world.shown("sneak"),
+        reviewed,
+        "the refused approval refreshes the card from disk"
+    );
+
+    std::fs::write(dir.join("plugin.json"), "{ not json").unwrap();
+    let fresh = world.shown("sneak");
+    assert!(
+        !world
+            .manager
+            .set_toggle("sneak", AccessToggle::Enabled, true, &fresh),
+        "a plugin.json that no longer parses can't be approved"
+    );
     world.manager.shutdown();
 }
 

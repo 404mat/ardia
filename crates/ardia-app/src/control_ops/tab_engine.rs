@@ -24,6 +24,22 @@ const MAX_WHEEL_DELTA: f64 = 10_000.0;
 const MAX_TEXT_LENGTH: usize = 4096;
 const MAX_KEY_LENGTH: usize = 32;
 
+pub const PLUGIN_LOCAL_PAGE: &str =
+    "Plugins can't read a tab showing a file on this computer or a privileged page.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageReader {
+    Anyone,
+    Plugin,
+}
+
+pub fn plugin_refuses_tab(state: &ardia_state::BrowserState, tab: &TabId) -> bool {
+    state.tab(tab.as_str()).is_none_or(|tab| {
+        crate::plugins::v3::env::shows_local_file(&tab.url)
+            || crate::plugins::v3::host::browser::disallowed_url(&tab.url)
+    })
+}
+
 pub struct EngineTab {
     pub tab: TabId,
     pub chrome_tab: i32,
@@ -107,6 +123,12 @@ fn target_tab(
     Ok((target, Serving::new(c, connection, method)))
 }
 
+struct Forward {
+    method: &'static str,
+    engine_call: &'static str,
+    keys: &'static [&'static str],
+}
+
 fn forward(
     c: &AppCoordinator,
     connection: u64,
@@ -114,13 +136,46 @@ fn forward(
     done: Done,
     method: &'static str,
     engine_call: &'static str,
-    keys: &[&str],
+    keys: &'static [&'static str],
 ) {
+    forward_as(
+        c,
+        connection,
+        params,
+        done,
+        Forward {
+            method,
+            engine_call,
+            keys,
+        },
+        PageReader::Anyone,
+    );
+}
+
+fn forward_as(
+    c: &AppCoordinator,
+    connection: u64,
+    params: Value,
+    done: Done,
+    route: Forward,
+    reader: PageReader,
+) {
+    let Forward {
+        method,
+        engine_call,
+        keys,
+    } = route;
     let (target, serving) = match target_tab(c, &params, method, connection) {
         Ok(found) => found,
         Err(problem) => return done(Err(problem)),
     };
     let mut args = Map::new();
+    if reader == PageReader::Plugin {
+        if plugin_refuses_tab(&c.store().snapshot(), &target.tab) {
+            return done(Err(ControlError::new("refused", PLUGIN_LOCAL_PAGE)));
+        }
+        args.insert("allowFilePages".into(), json!(false));
+    }
     args.insert("owner".into(), json!(super::devtools::owner_of(connection)));
     defined(&params, keys, &mut args);
     let tab = target.tab.clone();
@@ -148,41 +203,57 @@ fn point_problem(params: &Value) -> Option<ControlError> {
     })
 }
 
+const SNAPSHOT: Forward = Forward {
+    method: "tabs.snapshot",
+    engine_call: "ac_cli_snapshot",
+    keys: &[
+        "maxRefs",
+        "maxTextBytes",
+        "interactiveOnly",
+        "wholePage",
+        "occlusion",
+    ],
+};
+
+const WAIT_SETTLED: Forward = Forward {
+    method: "tabs.waitSettled",
+    engine_call: "ac_cli_wait_settled",
+    keys: &[
+        "timeoutMs",
+        "quietMs",
+        "longRequestMs",
+        "maxInflight",
+        "idle",
+        "frame",
+    ],
+};
+
 fn snapshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
-    forward(
-        c,
-        connection,
-        params,
-        done,
-        "tabs.snapshot",
-        "ac_cli_snapshot",
-        &[
-            "maxRefs",
-            "maxTextBytes",
-            "interactiveOnly",
-            "wholePage",
-            "occlusion",
-        ],
-    );
+    forward_as(c, connection, params, done, SNAPSHOT, PageReader::Anyone);
 }
 
 fn wait_settled(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
-    forward(
+    forward_as(
         c,
         connection,
         params,
         done,
-        "tabs.waitSettled",
-        "ac_cli_wait_settled",
-        &[
-            "timeoutMs",
-            "quietMs",
-            "longRequestMs",
-            "maxInflight",
-            "idle",
-            "frame",
-        ],
+        WAIT_SETTLED,
+        PageReader::Anyone,
     );
+}
+
+pub fn plugin_reads_page(method: &str) -> bool {
+    method == SNAPSHOT.method || method == WAIT_SETTLED.method
+}
+
+pub fn read_page_for_plugin(c: &AppCoordinator, method: &str, params: Value, done: Done) {
+    let route = if method == WAIT_SETTLED.method {
+        WAIT_SETTLED
+    } else {
+        SNAPSHOT
+    };
+    forward_as(c, 0, params, done, route, PageReader::Plugin);
 }
 
 fn hit_test(c: &AppCoordinator, connection: u64, params: Value, done: Done) {

@@ -272,7 +272,7 @@ pub fn access_items(manifest: &ManifestV3) -> Vec<AccessItem> {
     flagged(
         caps.cdp,
         Blast::Cdp,
-        "DevTools sessions and page contents on tabs",
+        "DevTools sessions: page contents, scripts, cookies and site storage on tabs",
     );
     flagged(caps.tabs, Blast::BrowserTabs, "active tab and tab events");
     flagged(
