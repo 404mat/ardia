@@ -41,6 +41,7 @@ MACOS_HARNESSES = {
         "plugin_offline_page",
         "plugin_page_files",
         "quit_question_attached",
+        "webkit_exit_teardown",
         "webkit_native",
         "webkit_tab_stores",
     ),
