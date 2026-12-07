@@ -1232,13 +1232,14 @@ pub fn pinned_grid(
     let dragged_tile = dragging
         .dragging
         .as_ref()
-        .filter(|_| dragging.kind == Some(DragKind::Tile) && dragging.lifted);
+        .filter(|_| dragging.kind == Some(DragKind::Tile) && dragging.lift.is_lifted());
     let all = folders::tile_cells(tiles);
     let home = dragged_tile.and_then(|id| {
         all.iter()
             .position(|cell| matches!(cell, TileCell::Tab(tab) if &tab.id == id))
     });
-    let dragged_folder = drag::dragged_folder(c.window.id.as_str()).filter(|_| dragging.lifted);
+    let dragged_folder =
+        drag::dragged_folder(c.window.id.as_str()).filter(|_| dragging.lift.is_lifted());
     let home = home.or_else(|| {
         dragged_folder.as_ref().and_then(|id| {
             all.iter().position(
