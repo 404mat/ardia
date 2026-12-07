@@ -208,7 +208,7 @@ def carries_hand_off(engine):
     return False
 
 
-def package(output, app_lib, destination, content_blocker=None, version=None, cli=None, deb=None, appimage=None, update_verify=None, rpm=None, flatpak=None, plugin_host=None, plugin_launcher=None, xz_level=None, fast=False):
+def package(output, app_lib, destination, content_blocker=None, version=None, cli=None, deb=None, appimage=None, update_verify=None, rpm=None, flatpak=None, plugin_host=None, plugin_launcher=None, xz_level=None, fast=False, flatpak_repo=None):
     if version is not None:
         check_version(version)
     if deb is not None:
@@ -223,7 +223,7 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
         if version is None:
             raise ValueError('a package with an .rpm needs --version')
         linux_formats.rpm_version(version)
-    if flatpak is not None:
+    if flatpak is not None or flatpak_repo is not None:
         if version is None:
             raise ValueError('a package with a Flatpak needs --version')
         linux_formats.rpm_version(version)
@@ -250,7 +250,7 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
         raise ValueError(f'{ENGINE_BROWSER_NAME} has no second-launch hand-off, which a browser named {BROWSER_NAME} needs: '
                          "Chromium's singleton only recognises a running browser named chrome")
     runtime_files.check_shared_wayland(output)
-    for path in (destination, deb, appimage, rpm, flatpak):
+    for path in (destination, deb, appimage, rpm, flatpak, flatpak_repo):
         if path is not None and path.exists():
             raise ValueError(f'refusing to overwrite {path}')
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -330,6 +330,8 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
             tasks.append(('rpm', linux_formats.build_rpm, (root, rpm, version, linux_formats.RPM_FAST_PAYLOAD if fast else linux_formats.RPM_PAYLOAD)))
         if flatpak is not None:
             tasks.append(('Flatpak', linux_formats.build_flatpak_from_dir, (root, flatpak, version)))
+        if flatpak_repo is not None:
+            tasks.append(('Flatpak repo', linux_formats.export_flatpak_repo_from_dir, (root, flatpak_repo, version)))
         if len(tasks) == 1:
             timed(*tasks[0])
         else:
@@ -388,6 +390,8 @@ def main():
     parser.add_argument('--without-plugin-launcher', action='store_true', help='build a package with no lib/ardia/ardia-plugin-launcher, where desktop plugins cannot run')
     parser.add_argument('--rpm', type=pathlib.Path, help='also build an .rpm at this path (rpmbuild; needs --version)')
     parser.add_argument('--flatpak', type=pathlib.Path, help='also build a Flatpak bundle at this path (flatpak-builder; needs --version)')
+    parser.add_argument('--flatpak-repo', type=pathlib.Path, help='also build the Flatpak into an OSTree repository at this path, without the single-file bundle\'s '
+                                                                   'slow LZMA compression, for CI install tests (flatpak-builder; needs --version); release.sh never passes it')
     args = parser.parse_args()
     if args.plugin_launcher is None and not args.without_plugin_launcher:
         parser.error('a package needs --plugin-launcher (packages/plugin-broker/plugins.md says how to build it), or --without-plugin-launcher for one that runs no desktop plugins')
@@ -395,9 +399,9 @@ def main():
         parser.error('--plugin-launcher and --without-plugin-launcher contradict each other')
     if args.cli is not None and args.version is None:
         parser.error('--cli needs --version')
-    for flag in ('deb', 'rpm', 'flatpak'):
+    for flag in ('deb', 'rpm', 'flatpak', 'flatpak_repo'):
         if getattr(args, flag) is not None and args.version is None:
-            parser.error(f'--{flag} needs --version')
+            parser.error(f'--{flag.replace("_", "-")} needs --version')
     try:
         blocker = args.content_blocker.resolve() if args.content_blocker else None
         cli = args.cli.resolve() if args.cli else None
@@ -412,8 +416,10 @@ def main():
             print('package.py: no --plugin-launcher, so this package has no lib/ardia/ardia-plugin-launcher and desktop plugins cannot run', file=sys.stderr)
         rpm = args.rpm.resolve() if args.rpm else None
         flatpak = args.flatpak.resolve() if args.flatpak else None
+        flatpak_repo = args.flatpak_repo.resolve() if args.flatpak_repo else None
         print(package(args.out.resolve(), args.app_lib.resolve(), args.destination.resolve(), blocker, args.version, cli, deb, appimage,
-                      update_verify=update_verify, rpm=rpm, flatpak=flatpak, plugin_host=plugin_host, plugin_launcher=plugin_launcher, xz_level=args.xz_level, fast=args.fast))
+                      update_verify=update_verify, rpm=rpm, flatpak=flatpak, plugin_host=plugin_host, plugin_launcher=plugin_launcher, xz_level=args.xz_level, fast=args.fast,
+                      flatpak_repo=flatpak_repo))
     except (ValueError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 

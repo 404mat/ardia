@@ -248,6 +248,21 @@ class LinuxGpuiPackageTests(unittest.TestCase):
                     package.package(engine, app_lib, root / f'{name}.tar.xz', fast=fast)
                     self.assertEqual(write_archive.call_args.args[2], level)
 
+    def test_a_flatpak_repo_is_exported_without_building_the_bundle(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            engine = make_fake_engine(root / 'engine')
+            app_lib = root / 'libardia_app_host.so'
+            app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
+            with mock.patch.object(package, 'write_archive'), \
+                    mock.patch.object(package.linux_formats, 'export_flatpak_repo_from_dir') as export, \
+                    mock.patch.object(package.linux_formats, 'build_flatpak_from_dir') as bundle:
+                package.package(engine, app_lib, root / 'ardia.tar.xz', version='0.3.0', fast=True, flatpak_repo=root / 'flatpak-repo')
+            self.assertEqual(export.call_args.args[1:], (root / 'flatpak-repo', '0.3.0'))
+            bundle.assert_not_called()
+            with self.assertRaisesRegex(ValueError, 'needs --version'):
+                package.package(engine, app_lib, root / 'other.tar.xz', flatpak_repo=root / 'other-repo')
+
 
 if __name__ == '__main__':
     unittest.main()
