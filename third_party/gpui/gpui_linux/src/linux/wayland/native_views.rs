@@ -241,6 +241,29 @@ pub(crate) fn backdrop_rgb(background: Hsla) -> [u32; 3] {
     [channel(color.r), channel(color.g), channel(color.b)]
 }
 
+fn crop_where_uncovered(
+    pages: &[NativeViewFrame],
+    index: usize,
+    window: Option<Bounds<i32>>,
+) -> NativeViewFrame {
+    let placement = pages[index];
+    let beside_another_page = pages
+        .iter()
+        .enumerate()
+        .any(|(other, page)| other != index && page.visible.intersects(&placement.frame));
+    let Some(window) = window else {
+        return placement;
+    };
+    let inside_window = placement.frame.intersect(&window);
+    if beside_another_page || inside_window.size.width <= 0 || inside_window.size.height <= 0 {
+        return placement;
+    }
+    NativeViewFrame {
+        visible: inside_window,
+        ..placement
+    }
+}
+
 fn backdrop_area(visible: impl Iterator<Item = Bounds<i32>>) -> Option<Bounds<i32>> {
     visible.reduce(|area, visible| area.union(&visible))
 }
@@ -266,6 +289,8 @@ pub(crate) struct ResizeWait {
     held: Option<HeldSize>,
     committed: u64,
     unresponsive: bool,
+    synced: bool,
+    live_until: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,7 +337,16 @@ impl ResizeWait {
         next_seq: u64,
         now: std::time::Instant,
     ) -> ResizeStep {
-        if self.unresponsive || shown.is_none_or(|shown| shown == target) {
+        if shown.is_none_or(|shown| shown == target) {
+            self.held = None;
+            return ResizeStep::Present;
+        }
+        if self.live_until.is_some_and(|until| now < until) {
+            self.held = None;
+            self.live_until = Some(now + RESIZE_WAIT_CAP);
+            return ResizeStep::Present;
+        }
+        if self.unresponsive {
             self.held = None;
             return ResizeStep::Present;
         }
@@ -328,12 +362,18 @@ impl ResizeWait {
                     ResizeStep::Wait(held.since + RESIZE_WAIT_CAP)
                 }
             }
-            _ => {
+            Some(_) => {
+                self.held = None;
+                self.live_until = Some(now + RESIZE_WAIT_CAP);
+                ResizeStep::Present
+            }
+            None => {
                 self.held = Some(HeldSize {
                     seq: next_seq,
                     size: target,
                     since: now,
                 });
+                self.synced = true;
                 ResizeStep::Place(next_seq)
             }
         }
@@ -345,7 +385,8 @@ impl ResizeWait {
     }
 
     fn presented(&mut self) -> bool {
-        self.held.take().is_some()
+        self.held = None;
+        std::mem::take(&mut self.synced)
     }
 }
 
@@ -369,6 +410,7 @@ pub(crate) struct WaylandNativeViews {
     focused: Cell<Option<NativeViewId>>,
     focused_callback: Cell<Option<FocusedCallback>>,
     scale: Cell<f32>,
+    window_area: Cell<Option<Bounds<i32>>>,
     synchronized: Cell<bool>,
     generations: Cell<u64>,
     keyboard_released: RefCell<Option<KeyboardReleased>>,
@@ -411,6 +453,7 @@ impl WaylandNativeViews {
             focused: Cell::new(None),
             focused_callback: Cell::new(None),
             scale: Cell::new(1.0),
+            window_area: Cell::new(None),
             synchronized: Cell::new(false),
             generations: Cell::new(0),
             keyboard_released: RefCell::new(None),
@@ -426,6 +469,38 @@ impl WaylandNativeViews {
         if scale.is_finite() && scale > 0.0 {
             self.scale.set(scale);
         }
+    }
+
+    pub(crate) fn set_window_area(&self, area: Bounds<i32>) {
+        self.window_area
+            .set((area.size.width > 0 && area.size.height > 0).then_some(area));
+    }
+
+    fn page_placements(&self, scene: &Scene) -> Vec<(NativeViewId, NativeViewFrame, Hsla)> {
+        let scale = self.scale.get();
+        let mut placed: Vec<(NativeViewId, NativeViewFrame, Hsla)> = Vec::new();
+        {
+            let Ok(views) = self.views.try_borrow() else {
+                return placed;
+            };
+            for native_view in scene.attached_native_views() {
+                if placed.iter().any(|(id, _, _)| *id == native_view.id)
+                    || !views.iter().any(|attached| attached.id == native_view.id)
+                {
+                    continue;
+                }
+                if let Some(placement) = native_view_frame(native_view, scale) {
+                    placed.push((native_view.id, placement, native_view.background));
+                }
+            }
+        }
+        let pages: Vec<NativeViewFrame> =
+            placed.iter().map(|(_, placement, _)| *placement).collect();
+        let window = self.window_area.get();
+        for (index, (_, placement, _)) in placed.iter_mut().enumerate() {
+            *placement = crop_where_uncovered(&pages, index, window);
+        }
+        placed
     }
 
     pub(crate) fn set_keyboard_released(&self, released: KeyboardReleased) {
@@ -602,26 +677,15 @@ impl WaylandNativeViews {
         scene: &Scene,
         now: std::time::Instant,
     ) -> Option<std::time::Instant> {
-        let scale = self.scale.get();
+        let placements = self.page_placements(scene);
         let mut deadline: Option<std::time::Instant> = None;
         let mut to_place = Vec::new();
         {
             let Ok(mut views) = self.views.try_borrow_mut() else {
                 return None;
             };
-            let mut seen = Vec::new();
-            for native_view in scene.attached_native_views() {
-                if seen.contains(&native_view.id) {
-                    continue;
-                }
-                seen.push(native_view.id);
-                let Some(attached) = views
-                    .iter_mut()
-                    .find(|attached| attached.id == native_view.id)
-                else {
-                    continue;
-                };
-                let Some(placement) = native_view_frame(native_view, scale) else {
+            for (id, placement, _) in placements {
+                let Some(attached) = views.iter_mut().find(|attached| attached.id == id) else {
                     continue;
                 };
                 let shown = attached.placement.map(PageShape::of);
@@ -684,28 +748,13 @@ impl WaylandNativeViews {
             self.place_backdrop(None, Hsla::default());
             return Vec::new();
         }
-        let scale = self.scale.get();
-        let mut shown_order = Vec::new();
-        let mut placements = Vec::new();
-        let mut background = None;
-        for native_view in scene.attached_native_views() {
-            if shown_order.contains(&native_view.id) {
-                continue;
-            }
-            let known = self
-                .views
-                .borrow()
-                .iter()
-                .any(|attached| attached.id == native_view.id);
-            if !known {
-                continue;
-            }
-            if let Some(placement) = native_view_frame(native_view, scale) {
-                background.get_or_insert(native_view.background);
-                shown_order.push(native_view.id);
-                placements.push((native_view.id, placement));
-            }
-        }
+        let placed = self.page_placements(scene);
+        let background = placed.first().map(|(_, _, background)| *background);
+        let shown_order: Vec<NativeViewId> = placed.iter().map(|(id, _, _)| *id).collect();
+        let placements: Vec<(NativeViewId, NativeViewFrame)> = placed
+            .into_iter()
+            .map(|(id, placement, _)| (id, placement))
+            .collect();
         let mut to_report = Vec::new();
         for attached in self.views.borrow_mut().iter_mut() {
             let placement = placements
@@ -1220,6 +1269,99 @@ mod tests {
             hung.step(Some(small), wide, 3, at(160)),
             ResizeStep::Place(3),
             "a page that commits again is waited for again"
+        );
+    }
+
+    #[test]
+    fn a_page_that_keeps_resizing_is_shown_live_until_it_settles() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut drag = ResizeWait::default();
+        assert_eq!(
+            drag.step(Some(whole(800, 600)), whole(810, 600), 1, at(0)),
+            ResizeStep::Place(1)
+        );
+        assert_eq!(
+            drag.step(Some(whole(800, 600)), whole(820, 600), 2, at(16)),
+            ResizeStep::Present,
+            "a size that moves on before the page commits is never waited for"
+        );
+        assert!(drag.presented(), "the page leaves synchronized mode");
+        assert_eq!(
+            drag.step(Some(whole(820, 600)), whole(830, 600), 2, at(33)),
+            ResizeStep::Present
+        );
+        assert_eq!(
+            drag.step(Some(whole(830, 600)), whole(830, 600), 2, at(50)),
+            ResizeStep::Present
+        );
+        assert_eq!(
+            drag.step(Some(whole(830, 600)), whole(840, 600), 2, at(120)),
+            ResizeStep::Present,
+            "a pause shorter than the wait cap keeps the drag live"
+        );
+        assert!(!drag.presented());
+        assert_eq!(
+            drag.step(Some(whole(840, 600)), whole(1000, 600), 3, at(221)),
+            ResizeStep::Place(3),
+            "a resize after the drag settled waits for the page again"
+        );
+    }
+
+    #[test]
+    fn a_page_given_up_on_leaves_synchronized_mode_once_presented() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut hung = ResizeWait::default();
+        assert_eq!(
+            hung.step(Some(whole(800, 600)), whole(1000, 600), 1, at(0)),
+            ResizeStep::Place(1)
+        );
+        assert_eq!(
+            hung.step(Some(whole(800, 600)), whole(1000, 600), 2, at(100)),
+            ResizeStep::GaveUp
+        );
+        assert!(
+            hung.presented(),
+            "a page left synchronized would only show a commit when the window next draws"
+        );
+        assert!(!hung.presented());
+    }
+
+    fn page(frame: Bounds<i32>, visible: Bounds<i32>) -> NativeViewFrame {
+        NativeViewFrame {
+            frame,
+            visible,
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn chromium_crops_a_page_only_where_the_window_cannot_cover_it() {
+        let window = Some(rect(0, 0, 1280, 1024));
+        let sliding_under_the_sidebar = page(rect(9, 9, 1262, 1006), rect(120, 9, 1151, 1006));
+        assert_eq!(
+            crop_where_uncovered(&[sliding_under_the_sidebar], 0, window),
+            page(rect(9, 9, 1262, 1006), rect(9, 9, 1262, 1006)),
+            "the window draws over the hidden part, so the page keeps its size and place"
+        );
+        let past_the_edge = page(rect(-200, 0, 800, 600), rect(0, 0, 600, 600));
+        assert_eq!(
+            crop_where_uncovered(&[past_the_edge], 0, window),
+            past_the_edge,
+            "a subsurface is never clipped to its window, so Chromium crops it"
+        );
+        let left = page(rect(0, 0, 700, 600), rect(0, 0, 640, 600));
+        let right = page(rect(640, 0, 640, 600), rect(640, 0, 640, 600));
+        assert_eq!(
+            crop_where_uncovered(&[left, right], 0, window),
+            left,
+            "a page reaching under another page keeps its crop"
+        );
+        assert_eq!(crop_where_uncovered(&[left, right], 1, window), right);
+        assert_eq!(
+            crop_where_uncovered(&[sliding_under_the_sidebar], 0, None),
+            sliding_under_the_sidebar
         );
     }
 

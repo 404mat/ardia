@@ -2234,6 +2234,21 @@ impl PlatformWindow for WaylandWindow {
         }
         let mut state = self.borrow_mut();
         let state = &mut *state;
+        let window_area = inset_by_tiling(
+            state.bounds.map_origin(|_| px(0.0)),
+            state.inset(),
+            state.tiling,
+        );
+        let window_area = Bounds::from_corners(
+            gpui::point(
+                f32::from(window_area.origin.x).floor() as i32,
+                f32::from(window_area.origin.y).floor() as i32,
+            ),
+            gpui::point(
+                f32::from(window_area.right()).ceil() as i32,
+                f32::from(window_area.bottom()).ceil() as i32,
+            ),
+        );
         let Some(renderer) = &mut state.renderer else {
             return false;
         };
@@ -2266,6 +2281,7 @@ impl PlatformWindow for WaylandWindow {
 
         let native_views = &self.0.native_views;
         native_views.set_scale(state.scale);
+        native_views.set_window_area(window_area);
         native_views.set_synchronized(state.interactive_resize);
         if !state.interactive_resize
             && native_views
