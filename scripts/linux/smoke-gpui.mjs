@@ -25,7 +25,9 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
      - with --wayland, the page on screen: grim finds the smoke page's colour pattern filling its viewport
        (wayland-page.png beside smoke-gpui.md), swaymsg clicks its field through the seat's cursor and the
        page counts exactly one click, wtype types into it through a virtual keyboard and the page sees the
-       text exactly once, and the browser process maps only the packaged lib/ardia/libwayland-client.so.0
+       text exactly once, a right-click on the sidebar opens its context menu over the page and Escape shows
+       the page through that area again (wayland-menu.png, wayland-menu-closed.png), and the browser process maps
+       only the packaged lib/ardia/libwayland-client.so.0
      - quit (quitting=true, clean exit code 0)
   4. Checks scratch-data/logs/launch.log for app start failures.
   When Ardia dies from a signal before opening its socket, it runs once more under gdb
@@ -894,6 +896,25 @@ export function findPage(image, viewport) {
   return { ok: true, page, field, solid };
 }
 
+export function pageShare({ width, pixels }, box, [r, g, b] = PAGE_COLOR, tolerance = 8) {
+  let page = 0;
+  let total = 0;
+  for (let y = box.y; y < box.y + box.height; y += 1) {
+    for (let x = box.x; x < box.x + box.width; x += 1) {
+      const at = (y * width + x) * 3;
+      total += 1;
+      if (Math.abs(pixels[at] - r) <= tolerance && Math.abs(pixels[at + 1] - g) <= tolerance && Math.abs(pixels[at + 2] - b) <= tolerance) page += 1;
+    }
+  }
+  return total ? page / total : 0;
+}
+
+export function menuBoxOverPage(page, scale) {
+  const unit = (points) => Math.round(points * scale);
+  const cursor = { x: page.x - unit(24), y: page.y + unit(160) };
+  return { cursor, box: { x: page.x + unit(8), y: cursor.y + unit(16), width: unit(60), height: unit(100) } };
+}
+
 export function libwaylandPaths(maps) {
   const paths = new Set();
   for (const line of maps.split("\n")) {
@@ -1021,6 +1042,42 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     const settledClicks = server.events("click").length;
     if (settledClicks !== 1) throw new Error(`pointer: one swaymsg click at (${x},${y}) reached the page ${settledClicks} times by the end of the keyboard stage`);
     results.push(`PASS  pointer: the page still counts exactly 1 click after the keyboard stage settled`);
+
+    const { cursor, box } = menuBoxOverPage(page, viewport.scale);
+    const capture = async (name) => {
+      rmSync(capture.path, { force: true });
+      await runTool(tools.grim ?? "grim", ["-t", "ppm", capture.path], env, "grim");
+      const shot = parsePpm(readFileSync(capture.path));
+      writeFileSync(join(outRoot, name), encodePng(shot));
+      return shot;
+    };
+    capture.path = join(sway.runtimeDir, "menu.ppm");
+    await swaymsg("seat", "-", "cursor", "set", String(cursor.x), String(cursor.y));
+    await waitTick(150);
+    await swaymsg("seat", "-", "cursor", "press", "button3");
+    await waitTick(50);
+    await swaymsg("seat", "-", "cursor", "release", "button3");
+    let covered = 0;
+    const menuDeadline = Date.now() + 5_000;
+    while (Date.now() < menuDeadline) {
+      covered = 1 - pageShare(await capture("wayland-menu.png"), box);
+      if (covered >= 0.9) break;
+      await waitTick(200);
+    }
+    if (covered < 0.9) throw new Error(`menu: a right-click on the sidebar at (${cursor.x},${cursor.y}) opened no menu over the page: only ${(covered * 100).toFixed(1)}% of the ${box.width}x${box.height} box at (${box.x},${box.y}) isn't the page (wayland-menu.png)`);
+    results.push(`PASS  menu: the sidebar's context menu draws over the page, covering ${(covered * 100).toFixed(1)}% of the ${box.width}x${box.height} box at (${box.x},${box.y}) (wayland-menu.png)`);
+    await runTool(tools.wtype ?? "wtype", ["-k", "Escape"], env, "wtype");
+    let shown = 0;
+    const closeDeadline = Date.now() + 5_000;
+    while (Date.now() < closeDeadline) {
+      shown = pageShare(await capture("wayland-menu-closed.png"), box);
+      if (shown >= 0.98) break;
+      await waitTick(200);
+    }
+    if (shown < 0.98) throw new Error(`menu: after Escape only ${(shown * 100).toFixed(1)}% of the box at (${box.x},${box.y}) shows the page again (wayland-menu-closed.png)`);
+    results.push(`PASS  menu: Escape closed it and the page shows through the whole box again (wayland-menu-closed.png)`);
+    const clicksAfterMenu = server.events("click").length;
+    if (clicksAfterMenu !== 1) throw new Error(`menu: opening and closing the sidebar menu reached the page: it now counts ${clicksAfterMenu} clicks`);
   } finally {
     pointer.close();
   }
