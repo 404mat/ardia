@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ardia_state::downloads::{Download, DownloadState, FileIdentity};
 
 use gpui::{
-    App, AppContext as _, Context, ExternalPaths, FileDragPaths, Image, IntoElement,
+    App, AppContext as _, Context, EntityId, ExternalPaths, FileDragPaths, Image, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement, Styled as _, StyledImage as _, Window,
     div,
 };
@@ -144,9 +144,10 @@ pub fn outbound(path: &Path) -> Option<FileDragPaths> {
     Some(FileDragPaths::new([(path.to_path_buf(), false)]))
 }
 
-fn verify_as_the_drag_starts<T: 'static>(
+fn verify_as_the_drag_starts(
     path: PathBuf,
     recorded: Option<FileIdentity>,
+    drag: EntityId,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -158,11 +159,7 @@ fn verify_as_the_drag_starts<T: 'static>(
                 .spawn(async move { verified_file(&path, recorded) })
                 .await;
             let _ = cx.update(|window, cx| {
-                if !finish_check(serial, found) {
-                    return;
-                }
-                if cx.active_drag_value::<T>().is_none() {
-                    window.refresh();
+                if cx.active_drag_view_id() != Some(drag) || !finish_check(serial, found) {
                     return;
                 }
                 if found.is_some() {
@@ -189,9 +186,10 @@ fn arm<E: StatefulInteractiveElement, T: 'static>(
     let checked = path.clone();
     element
         .on_drag(value, move |_, _, window, cx| {
-            verify_as_the_drag_starts::<T>(checked.clone(), recorded, window, cx);
             let icon = icon.clone();
-            cx.new(|_| FileDragGhost { icon })
+            let ghost = cx.new(|_| FileDragGhost { icon });
+            verify_as_the_drag_starts(checked.clone(), recorded, ghost.entity_id(), window, cx);
+            ghost
         })
         .external_file_drag_payload::<T>(move |_, _, _| outbound(&path))
 }

@@ -314,3 +314,79 @@ fn a_download_that_starts_mid_drag_still_lets_the_circle_take_its_drag_back(
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[gpui::test]
+fn a_check_that_lands_after_its_drag_ended_leaves_the_next_drag_alone(cx: &mut TestAppContext) {
+    let dir = scratch("card-drag-late");
+    let file = dir.join("late.png");
+    let other = dir.join("other.png");
+    std::fs::write(&file, b"png").expect("file");
+    let browser = Browser::open(cx);
+    add(
+        &browser,
+        cx,
+        download("late", &file, DownloadState::Finished, 1_000.0),
+    );
+    browser.new_tab(cx, "ardia://downloads");
+    browser.redraw(cx);
+    let card = browser.bounds(cx, "download-card").expect("the card");
+    std::fs::remove_file(&file).expect("delete");
+    let away = gpui::point(card.center().x + gpui::px(40.), card.center().y);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(card.center(), MouseButton::Left, Modifiers::none());
+    let dragged = |cx: &mut gpui::App| {
+        cx.active_drag_value::<gpui::ExternalPaths>()
+            .map(|paths| paths.paths().to_vec())
+    };
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: away,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert_eq!(dragged(cx), Some(vec![file.clone()]), "the card drags");
+        window.dispatch_event(
+            MouseUpEvent {
+                position: away,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(!cx.has_active_drag(), "letting go ends the card's drag");
+        window.dispatch_event(
+            gpui::FileDropEvent::Entered {
+                position: away,
+                paths: gpui::ExternalPaths(smallvec::smallvec![other.clone()]),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert_eq!(dragged(cx), Some(vec![other.clone()]), "another app's drag");
+    })
+    .expect("open");
+    cx.run_until_parked();
+    let still = cx
+        .update_window(browser.handle.into(), |_, _, cx| dragged(cx))
+        .expect("open");
+    assert_eq!(
+        still,
+        Some(vec![other]),
+        "the card's late check doesn't cancel another app's drag"
+    );
+    assert!(
+        !crate::primitives::file_drag::rejected(&file),
+        "and records nothing about the card's file"
+    );
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_event(gpui::FileDropEvent::Exited.to_platform_input(), cx);
+    })
+    .expect("open");
+    let _ = std::fs::remove_dir_all(&dir);
+}

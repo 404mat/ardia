@@ -3283,6 +3283,12 @@ impl App {
         }
     }
 
+    /// The entity drawing the active drag. A new one is made for each drag gesture, so it tells
+    /// one gesture from the next even when both drag the same kind of value.
+    pub fn active_drag_view_id(&self) -> Option<EntityId> {
+        self.active_drag.as_ref().map(|drag| drag.view.entity_id())
+    }
+
     /// Is there currently something being dragged?
     pub fn has_active_drag(&self) -> bool {
         self.active_drag.is_some()
