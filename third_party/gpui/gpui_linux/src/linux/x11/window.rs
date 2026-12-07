@@ -259,6 +259,8 @@ pub struct Callbacks {
 pub struct X11WindowState {
     parent: Option<X11WindowStatePtr>,
     children: FxHashSet<xproto::Window>,
+    transients: FxHashSet<xproto::Window>,
+    role: crate::linux::toplevel_role::ToplevelRole,
     client: X11ClientStatePtr,
     executor: ForegroundExecutor,
     atoms: XcbAtoms,
@@ -645,7 +647,8 @@ impl X11WindowState {
                 )?;
             }
 
-            if params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog {
+            let role = crate::linux::toplevel_role::ToplevelRole::of(&params.kind);
+            if role.parented {
                 if let Some(parent_window) = parent_window.as_ref().map(|w| w.x_window) {
                     // WM_TRANSIENT_FOR hint indicating the main application window. For floating windows, we set
                     // a parent window (WM_TRANSIENT_FOR) such that the window manager knows where to
@@ -664,17 +667,19 @@ impl X11WindowState {
                 }
             }
 
-            let parent = if params.kind == WindowKind::Dialog
-                && let Some(parent) = parent_window
-            {
-                parent.add_child(x_window);
-
-                Some(parent)
-            } else {
-                None
+            let parent = match parent_window {
+                Some(parent) if role.modal => {
+                    parent.add_child(x_window);
+                    Some(parent)
+                }
+                Some(parent) if role.parented => {
+                    parent.add_transient(x_window);
+                    Some(parent)
+                }
+                _ => None,
             };
 
-            if params.kind == WindowKind::Dialog {
+            if role.dialog {
                 // _NET_WM_WINDOW_TYPE_DIALOG indicates that this is a dialog (floating) window
                 // https://specifications.freedesktop.org/wm-spec/1.4/ar01s05.html
                 check_reply(
@@ -687,7 +692,9 @@ impl X11WindowState {
                         &[atoms._NET_WM_WINDOW_TYPE_DIALOG],
                     ),
                 )?;
+            }
 
+            if role.modal {
                 // We set the modal state for dialog windows, so that the window manager
                 // can handle it appropriately (e.g., prevent interaction with the parent window
                 // while the dialog is open).
@@ -837,6 +844,8 @@ impl X11WindowState {
             Ok(Self {
                 parent,
                 children: FxHashSet::default(),
+                transients: FxHashSet::default(),
+                role,
                 client,
                 executor,
                 display,
@@ -901,7 +910,19 @@ impl Drop for X11Window {
         let mut state = self.0.state.borrow_mut();
 
         if let Some(parent) = state.parent.as_ref() {
-            parent.state.borrow_mut().children.remove(&self.0.x_window);
+            let mut parent_state = parent.state.borrow_mut();
+            parent_state.children.remove(&self.0.x_window);
+            parent_state.transients.remove(&self.0.x_window);
+        }
+
+        for transient in std::mem::take(&mut state.transients) {
+            check_reply(
+                || "X11 DeleteProperty WM_TRANSIENT_FOR for an orphaned floating window failed.",
+                self.0
+                    .xcb
+                    .delete_property(transient, state.atoms.WM_TRANSIENT_FOR),
+            )
+            .log_err();
         }
 
         crate::fast::composition::x11::Composition::destroy(&state.fast_composition);
@@ -1198,6 +1219,54 @@ impl X11WindowStatePtr {
     pub fn add_child(&self, child: xproto::Window) {
         let mut state = self.state.borrow_mut();
         state.children.insert(child);
+    }
+
+    pub fn add_transient(&self, transient: xproto::Window) {
+        self.state.borrow_mut().transients.insert(transient);
+    }
+
+    fn follow_floating_parent(&self) {
+        let (role, client) = {
+            let state = self.state.borrow();
+            (state.role, state.client.get_client())
+        };
+        if !role.parented || role.modal {
+            return;
+        }
+        let Some(parent) = client.and_then(|client| client.floating_parent_for(self.x_window))
+        else {
+            return;
+        };
+        let mut state = self.state.borrow_mut();
+        if state
+            .parent
+            .as_ref()
+            .is_some_and(|current| current.x_window == parent.x_window)
+        {
+            return;
+        }
+        if let Some(previous) = state.parent.take() {
+            previous
+                .state
+                .borrow_mut()
+                .transients
+                .remove(&self.x_window);
+        }
+        parent.add_transient(self.x_window);
+        let transient_for = state.atoms.WM_TRANSIENT_FOR;
+        state.parent = Some(parent.clone());
+        drop(state);
+        check_reply(
+            || "X11 ChangeProperty32 moving WM_TRANSIENT_FOR for a floating window failed.",
+            self.xcb.change_property32(
+                xproto::PropMode::REPLACE,
+                self.x_window,
+                transient_for,
+                xproto::AtomEnum::WINDOW,
+                &[parent.x_window],
+            ),
+        )
+        .log_err();
     }
 
     pub fn is_blocked(&self) -> bool {
@@ -1657,6 +1726,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn activate(&self) {
+        self.0.follow_floating_parent();
         let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
         let message = xproto::ClientMessageEvent::new(
             32,

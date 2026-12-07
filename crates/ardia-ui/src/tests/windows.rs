@@ -1021,3 +1021,42 @@ fn onboarding_imports_watch_only_their_own_run_and_keep_completed_results(cx: &m
     });
     assert_eq!(shown, Some((8, "Safari".to_owned(), true)));
 }
+
+fn opened_kind<V: 'static>(w: &mut Win<'_, V>) -> gpui::WindowKind {
+    VisualTestContext::from_window(w.handle.into(), w.cx).window_kind()
+}
+
+#[gpui::test]
+fn settings_import_and_little_ardia_float_over_the_browser_on_linux(cx: &mut TestAppContext) {
+    let floating = if cfg!(target_os = "linux") {
+        gpui::WindowKind::Floating
+    } else {
+        gpui::WindowKind::Normal
+    };
+    {
+        let mut settings = Win::settings(cx);
+        assert_eq!(opened_kind(&mut settings), floating, "Settings");
+    }
+    {
+        let mut import = Win::<ImportWindowView>::open_with(
+            cx,
+            |h| h.set_import_browsers(None),
+            open_import_window,
+        );
+        assert_eq!(opened_kind(&mut import), floating, "Import");
+    }
+    {
+        let (mut little, _) = open_little(cx, |_| {});
+        assert_eq!(opened_kind(&mut little), floating, "Little Ardia");
+    }
+    {
+        let mut onboarding = Win::onboarding(cx, |_| {});
+        assert_eq!(
+            opened_kind(&mut onboarding),
+            gpui::WindowKind::Normal,
+            "Onboarding opens before any browser window, so it stays an ordinary window"
+        );
+    }
+    let alert = crate::alert::window_options(gpui::Bounds::default());
+    assert_eq!(alert.kind, floating, "an alert");
+}
