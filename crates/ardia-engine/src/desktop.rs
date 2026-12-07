@@ -123,6 +123,19 @@ pub trait DesktopTransport: Send + Sync + 'static {
 
 const NO_HIDDEN_WINDOWS: &str = "create engine windows here: attach the app's window instead";
 
+const FIRST_HIDDEN_PARENT: u64 = 1 << 62;
+const HIDDEN_PARENT_END: u64 = 1 << 63;
+
+fn hidden_parent_of(answer: &Value) -> EngineResult<u64> {
+    answer
+        .get("window")
+        .and_then(wire_u64)
+        .filter(|window| (FIRST_HIDDEN_PARENT..HIDDEN_PARENT_END).contains(window))
+        .ok_or_else(|| {
+            EngineError::BadReply(format!("window.hidden answered no hidden parent: {answer}"))
+        })
+}
+
 #[cfg(target_os = "windows")]
 use crate::windows::{
     close_hidden_window_later as unmake_hidden_later, create_hidden_window as make_hidden,
@@ -414,6 +427,39 @@ impl ApiTransport {
         }
     }
 
+    fn call_now(&self, verb: &str, args: &Value, window: u64) -> EngineResult<Value> {
+        let slot: Arc<Mutex<Option<EngineResult<Value>>>> = Arc::new(Mutex::new(None));
+        let filled = slot.clone();
+        self.host_call(
+            verb,
+            args,
+            window,
+            Box::new(move |answer| *filled.lock() = Some(answer)),
+        );
+        let answer = slot.lock().take();
+        answer.unwrap_or_else(|| {
+            Err(EngineError::failed(format!(
+                "the host answers {verb} later; it must answer at once"
+            )))
+        })
+    }
+
+    fn make_hidden_parent(&self) -> EngineResult<u64> {
+        match self.call_now("window.hidden", &json!({}), 0) {
+            Ok(answer) => hidden_parent_of(&answer),
+            Err(EngineError::Unsupported(_)) => Err(EngineError::Unsupported(NO_HIDDEN_WINDOWS)),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn release_hidden_parent(&self, window_handle: u64) -> EngineResult<()> {
+        if self.usable().is_err() {
+            return Ok(());
+        }
+        self.call_now("window.op", &json!({ "op": "close" }), window_handle)
+            .map(|_| ())
+    }
+
     pub fn test_gate_refusal(&self) -> Option<String> {
         self.usable().ok()?;
         let gate = self.api.test_gate_refusal?;
@@ -604,6 +650,7 @@ impl DesktopTransport for ApiTransport {
         self.usable()?;
         match self.backend {
             EngineBackend::Windows => make_hidden(frame),
+            EngineBackend::Linux => self.make_hidden_parent(),
             _ => Err(EngineError::Unsupported(NO_HIDDEN_WINDOWS)),
         }
     }
@@ -611,6 +658,7 @@ impl DesktopTransport for ApiTransport {
     fn destroy_hidden_window(&self, window_handle: u64) -> EngineResult<()> {
         match self.backend {
             EngineBackend::Windows => unmake_hidden(window_handle),
+            EngineBackend::Linux => self.release_hidden_parent(window_handle),
             _ => Ok(()),
         }
     }
@@ -6567,6 +6615,213 @@ mod tests {
         unsafe { reply(context as *mut c_void, answer.as_ptr()) };
         assert_eq!(closes(&HELD_CALLS.lock()), 2);
     }
+    static HIDDEN_CALLS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+    static HIDDEN_PARENT_ANSWER: Mutex<&str> = Mutex::new("{\"window\":\"4611686018427387904\"}");
+
+    unsafe extern "C" fn linux_host(
+        verb: *const c_char,
+        args: *const c_char,
+        window: u64,
+        reply: AcEngineReply,
+        context: *mut c_void,
+    ) {
+        let verb = text_of(verb).unwrap();
+        let args = text_of(args).unwrap();
+        HIDDEN_CALLS.lock().push(format!("{verb} {args} {window}"));
+        let answer = match verb.as_str() {
+            "window.hidden" => *HIDDEN_PARENT_ANSWER.lock(),
+            "tab.create" => "{\"tab\":7}",
+            "tab.call" => "{\"result\":\"{\\\"n\\\":2}\"}",
+            _ => "{\"ok\":true}",
+        };
+        let answer = CString::new(answer).unwrap();
+        unsafe { reply(context, answer.as_ptr()) };
+    }
+
+    fn linux_engine(hidden_parent_answer: &'static str) -> DesktopEngine<ApiTransport> {
+        *HIDDEN_PARENT_ANSWER.lock() = hidden_parent_answer;
+        HIDDEN_CALLS.lock().clear();
+        let table = Box::leak(Box::new(ArdiaEngineApi {
+            version: ARDIA_ENGINE_API_VERSION,
+            size: std::mem::size_of::<ArdiaEngineApi>() as u32,
+            set_event_sink: Some(held_sink),
+            host_call: Some(linux_host),
+            engine_call: Some(table_engine),
+            test_gate_refusal: None,
+            ..ArdiaEngineApi::EMPTY
+        }));
+        let transport = unsafe { ApiTransport::new(table, EngineBackend::Linux) }.unwrap();
+        let engine = DesktopEngine::new(transport).unwrap();
+        engine.run_with_args(&[]).unwrap();
+        engine
+    }
+
+    #[test]
+    fn the_content_blockers_page_opens_in_a_host_hidden_parent_on_a_linux_engine() {
+        let _attached = ATTACHING.lock();
+        let engine = linux_engine("{\"window\":\"4611686018427387904\"}");
+        let app_window = engine
+            .attach_window(NativeWindowHandle(0x0420_0001 as *mut c_void))
+            .unwrap();
+        let profile = engine.default_profile().unwrap();
+        let hidden = engine
+            .create_window(Rect::new(0.0, 0.0, 400.0, 300.0))
+            .expect("the content blocker gets a hidden parent to host uBlock Origin's page");
+        let parent = FIRST_HIDDEN_PARENT;
+        assert!(
+            HIDDEN_CALLS
+                .lock()
+                .contains(&"window.hidden {} 0".to_owned())
+        );
+        let info = engine.window_info(hidden).unwrap();
+        assert!(!info.visible);
+        assert_eq!(info.window_number, parent as i64);
+        assert!(info.window_number > 0);
+        assert!(engine.window_info(app_window).unwrap().visible);
+        assert_eq!(
+            engine.window_command(hidden, WindowCommand::SetInternal { on: true }),
+            Ok(()),
+            "the Linux host marks its hidden parent internal"
+        );
+        assert_eq!(
+            HIDDEN_CALLS.lock().last().unwrap(),
+            &format!(
+                "window.op {} {parent}",
+                json!({ "op": "setInternal", "on": true })
+            )
+        );
+        let page = engine
+            .open_tab(
+                hidden,
+                OpenTab {
+                    url: "chrome-extension://fajbdaomknpkicfjcpipdmcpoamdmilh/blank.html".into(),
+                    profile,
+                    foreground: true,
+                },
+            )
+            .unwrap();
+        let opened = HIDDEN_CALLS.lock().last().cloned().unwrap();
+        assert!(
+            opened.starts_with("tab.create {") && opened.ends_with(&format!(" {parent}")),
+            "the page's host parent is the hidden one: {opened}"
+        );
+        assert!(opened.contains("blank.html"));
+        assert!(
+            !HIDDEN_CALLS
+                .lock()
+                .iter()
+                .any(|call| call.starts_with("tab.show ")),
+            "the hidden page is never shown"
+        );
+        assert_eq!(
+            block_on(engine.evaluate_js(page, "1")),
+            Ok(Some(json!({ "n": 2 })))
+        );
+        let evaluated = HIDDEN_CALLS.lock().last().cloned().unwrap();
+        assert!(evaluated.starts_with("tab.call {") && evaluated.ends_with(&format!(" {parent}")));
+        let key = key_of_api(&engine, page);
+        engine.window_command(hidden, WindowCommand::Close).unwrap();
+        let calls = HIDDEN_CALLS.lock().clone();
+        let closed = calls
+            .iter()
+            .position(|call| *call == format!("tab.close {} {parent}", json!({ "key": key })));
+        let released = calls
+            .iter()
+            .position(|call| *call == format!("window.op {} {parent}", json!({ "op": "close" })));
+        assert!(
+            matches!((closed, released), (Some(closed), Some(released)) if closed < released),
+            "the hidden page closes before the host drops its parent: {calls:?}"
+        );
+        assert!(engine.window_info(hidden).is_err());
+        let before = HIDDEN_CALLS.lock().len();
+        engine
+            .window_command(app_window, WindowCommand::Close)
+            .unwrap();
+        assert!(
+            !HIDDEN_CALLS.lock()[before..]
+                .iter()
+                .any(|call| call.starts_with("window.op ")),
+            "closing an app window never sends the hidden parent's release"
+        );
+    }
+
+    fn key_of_api(engine: &DesktopEngine<ApiTransport>, tab: EngineTabId) -> String {
+        engine.shared.state.lock().tab(tab).unwrap().key.clone()
+    }
+
+    #[test]
+    fn stopping_a_linux_engine_releases_its_hidden_parents() {
+        let _attached = ATTACHING.lock();
+        let engine = linux_engine("{\"window\":\"4611686018427387905\"}");
+        let profile = engine.default_profile().unwrap();
+        let hidden = engine
+            .create_window(Rect::new(0.0, 0.0, 400.0, 300.0))
+            .unwrap();
+        let page = engine
+            .open_tab(
+                hidden,
+                OpenTab {
+                    url: "about:blank".into(),
+                    profile,
+                    foreground: true,
+                },
+            )
+            .unwrap();
+        let key = key_of_api(&engine, page);
+        engine.stop();
+        let parent = FIRST_HIDDEN_PARENT + 1;
+        let calls = HIDDEN_CALLS.lock().clone();
+        let closed = calls
+            .iter()
+            .position(|call| *call == format!("tab.close {} {parent}", json!({ "key": key })));
+        let released = calls
+            .iter()
+            .position(|call| *call == format!("window.op {} {parent}", json!({ "op": "close" })));
+        assert!(
+            matches!((closed, released), (Some(closed), Some(released)) if closed < released),
+            "stopping closes the page, then releases its parent: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_linux_engine_without_hidden_parents_still_refuses_hidden_windows() {
+        let _attached = ATTACHING.lock();
+        let engine = linux_engine("{\"error\":\"unsupported\"}");
+        assert_eq!(
+            engine.create_window(Rect::new(0.0, 0.0, 400.0, 300.0)),
+            Err(EngineError::Unsupported(NO_HIDDEN_WINDOWS))
+        );
+    }
+
+    #[test]
+    fn a_hidden_parent_outside_the_reserved_range_is_refused() {
+        let _attached = ATTACHING.lock();
+        let engine = linux_engine("{\"window\":\"16384\"}");
+        let app_window = engine
+            .attach_window(NativeWindowHandle(0x4000 as *mut c_void))
+            .unwrap();
+        assert!(matches!(
+            engine.create_window(Rect::new(0.0, 0.0, 400.0, 300.0)),
+            Err(EngineError::BadReply(_))
+        ));
+        assert!(
+            engine.window_info(app_window).unwrap().visible,
+            "a host that names an app window never turns it into a hidden one"
+        );
+        for answer in [
+            json!({ "window": "9223372036854775808" }),
+            json!({ "window": 4611686018427387903u64 }),
+            json!({ "window": "-1" }),
+            json!({}),
+        ] {
+            assert!(hidden_parent_of(&answer).is_err(), "{answer}");
+        }
+        assert_eq!(
+            hidden_parent_of(&json!({ "window": 9223372036854775807u64 })),
+            Ok(HIDDEN_PARENT_END - 1)
+        );
+    }
+
     static TABLE_SINK: LazyLock<Mutex<Option<(AcEngineEvent, usize)>>> =
         LazyLock::new(|| Mutex::new(None));
 
