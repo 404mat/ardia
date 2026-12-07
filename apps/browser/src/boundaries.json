@@ -3073,6 +3073,47 @@
         "crates/ardia-app/src/plugins/v3/pillars.rs#fn stop_live("
       ],
       "detected": false
+    },
+    {
+      "id": "programmable-plugin:hot-reload",
+      "source": "plugin",
+      "guard": "The hot reloader watches only the folders of running, approved plugins and re-reads them on a 20 ms quiet window (at most 250 ms of continuous saves). Each rescan walks at most 4096 files and 16 levels, never follows a symbolic link (symlink_metadata only), skips .git, node_modules and target, and hashes only files up to 256 KiB. An edit to plugin.json reloads through discovery, so a manifest whose capability hash changed stops the plugin until it is reviewed again; script and view edits restart only that plugin through Manager::reload, which Safe Mode refuses; CSS and userscript edits are re-read with read_plugin_file under the page-scripts limits; a bundled extension edit restages through the same staging, journal and rollback pipeline as an install and only reloads extensions the journal owns",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#pub const MAX_FILES",
+        "crates/ardia-app/src/plugins/v3/hot_reload/fingerprint.rs#symlink_metadata",
+        "crates/ardia-app/src/plugins/v3/hot_reload/plan.rs#pub fn classify(",
+        "crates/ardia-app/src/plugins/v3/hot_reload/mod.rs#pub fn apply(",
+        "crates/ardia-app/src/plugins/v3/pillars.rs#pub fn reread_page_assets(",
+        "crates/ardia-app/src/plugins/v3/manager.rs#SAFE_MODE_ON"
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:inspector",
+      "source": "plugin",
+      "guard": "The Plugin Inspector shows plugin-controlled text only as plain truncated text: console lines are clipped to 2048 bytes and the ring keeps the newest 200 per plugin, process output keeps 40 lines of at most 512 bytes for at most 64 processes per plugin, render timings track at most 64 views, and argv is the program and arguments the process host already resolved. Kill only reaches a process tree the plugin's own process host started (by its ledger id), CPU and memory come from proc_pidinfo, /proc or GetProcessTimes and K32GetProcessMemoryInfo without spawning anything, and Reload, Disable and Safe Mode go through the same Manager paths as Settings",
+      "checks": [
+        "crates/ardia-shell/src/diagnostics.rs#pub const CONSOLE_LINE_BYTES",
+        "crates/ardia-shell/src/diagnostics.rs#pub const RENDER_VIEWS",
+        "crates/ardia-app/src/plugins/v3/inspector/ledger.rs#pub const TAIL_LINE_BYTES",
+        "crates/ardia-app/src/plugins/v3/inspector/ledger.rs#pub const MAX_TRACKED",
+        "crates/ardia-app/src/plugins/v3/inspector/mod.rs#pub fn kill(",
+        "crates/ardia-app/src/plugins/v3/inspector/proc_stats.rs#pub fn sample("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:safe-mode-chord",
+      "source": "page",
+      "guard": "A focused page can never swallow Safe Mode: on macOS the Cmd+Option+Shift+R chord is in the engine's reserved key set and AppPolicy::pre_handle_key takes it before the page sees it, on Linux the engine's preHandleKey question hands Ctrl+Alt+Shift+R to Ardia while plugin chrome is active, and a plugin keymap can never bind or shadow the chord. Safe Mode latches all 35 chrome slots, every dock and every plugin shortcut and pauses every manifest 3 plugin, and enable and reload refuse until the user leaves Safe Mode",
+      "checks": [
+        "crates/ardia-app/src/policy.rs#pub fn mac_safe_mode_chord(",
+        "crates/ardia-app/src/policy.rs#pub fn take_mac_safe_mode_key(",
+        "crates/ardia-ui/src/keybindings/plugins.rs#pub fn safe_mode_stroke(",
+        "crates/ardia-ui/src/chrome_slots.rs#pub fn enter_safe_mode(",
+        "crates/ardia-app/src/plugins/v3/manager_safe.rs#pub fn enter_safe_mode("
+      ],
+      "detected": false
     }
   ]
 }

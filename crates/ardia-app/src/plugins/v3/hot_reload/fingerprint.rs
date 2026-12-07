@@ -1,0 +1,192 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+pub const MAX_FILES: usize = 4096;
+pub const MAX_DEPTH: usize = 16;
+pub const HASHED_BYTES: u64 = 256 * 1024;
+pub const SKIPPED: &[&str] = &[".git", "node_modules", ".DS_Store", "target"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stamp {
+    pub len: u64,
+    pub modified_ns: u128,
+    pub digest: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fingerprint {
+    files: BTreeMap<String, Stamp>,
+    capped: bool,
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+fn stamp(path: &Path, meta: &std::fs::Metadata) -> Stamp {
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    let digest = if meta.len() <= HASHED_BYTES {
+        std::fs::read(path).map_or(0, |bytes| fnv(&bytes))
+    } else {
+        0
+    };
+    Stamp {
+        len: meta.len(),
+        modified_ns,
+        digest,
+    }
+}
+
+fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Fingerprint) {
+    if depth > MAX_DEPTH || out.capped {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if SKIPPED.contains(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let relative = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if meta.is_dir() {
+            walk(&path, &relative, depth + 1, out);
+        } else if meta.is_file() {
+            if out.files.len() >= MAX_FILES {
+                out.capped = true;
+                return;
+            }
+            out.files.insert(relative, stamp(&path, &meta));
+        }
+    }
+}
+
+impl Fingerprint {
+    pub fn scan(dir: &Path) -> Fingerprint {
+        let mut out = Fingerprint::default();
+        walk(dir, "", 0, &mut out);
+        out
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    pub fn capped(&self) -> bool {
+        self.capped
+    }
+
+    pub fn changed_since(&self, older: &Fingerprint) -> Vec<String> {
+        let mut changed: Vec<String> = self
+            .files
+            .iter()
+            .filter(|(path, stamp)| older.files.get(*path) != Some(*stamp))
+            .map(|(path, _)| path.clone())
+            .collect();
+        changed.extend(
+            older
+                .files
+                .keys()
+                .filter(|path| !self.files.contains_key(*path))
+                .cloned(),
+        );
+        changed.sort();
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, relative: &str, text: &str) {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn edits_additions_and_removals_show_up_by_relative_path() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "plugin.json", "{}");
+        write(dir.path(), "src/panel.tsx", "a");
+        write(dir.path(), "styles/page.css", "b{}");
+        let before = Fingerprint::scan(dir.path());
+        assert_eq!(before.len(), 3);
+        assert!(
+            Fingerprint::scan(dir.path())
+                .changed_since(&before)
+                .is_empty()
+        );
+        write(dir.path(), "src/panel.tsx", "b");
+        write(dir.path(), "src/new.ts", "1");
+        std::fs::remove_file(dir.path().join("styles/page.css")).unwrap();
+        let after = Fingerprint::scan(dir.path());
+        assert_eq!(
+            after.changed_since(&before),
+            vec!["src/new.ts", "src/panel.tsx", "styles/page.css"]
+        );
+    }
+
+    #[test]
+    fn same_length_same_instant_edits_are_still_seen_through_the_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "main.ts", "aaaa");
+        let before = Fingerprint::scan(dir.path());
+        let file = dir.path().join("main.ts");
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::write(&file, "bbbb").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(
+            Fingerprint::scan(dir.path()).changed_since(&before),
+            vec!["main.ts"]
+        );
+    }
+
+    #[test]
+    fn dependency_and_vcs_folders_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "node_modules/x/index.js", "1");
+        write(dir.path(), ".git/HEAD", "ref");
+        write(dir.path(), "src/main.ts", "1");
+        let prints = Fingerprint::scan(dir.path());
+        assert_eq!(prints.len(), 1);
+        assert!(!prints.capped());
+    }
+
+    #[test]
+    fn a_missing_folder_scans_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Fingerprint::scan(&dir.path().join("gone")).is_empty());
+    }
+}

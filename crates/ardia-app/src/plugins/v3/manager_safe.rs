@@ -1,0 +1,162 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::super::host::PluginCtx;
+use super::super::manifest::ManifestV3;
+use super::super::safe_mode::SafeModeReason;
+use super::super::ui::UiOp;
+use super::Manager;
+
+pub struct Inspected {
+    pub id: String,
+    pub manifest: Option<ManifestV3>,
+    pub problems: Vec<String>,
+    pub ctx: Option<Arc<PluginCtx>>,
+}
+
+fn counted(reason: SafeModeReason) -> &'static str {
+    match reason {
+        SafeModeReason::Flag => "plugins_v3_safe_mode_flag",
+        SafeModeReason::ShiftAtLaunch => "plugins_v3_safe_mode_shift",
+        SafeModeReason::CrashGuard => "plugins_v3_safe_mode_crash_guard",
+        SafeModeReason::Chord => "plugins_v3_safe_mode_chord",
+        SafeModeReason::Inspector => "plugins_v3_safe_mode_inspector",
+    }
+}
+
+impl Manager {
+    pub fn safe_mode(&self) -> Option<SafeModeReason> {
+        *self.safe_mode.lock()
+    }
+
+    pub(super) fn refuses_in_safe_mode(&self) -> bool {
+        self.safe_mode.lock().is_some()
+    }
+
+    pub fn enter_safe_mode(self: &Arc<Self>, reason: SafeModeReason) -> bool {
+        let _serial = self.lifecycle.lock();
+        {
+            let mut on = self.safe_mode.lock();
+            if on.is_some() {
+                return false;
+            }
+            *on = Some(reason);
+        }
+        self.ui.send(UiOp::SafeMode(true));
+        let paused = self
+            .ids()
+            .iter()
+            .filter(|id| self.stop_locked(id, false))
+            .count();
+        ardia_telemetry::counts::count(counted(reason));
+        ardia_telemetry::counts::add("plugins_v3_safe_mode_paused", paused as u64);
+        log::warn!(target: "ardia_app::plugins::v3", "Safe Mode is on ({}): paused {paused} plugin(s)", reason.as_str());
+        self.env.toast("Plugins are paused", reason.banner());
+        self.env.changed();
+        true
+    }
+
+    pub fn exit_safe_mode(self: &Arc<Self>) -> Result<usize, String> {
+        let _serial = self.lifecycle.lock();
+        if self.safe_mode.lock().take().is_none() {
+            return Ok(0);
+        }
+        self.ui.send(UiOp::SafeMode(false));
+        let mut started = 0;
+        let mut problems = Vec::new();
+        for id in self.ids() {
+            if !self
+                .effective(&id)
+                .is_some_and(|effective| effective.enabled)
+            {
+                continue;
+            }
+            match self.start_or_retire(&id) {
+                Ok(()) => started += 1,
+                Err(problem) => problems.push(format!("{id}: {problem}")),
+            }
+        }
+        ardia_telemetry::counts::count("plugins_v3_safe_mode_exited");
+        self.env.changed();
+        if problems.is_empty() {
+            Ok(started)
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    pub fn reload_timed(self: &Arc<Self>, id: &str) -> Result<Duration, String> {
+        let started = Instant::now();
+        let outcome = self.reload(id);
+        let took = started.elapsed();
+        self.note_reload(id, took);
+        outcome.map(|()| took)
+    }
+
+    pub fn note_reload(&self, id: &str, took: Duration) {
+        self.reload_times
+            .lock()
+            .insert(id.to_owned(), took.as_secs_f64() * 1000.0);
+    }
+
+    pub fn start_hot_reload(self: &Arc<Self>) {
+        if self.closing() {
+            return;
+        }
+        let hot = super::super::hot_reload::HotReloader::start(self);
+        if let Some(previous) = self.hot.lock().replace(hot) {
+            previous.stop();
+        }
+        self.refresh_hot();
+    }
+
+    pub(super) fn refresh_hot(&self) {
+        let Some(hot) = self.hot.lock().clone() else {
+            return;
+        };
+        let running: Vec<super::super::hot_reload::Tracked> = self
+            .plugins
+            .lock()
+            .iter()
+            .filter_map(|(id, entry)| {
+                let running = entry.running.as_ref()?;
+                Some(super::super::hot_reload::Tracked {
+                    id: id.clone(),
+                    dir: running.dir.clone(),
+                    manifest: running.ctx.manifest.clone(),
+                })
+            })
+            .collect();
+        hot.track(running);
+    }
+
+    pub(super) fn stop_hot_reload(&self) {
+        if let Some(hot) = self.hot.lock().take() {
+            hot.stop();
+        }
+    }
+
+    pub fn last_reload_ms(&self, id: &str) -> Option<f64> {
+        self.reload_times.lock().get(id).copied()
+    }
+
+    pub fn any_enabled(&self) -> bool {
+        self.book.lock().any_enabled()
+    }
+
+    pub fn inspected(&self) -> Vec<Inspected> {
+        self.plugins
+            .lock()
+            .iter()
+            .map(|(id, entry)| Inspected {
+                id: id.clone(),
+                manifest: entry.found.manifest.as_ref().ok().cloned(),
+                problems: entry.problems.clone(),
+                ctx: entry
+                    .running
+                    .as_ref()
+                    .map(|running| Arc::clone(&running.ctx)),
+            })
+            .collect()
+    }
+}

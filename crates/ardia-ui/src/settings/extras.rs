@@ -842,6 +842,11 @@ pub fn access_cards(view: &SettingsWindowView) -> Option<AnyElement> {
         div()
             .debug_selector(|| "plugins-access".to_owned())
             .child(section(&p, "Plugin Access"))
+            .child(
+                TextButton::new("plugins-open-inspector", "Open Plugin Inspector", &p)
+                    .look(TextLook::Link)
+                    .on_click(view.emit.click(cmd("inspector"))),
+            )
             .children(
                 disclosures
                     .iter()
@@ -1504,6 +1509,9 @@ pub fn run(
         "howToAdd" => {
             view.extras.how_to_add = true;
         }
+        "inspector" => view
+            .host
+            .open_utility_window(crate::host::UtilityWindowKind::PluginInspector),
         "open" => {
             if !argument.is_empty() {
                 subpages::open_detail(view, Some(Detail::Plugin(argument.to_owned())), window, cx);

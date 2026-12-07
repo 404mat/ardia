@@ -126,6 +126,7 @@ impl Manager {
 
     pub fn shutdown(&self) -> usize {
         self.stopped.store(true, Ordering::Release);
+        self.stop_hot_reload();
         let deadline = Instant::now() + SHUTDOWN_BUDGET;
         let watcher = self.folder_watch.lock().take();
         let (stopped, waiting) = std::sync::mpsc::channel();

@@ -117,6 +117,7 @@ string_enum!(Command {
     ManageExtensions = "manageExtensions",
     PinExtensions = "pinExtensions",
     ManagePlugins = "managePlugins",
+    PluginInspector = "pluginInspector",
     Autofill = "autofill",
     OpenFile = "openFile",
     SavePage = "savePage",
@@ -727,6 +728,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec(Command::ManageExtensions, "Manage Extensions…"),
     spec(Command::PinExtensions, "Pin Extensions…"),
     spec(Command::ManagePlugins, "Plugins…").symbol("puzzlepiece.extension"),
+    spec(Command::PluginInspector, "Plugin Inspector")
+        .symbol("ladybug")
+        .keys(&["⌥⇧⌘P"]),
     spec(Command::Autofill, "Autofill")
         .page_in_little()
         .variants(AUTOFILL),

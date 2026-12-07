@@ -204,6 +204,7 @@ mod platform {
 
     struct Inner {
         queue: usize,
+        latency: f64,
         on_change: OnChange,
         state: Mutex<State>,
     }
@@ -420,7 +421,7 @@ mod platform {
                 &mut context,
                 &*array as *const NSArray<NSString> as *const c_void,
                 since,
-                LATENCY,
+                inner.latency,
                 FILE_EVENTS | WATCH_ROOT | NO_DEFER,
             )
         };
@@ -446,11 +447,16 @@ mod platform {
 
     impl FolderWatcher {
         pub fn new(on_change: OnChange) -> FolderWatcher {
+            Self::with_latency(std::time::Duration::from_secs_f64(LATENCY), on_change)
+        }
+
+        pub fn with_latency(latency: std::time::Duration, on_change: OnChange) -> FolderWatcher {
             let queue = unsafe {
                 dispatch_queue_create(c"ardia.shared-folders.watch".as_ptr(), std::ptr::null())
             };
             let inner = Arc::new(Inner {
                 queue: queue as usize,
+                latency: latency.as_secs_f64().clamp(0.0, LATENCY),
                 on_change,
                 state: Mutex::new(State {
                     stream: 0,
@@ -754,6 +760,10 @@ mod platform {
     }
 
     impl FolderWatcher {
+        pub fn with_latency(_latency: std::time::Duration, on_change: OnChange) -> FolderWatcher {
+            Self::new(on_change)
+        }
+
         pub fn new(on_change: OnChange) -> FolderWatcher {
             let (sender, receiver) = mpsc::channel();
             let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));

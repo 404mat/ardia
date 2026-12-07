@@ -89,9 +89,10 @@ impl HostPolicy for AppPolicy {
     }
 
     fn pre_handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
-        self.coordinator
-            .upgrade()
-            .is_some_and(|coordinator| coordinator.take_linux_page_shortcut(window, event))
+        self.coordinator.upgrade().is_some_and(|coordinator| {
+            coordinator.take_mac_safe_mode_key(window, event)
+                || coordinator.take_linux_page_shortcut(window, event)
+        })
     }
 
     fn handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
@@ -229,11 +230,51 @@ fn is_unmodified_escape(
     event.key_code == escape_key_code(backend) || event.characters_ignoring_modifiers == "\u{1b}"
 }
 
+pub fn mac_safe_mode_chord() -> KeyChord {
+    use ardia_engine::Modifiers;
+    KeyChord::new(
+        "r",
+        Modifiers::COMMAND | Modifiers::OPTION | Modifiers::SHIFT,
+    )
+    .normalized()
+}
+
+pub fn is_mac_safe_mode_key(event: &ardia_engine::KeyEvent) -> bool {
+    event.kind == ardia_engine::KeyEventKind::Down
+        && !event.is_repeat
+        && event.chord() == mac_safe_mode_chord()
+}
+
 pub fn popups_open_as_tabs_in(enabled: bool, front: Option<WindowKind>) -> bool {
     enabled && front != Some(WindowKind::LittleArdia)
 }
 
 impl AppCoordinator {
+    pub fn take_mac_safe_mode_key(
+        &self,
+        engine_window: EngineWindowId,
+        event: &ardia_engine::KeyEvent,
+    ) -> bool {
+        if self.backend() != ardia_engine::EngineBackend::Mac || !is_mac_safe_mode_key(event) {
+            return false;
+        }
+        let Some(window) = self
+            .bridge
+            .try_lock()
+            .and_then(|bridge| bridge.windows.by_right(&engine_window).cloned())
+        else {
+            return false;
+        };
+        ardia_telemetry::counts::count("mac_page_safe_mode_taken");
+        self.effect(crate::coordinator::ShellEffect::RunCommand {
+            window,
+            window_number: None,
+            command: ardia_ui::keybindings::SAFE_MODE_COMMAND.to_owned(),
+            mouse_flags: None,
+        });
+        true
+    }
+
     pub fn take_linux_page_shortcut(
         &self,
         engine_window: EngineWindowId,
@@ -637,6 +678,7 @@ pub fn reserved_chords(bar: &ardia_engine::macos::menu::MenuBar) -> Vec<KeyChord
                 ardia_engine::Modifiers(shortcut.modifiers),
             ))
         })
+        .chain(std::iter::once(mac_safe_mode_chord()))
         .collect()
 }
 
@@ -663,6 +705,7 @@ mod reserved_tests {
                 KeyChord::new("a", Modifiers::SHIFT | Modifiers::COMMAND),
                 "⇧⌘A",
             ),
+            (mac_safe_mode_chord(), "⌥⇧⌘R"),
         ] {
             assert!(
                 reserved.contains(&chord),

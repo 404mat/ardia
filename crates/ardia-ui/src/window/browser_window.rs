@@ -199,13 +199,11 @@ fn recovery_interceptor(window: &Window, cx: &mut Context<BrowserWindowView>) ->
             return;
         }
         let stroke = crate::keybindings::plugins::Stroke::from_keystroke(&event.keystroke);
-        if crate::keybindings::plugins::note_recovery_key(
+        if let Some(key) = crate::keybindings::plugins::note_recovery_key(
             me,
             &stroke,
             crate::sidebar::motion_clock::now(),
-        )
-        .is_some()
-            && recover_chrome(window, cx)
+        ) && recover_chrome(key, window, cx)
         {
             cx.stop_propagation();
         }
@@ -238,8 +236,19 @@ fn plugin_key_interceptor(
     })
 }
 
-fn recover_chrome(window: &mut Window, cx: &mut App) -> bool {
-    let recovered = crate::chrome_slots::recover(cx);
+fn recover_chrome(
+    key: crate::keybindings::plugins::ReservedKey,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let recovered = match key {
+        crate::keybindings::plugins::ReservedKey::SafeMode => {
+            crate::chrome_slots::enter_safe_mode(cx) || crate::chrome_slots::recover(cx)
+        }
+        crate::keybindings::plugins::ReservedKey::EscapeRecovery => {
+            crate::chrome_slots::recover(cx)
+        }
+    };
     if recovered {
         window.refresh();
     }
@@ -3743,9 +3752,10 @@ impl BrowserWindowView {
             _ => return self.run_command(&action.id, window, cx),
         };
         let now = crate::sidebar::motion_clock::now();
-        if crate::keybindings::plugins::note_recovery_key(self.gpui_window, &stroke, now).is_some()
+        if let Some(key) =
+            crate::keybindings::plugins::note_recovery_key(self.gpui_window, &stroke, now)
         {
-            recover_chrome(window, cx);
+            recover_chrome(key, window, cx);
         }
     }
 
@@ -4426,6 +4436,7 @@ impl BrowserWindowView {
         }
         let background = self.look.p.card;
         let mut views = HashMap::new();
+        let mut docked = HashMap::new();
         for (tab, radius) in frame.mounted {
             if stock.contains_key(&tab) {
                 continue;
@@ -4435,11 +4446,35 @@ impl BrowserWindowView {
             };
             let drawn_page = crate::pages::InternalPage::of(&live.url).is_some()
                 || crate::plugins::overlays::shows_plugin_page(&self.host, &live.url);
-            let handle = self
-                .host
-                .tab_native_views(tab.clone())
+            let natives = self.host.tab_native_views(tab.clone());
+            let handle = natives
+                .as_ref()
                 .and_then(|views| views.page_view)
                 .filter(|_| !drawn_page);
+            let measured = crate::window::viewports::measured(me, &tab)
+                .map(crate::window::viewport_devtools::container_of);
+            let layout = natives
+                .as_ref()
+                .and_then(|views| views.devtools_view)
+                .filter(|_| !drawn_page)
+                .zip(measured)
+                .and_then(|(devtools, container)| {
+                    self.host
+                        .devtools_layout(tab.clone(), container)
+                        .filter(|layout| {
+                            crate::window::viewport_devtools::split(container, Some(*layout))
+                                .is_some()
+                        })
+                        .map(|layout| (devtools, layout, container))
+                });
+            let devtools = self.natives.attach(
+                &tab,
+                true,
+                layout.map(|(devtools, _, _)| devtools),
+                background,
+                window,
+                cx,
+            );
             let Some(view) = self
                 .natives
                 .attach(&tab, false, handle, background, window, cx)
@@ -4447,19 +4482,42 @@ impl BrowserWindowView {
                 continue;
             };
             view.set_round_visible_clip(true);
-            self.natives.round(
-                &tab,
-                false,
-                gpui::Corners::all(crate::scale::px(radius)),
-                window,
-                cx,
-            );
+            let shape = gpui::Corners::all(crate::scale::px(radius));
+            let layout = layout.map(|(_, layout, container)| (layout, container));
+            match (devtools, layout) {
+                (Some(devtools), Some((layout, container))) => {
+                    devtools.set_round_visible_clip(true);
+                    self.natives.round(
+                        &tab,
+                        false,
+                        crate::content::web_slot::docked_corners(shape, layout.page, container),
+                        window,
+                        cx,
+                    );
+                    self.natives.round(
+                        &tab,
+                        true,
+                        crate::content::web_slot::docked_corners(shape, layout.devtools, container),
+                        window,
+                        cx,
+                    );
+                    docked.insert(
+                        tab.clone(),
+                        crate::window::viewport_devtools::Docked {
+                            view: devtools,
+                            layout,
+                        },
+                    );
+                }
+                _ => self.natives.round(&tab, false, shape, window, cx),
+            }
             if let Some(handle) = handle {
                 self.watch_page_focus(&tab, handle, &view, window, cx);
             }
             views.insert(tab, view);
         }
         crate::window::viewports::publish(me, views);
+        crate::window::viewport_devtools::publish(me, docked);
     }
 
     pub fn viewport_report(&self) -> crate::window::viewports::ViewportReport {

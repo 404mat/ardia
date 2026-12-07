@@ -247,6 +247,7 @@ pub(crate) fn sweep() -> impl IntoElement {
 }
 
 pub(crate) fn forget(window: gpui::WindowId) {
+    crate::window::viewport_devtools::forget(window);
     MOUNTS.with_borrow_mut(|all| all.remove(&window));
 }
 
@@ -385,9 +386,23 @@ impl TabViewport {
                     window.request_animation_frame();
                 }
                 let shell = shell.when_some(background, |shell, fill| shell.bg(fill));
-                match drawn {
-                    Some(drawn) => shell.child(drawn).into_any_element(),
-                    None => shell
+                let docked = crate::window::viewport_devtools::docked_split(
+                    id,
+                    &self.tab,
+                    measured(id, &self.tab),
+                );
+                match (drawn, docked) {
+                    (Some(drawn), _) => shell.child(drawn).into_any_element(),
+                    (None, Some((docked, split))) => shell
+                        .child(crate::window::viewport_devtools::panes(
+                            &self.tab,
+                            view,
+                            docked,
+                            split,
+                            PageSlots::current(window),
+                        ))
+                        .into_any_element(),
+                    (None, None) => shell
                         .when_some(PageSlots::current(window), |shell, slots| {
                             shell.child(slots.measure(&self.tab))
                         })

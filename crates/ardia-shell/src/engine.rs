@@ -2,6 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::diagnostics::Diagnostics;
 use crate::host_module::HostRegistry;
 use crate::loader::ModuleSource;
 use crate::runtime::HostLink;
@@ -94,6 +95,7 @@ pub struct EngineEnv {
     pub widget_names: Arc<[String]>,
     pub link: HostLink,
     pub epoch: Epoch,
+    pub diagnostics: Arc<Diagnostics>,
 }
 
 pub trait ScriptEngine {

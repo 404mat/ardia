@@ -162,15 +162,16 @@ pub enum ReservedKey {
 }
 
 pub fn safe_mode_stroke() -> Stroke {
+    let mac = ardia_state::shortcuts::Platform::current().is_mac();
     Stroke {
         mods: Modifiers {
-            control: true,
+            control: !mac,
             option: true,
             shift: true,
-            command: false,
+            command: mac,
             function: false,
         },
-        key: "s".to_owned(),
+        key: "r".to_owned(),
     }
 }
 
@@ -284,7 +285,7 @@ pub fn dispatch_live_in(
     private: bool,
     cx: &mut App,
 ) -> bool {
-    if !has_live_bindings(cx) {
+    if crate::chrome_slots::latched() || !has_live_bindings(cx) {
         return false;
     }
     let allowed = private.then(private_window_owners);
@@ -1240,7 +1241,9 @@ mod tests {
     fn the_safe_mode_chord_is_never_bindable_or_shadowed() {
         let mut registry = PluginKeymapRegistry::new();
         assert_eq!(
-            registry.register(PluginBinding::new("p", "x", "g ctrl+alt+shift+s").unwrap()),
+            registry.register(
+                PluginBinding::new("p", "x", &format!("g {}", safe_mode_stroke())).unwrap()
+            ),
             Err(KeymapError::Reserved(ReservedKey::SafeMode))
         );
         let _ = registry

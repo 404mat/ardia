@@ -1551,6 +1551,7 @@ pub enum UtilityWindowKind {
     Import,
     Onboarding,
     Intro,
+    PluginInspector,
 }
 
 impl UtilityWindowKind {

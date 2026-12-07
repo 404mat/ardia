@@ -292,6 +292,27 @@ impl Pillars {
         self.schedule_sync();
     }
 
+    pub fn reread_page_assets(self: &Arc<Self>) -> Result<(), String> {
+        let fresh = ScriptSet::from_contributions(&self.dir, &self.manifest.contributions)
+            .map_err(|problems| problems.join("; "))?;
+        {
+            let mut scripts = self.scripts.lock();
+            let mut next = fresh;
+            next.scripts.extend(
+                scripts
+                    .scripts
+                    .iter()
+                    .filter(|script| script.runtime)
+                    .cloned(),
+            );
+            next.styles
+                .extend(scripts.styles.iter().filter(|style| style.runtime).cloned());
+            *scripts = next;
+        }
+        self.scripts_changed();
+        Ok(())
+    }
+
     pub fn schedule_sync(self: &Arc<Self>) {
         if self.is_retired() || self.queued.swap(true, Ordering::AcqRel) {
             return;

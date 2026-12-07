@@ -398,6 +398,7 @@ impl QuickJsEngine {
         };
         let source = runtime_source(env.limits.max_nodes);
         let host_registry = env.host.clone();
+        let diagnostics = env.diagnostics.clone();
         let link = env.link;
         let epoch = env.epoch;
         engine.turn(move |ctx| {
@@ -429,8 +430,9 @@ impl QuickJsEngine {
             )?;
             native.set(
                 "log",
-                Function::new(ctx.clone(), |level: String, message: String| {
+                Function::new(ctx.clone(), move |level: String, message: String| {
                     let message = clip(message);
+                    diagnostics.log(crate::diagnostics::ConsoleLevel::parse(&level), &message);
                     match level.as_str() {
                         "error" => log::error!(target: "ardia_shell::script", "{message}"),
                         "warn" => log::warn!(target: "ardia_shell::script", "{message}"),
