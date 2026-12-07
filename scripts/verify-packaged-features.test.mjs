@@ -195,11 +195,13 @@ test("the extensions checks need uBlock Origin loaded and a finished, rendered e
   assert.deepEqual([empty.ok, empty.symptom], [false, "ubo-missing"], "an empty list with no uBlock Origin never passes");
   assert.equal(judgeExtensionsList([{ id: "a", name: "Dark Reader", enabled: true }], []).ok, false);
   assert.equal(judgeExtensionsList({ error: "x" }).symptom, null);
-  const rendered = { url: "chrome://extensions/", title: "Extensions", readyState: "complete", manager: true, toolbar: true, items: 0, textLength: 120, errorPage: false };
+  const rendered = { url: "chrome://extensions/", title: "Extensions", readyState: "complete", manager: true, toolbar: true, list: true, listText: 19, items: 0, textLength: 120, errorPage: false };
   assert.equal(judgeExtensionsPage(rendered).ok, true);
   assert.equal(judgeExtensionsPage({ ...rendered, manager: false }).ok, false);
   assert.equal(judgeExtensionsPage({ ...rendered, toolbar: false }).ok, false, "a manager without its toolbar never rendered");
-  assert.equal(judgeExtensionsPage({ ...rendered, textLength: 0 }).ok, false);
+  assert.equal(judgeExtensionsPage({ ...rendered, list: false }).ok, false, "a hidden extension list never rendered");
+  assert.equal(judgeExtensionsPage({ ...rendered, listText: 0, items: 0 }).ok, false, "an empty extension list never rendered");
+  assert.equal(judgeExtensionsPage({ ...rendered, listText: 0 }).ok, false);
   assert.equal(judgeExtensionsPage({ ...rendered, url: "chrome-error://chromewebdata/", errorPage: true }).ok, false);
   assert.equal(judgeExtensionsPage({ ...rendered, url: "about:blank" }).ok, false);
   const loading = judgeExtensionsPage({ ...rendered, readyState: "loading" });
@@ -493,11 +495,12 @@ test("runFeatureChecks writes a report from features.status and extensions.list"
   };
   const ardia = await fakeArdia({ "features.status": status, "extensions.list": [{ id: UBO_ID, name: "uBlock Origin", enabled: true }] });
   const control = await connectControl(ardia.path);
+  const devtools = await brokenTargetList(200, []);
   const out = mkdtempSync(join(tmpdir(), "features-out-"));
   try {
     const report = await runFeatureChecks({
       control,
-      cdpPort: 1,
+      cdpPort: devtools.port,
       platform: "windows",
       out,
       app: join(out, "ArdiaGPUI"),
@@ -531,6 +534,7 @@ test("runFeatureChecks writes a report from features.status and extensions.list"
     assert.match(installed.results[0].detail, /Updates aren't set up for this build/);
   } finally {
     control.close();
+    await devtools.close();
     await ardia.close();
     rmSync(out, { recursive: true, force: true });
   }
@@ -614,8 +618,8 @@ async function silentDevtools() {
   };
 }
 
-function element(localName, children = [], shadow = null) {
-  const node = { nodeType: 1, localName, nodeName: localName.toUpperCase(), childNodes: children, shadowRoot: shadow };
+function element(localName, children = [], shadow = null, { hidden = false } = {}) {
+  const node = { nodeType: 1, localName, nodeName: localName.toUpperCase(), childNodes: children, shadowRoot: shadow, hidden, hasAttribute: (name) => name === "hidden" && hidden };
   for (const child of children) child.parentNode = node;
   return node;
 }
@@ -640,13 +644,29 @@ test("the extensions page probe reads text and items through nested shadow roots
   const toolbar = element("extensions-toolbar", [], fragment([text("Extensions"), element("style", [text(".x{}")])]));
   const manager = element("extensions-manager", [], fragment([element("style", [text(":host{display:block}")]), toolbar, items]));
   const probe = runProbe(manager);
-  assert.equal(probe.manager, true);
-  assert.equal(probe.toolbar, true);
-  assert.equal(probe.items, 1);
+  assert.deepEqual([probe.manager, probe.toolbar, probe.list, probe.items], [true, true, true, 1]);
+  assert.equal(probe.listText, "No extensions found".length + "Dark Reader".length);
   assert.equal(probe.textLength, "No extensions found".length + "Dark Reader".length + "Extensions".length, "style text never counts");
   assert.equal(judgeExtensionsPage(probe).ok, true);
-  const blank = runProbe(element("extensions-manager", [], fragment([element("extensions-toolbar", [], fragment([]))])));
-  assert.deepEqual([judgeExtensionsPage(blank).ok, judgeExtensionsPage(blank).symptom], [false, "not-rendered"]);
+  const empty = runProbe(element("extensions-manager", [], fragment([element("extensions-toolbar", [], fragment([])), element("extensions-item-list", [], fragment([text("No extensions found")]))])));
+  assert.equal(judgeExtensionsPage(empty).ok, true, "a profile with no extensions renders its empty list");
+});
+
+test("the extensions page probe fails while the list waits for getExtensionsInfo or only noscript text shows", () => {
+  const loading = runProbe(element("extensions-manager", [], fragment([
+    element("extensions-toolbar", [], fragment([text("Extensions")])),
+    element("extensions-item-list", [], fragment([text("No extensions found")]), { hidden: true }),
+  ])));
+  assert.equal(loading.list, false, "a hidden list isn't shown");
+  assert.deepEqual([judgeExtensionsPage(loading).ok, judgeExtensionsPage(loading).symptom], [false, "not-rendered"]);
+  const noscript = runProbe(element("extensions-manager", [], fragment([
+    element("extensions-toolbar", [], fragment([])),
+    element("noscript", [text("Enable JavaScript to see your extensions")]),
+    element("template", [text("template text")]),
+    element("script", [text("var x = 1")]),
+  ])));
+  assert.deepEqual([noscript.textLength, noscript.list], [0, false]);
+  assert.equal(judgeExtensionsPage(noscript).ok, false);
 });
 
 async function brokenTargetList(status, body) {
@@ -657,6 +677,16 @@ async function brokenTargetList(status, body) {
       res.end(JSON.stringify({ Browser: "Mock/1", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/browser` }));
       return;
     }
+    if (req.url === "/json/list-elsewhere") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("[]");
+      return;
+    }
+    if (status === 302) {
+      res.writeHead(302, { location: "/json/list-elsewhere" });
+      res.end();
+      return;
+    }
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   });
@@ -664,7 +694,7 @@ async function brokenTargetList(status, body) {
   return { port: server.address().port, close: () => new Promise((done) => server.close(done)) };
 }
 
-for (const [status, body] of [[503, []], [200, { targets: [] }]]) {
+for (const [status, body] of [[503, []], [200, { targets: [] }], [302, null]]) {
   test(`a /json/list answering HTTP ${status} with ${JSON.stringify(body)} never proves uBlock Origin missing`, async () => {
     const devtools = await brokenTargetList(status, body);
     const out = mkdtempSync(join(tmpdir(), "features-out-"));
@@ -688,6 +718,26 @@ for (const [status, body] of [[503, []], [200, { targets: [] }]]) {
     }
   });
 }
+
+test("a malformed /json/list fails extensions.listed even when the control socket lists uBlock Origin", async () => {
+  const devtools = await brokenTargetList(200, { targets: [] });
+  const out = mkdtempSync(join(tmpdir(), "features-out-"));
+  try {
+    const report = await runFeatureChecks({
+      control: { call: async () => [{ id: UBO_ID, name: "uBlock Origin", enabled: true }] },
+      cdpPort: devtools.port,
+      platform: "linux",
+      out,
+      only: ["extensions.listed"],
+      timeoutSeconds: 1.5,
+    });
+    assert.deepEqual(report.results.map((result) => [result.id, result.status, result.symptom]), [["extensions.listed", "FAIL", null]], "never XPASS or XFAIL on a broken target list");
+    assert.match(report.results[0].detail, /target list didn't answer with a list/);
+  } finally {
+    await devtools.close();
+    rmSync(out, { recursive: true, force: true });
+  }
+});
 
 test("a connected DevTools page that stops answering Runtime.evaluate can't hold a probe past the shared deadline", async () => {
   const devtools = await silentDevtools();

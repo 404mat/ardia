@@ -802,6 +802,84 @@ class CacheTimeAgreementTest(unittest.TestCase):
         for receipt in (pr_target, clippy_target):
             self.assertGreaterEqual(stamped, receipt["crates/ui/src/lib.rs"][1], "no target dir sees a source older than its own receipt says")
 
+    def test_a_scoped_receipt_leaves_out_packages_the_build_skipped(self):
+        root = Path("/repo")
+        metadata = {"packages": [
+            {"name": "app", "manifest_path": "/repo/crates/app/Cargo.toml", "dependencies": [{"name": "ui", "path": "/repo/crates/ui"}, {"name": "serde"}]},
+            {"name": "ui", "manifest_path": "/repo/crates/ui/Cargo.toml", "dependencies": [{"name": "gpui", "path": "/repo/third_party/gpui"}]},
+            {"name": "gpui", "manifest_path": "/repo/third_party/gpui/Cargo.toml", "dependencies": []},
+            {"name": "shell", "manifest_path": "/repo/crates/shell/Cargo.toml", "dependencies": []},
+        ]}
+        self.assertEqual(self.cache.built_closure(metadata, ["app"]), {"app", "ui", "gpui"})
+        skipped = self.cache.skipped_package_dirs(metadata, root, ["app"])
+        self.assertEqual(skipped, ["crates/shell"])
+        self.assertFalse(self.cache.recordable("crates/shell/src/lib.rs", skipped))
+        self.assertTrue(self.cache.recordable("crates/shell-extra/src/lib.rs", skipped), "a sibling folder sharing a prefix isn't skipped")
+        self.assertTrue(self.cache.recordable("crates/app/src/lib.rs", skipped))
+        self.assertTrue(self.cache.recordable("Cargo.lock", skipped), "workspace files outside any package keep their time")
+        with self.assertRaisesRegex(ValueError, "no workspace package named nope"):
+            self.cache.built_closure(metadata, ["nope"])
+
+    def test_real_cargo_rebuilds_a_crate_a_scoped_build_skipped_after_a_late_cache_restore(self):
+        import os
+        import shutil
+        import subprocess
+        if not (os.environ.get("CI") or os.environ.get("GPUI_CACHE_TIMES_CARGO")):
+            self.skipTest("builds a scratch Cargo workspace; runs on CI or with GPUI_CACHE_TIMES_CARGO=1")
+        cargo = shutil.which("cargo")
+        self.assertIsNotNone(cargo, "cargo is needed to prove the skipped-crate case")
+        script = Path(__file__).with_name("gpui-cache-times.py").resolve()
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "repo"
+            target = Path(directory) / "target"
+            env = {**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_INCREMENTAL": "0", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+            def run(*args):
+                return subprocess.run(args, cwd=repo, env=env, check=True, capture_output=True, text=True)
+
+            def write(path, text):
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).write_text(text)
+
+            write("Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["built", "skipped"]\n')
+            for name in ("built", "skipped"):
+                write(f"{name}/Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n')
+            write("built/src/lib.rs", "pub fn f() -> u32 { 1 }\n")
+            write("skipped/src/lib.rs", "pub const VALUE: u32 = 1;\n")
+            write(".gitignore", "Cargo.lock\n")
+            run("git", "init", "-q")
+            run("git", "add", "-A")
+            run("git", "commit", "-qm", "one")
+            run(cargo, "build", "-q", "--offline")
+            write("skipped/src/lib.rs", "pub const VALUE: u32 = 2;\n")
+            run("git", "commit", "-qam", "two")
+            run(cargo, "build", "-q", "--offline", "-p", "built")
+            sha = run("git", "rev-parse", "HEAD").stdout.strip()
+            tracked = run("git", "ls-files").stdout.split()
+            base = 1_700_000_000
+
+            def stamp_sources(seconds):
+                for path in tracked:
+                    os.utime(repo / path, (seconds, seconds))
+
+            def stamp_target(seconds):
+                for folder, _, files in os.walk(target):
+                    for name in files:
+                        os.utime(Path(folder) / name, (seconds, seconds))
+
+            def rebuilds_skipped(scope):
+                receipt = Path(directory) / f"receipt-{len(scope)}.json"
+                stamp_sources(base)
+                stamp_target(base + 100)
+                run("python3", "-I", str(script), "record", sha, str(receipt), "--crates", scope)
+                stamp_sources(base + 200)
+                run("python3", "-I", str(script), "restore", sha, str(receipt))
+                output = run(cargo, "build", "-v", "--offline", "-p", "skipped").stderr
+                return "Compiling skipped" in output or "Dirty skipped" in output
+
+            self.assertFalse(rebuilds_skipped(""), "unscoped, the receipt backdates skipped's new source below its stale artifact and Cargo reuses it")
+            self.assertTrue(rebuilds_skipped("built"), "scoped to what the build compiled, skipped's source keeps its checkout time and Cargo rebuilds it")
+
     def test_a_missing_receipt_restores_nothing(self):
         with tempfile.TemporaryDirectory() as directory:
             present = Path(directory) / "present.json"

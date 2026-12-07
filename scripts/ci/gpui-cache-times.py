@@ -21,6 +21,48 @@ def tracked_entries(commit):
             yield os.fsdecode(path), metadata.decode()
 
 
+def package_dirs(metadata, root):
+    root = Path(root).resolve()
+    dirs = {}
+    for package in metadata.get("packages", []):
+        dirs[package["name"]] = Path(package["manifest_path"]).resolve().parent
+        for dependency in package.get("dependencies", []):
+            if dependency.get("path"):
+                dirs.setdefault(dependency["name"], Path(dependency["path"]).resolve())
+    return {name: path.relative_to(root).as_posix() if path.is_relative_to(root) else None for name, path in dirs.items()}
+
+
+def built_closure(metadata, crates):
+    by_name = {package["name"]: package for package in metadata.get("packages", [])}
+    unknown = [name for name in crates if name not in by_name]
+    if unknown:
+        raise ValueError(f"no workspace package named {', '.join(unknown)}")
+    seen = set()
+    pending = list(crates)
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for dependency in by_name.get(name, {}).get("dependencies", []):
+            if dependency.get("path"):
+                pending.append(dependency["name"])
+    return seen
+
+
+def skipped_package_dirs(metadata, root, crates):
+    built = built_closure(metadata, crates)
+    return sorted(path for name, path in package_dirs(metadata, root).items() if path and name not in built)
+
+
+def recordable(path, skipped):
+    return not any(path == folder or path.startswith(folder + "/") for folder in skipped)
+
+
+def workspace_metadata():
+    return json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"]))
+
+
 def agreed_times(receipts):
     if not receipts:
         return {}
@@ -55,6 +97,7 @@ def main():
     parser.add_argument("command", choices=("restore", "record"))
     parser.add_argument("commit")
     parser.add_argument("receipt", type=Path, nargs="+")
+    parser.add_argument("--crates", default="")
     args = parser.parse_args()
     if args.command == "restore":
         if all(receipt.is_file() for receipt in args.receipt):
@@ -68,8 +111,13 @@ def main():
         if len(args.receipt) != 1:
             parser.error("record takes one receipt")
         args.receipt = args.receipt[0]
+        crates = [name for name in args.crates.split(",") if name]
+        skipped = skipped_package_dirs(workspace_metadata(), Path.cwd(), crates) if crates else []
         recorded = {path: [identity, os.lstat(path).st_mtime_ns]
-                    for path, identity in tracked_entries(args.commit)}
+                    for path, identity in tracked_entries(args.commit)
+                    if recordable(path, skipped)}
+        if skipped:
+            print(f"Recorded no timestamps for packages this build skipped: {', '.join(skipped)}")
         args.receipt.write_text(json.dumps(recorded, separators=(",", ":")))
 
 

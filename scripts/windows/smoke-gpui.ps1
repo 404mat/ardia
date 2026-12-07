@@ -16,9 +16,11 @@ if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $exe) "ardia-plu
 
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $outRoot = (Resolve-Path -LiteralPath $Out).Path
+$testCopy = $null
 if (-not $NoFeatures) {
   . (Join-Path $PSScriptRoot "gpui-layout.ps1")
-  $testCopy = New-GpuiTestCopy (Split-Path -Parent $exe) (Join-Path $outRoot "test-build")
+  if (Test-PathInside $outRoot (Split-Path -Parent $exe)) { throw "-Out '$outRoot' is inside -App, so the test copy's marker would land in the build the installer packs" }
+  $testCopy = New-GpuiTestCopy (Split-Path -Parent $exe) (Join-Path $outRoot "test-build") -Replace
   $exe = Join-Path $testCopy "Ardia.exe"
 }
 $dataDir = Join-Path $outRoot "scratch-data"
@@ -289,6 +291,13 @@ try {
     if ($stdoutTask.Wait(3000)) { [System.IO.File]::WriteAllText($stdoutPath, $stdoutTask.Result, $utf8) }
     if ($stderrTask.Wait(3000)) { [System.IO.File]::WriteAllText($stderrPath, $stderrTask.Result, $utf8) }
   } catch {}
+  if ($testCopy) {
+    $removed = $false
+    for ($attempt = 0; $attempt -lt 20 -and -not $removed; $attempt++) {
+      try { Remove-GpuiTestCopy $testCopy; $removed = $true } catch { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $removed) { $results.Add("INFO  the test copy at $testCopy stays: a process still holds it") }
+  }
   $sessionPath = Join-Path $dataDir "session.json"
   if (Test-Path -LiteralPath $sessionPath -PathType Leaf) {
     try {

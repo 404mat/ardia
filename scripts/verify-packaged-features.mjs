@@ -30,7 +30,9 @@ unnoticed. Every probe shares one deadline (--timeout-seconds) and retries trans
 
 Launch mode starts a hidden scratch instance of --app (ARDIA_BACKGROUND=1, a scratch ARDIA_DATA_DIR, and on Linux a
 scratch HOME and XDG folders so no launcher can open the real profile; the debugging port is ARDIA_REMOTE_DEBUGGING_PORT
-on macOS and Windows, whose engines open it only for a scratch test instance, and --remote-debugging-port on Linux), runs the checks, quits it, waits for its
+on macOS and Windows, whose engines open it only for a scratch test instance, and --remote-debugging-port on Linux;
+on Windows that also means a test build, so pass a copy made with New-GpuiTestCopy from scripts/windows/gpui-layout.ps1,
+which carries Ardia.test-build, or the DevTools checks can't reach it), runs the checks, quits it, waits for its
 whole process family to exit and removes the scratch folder. macOS takes an exported or copied Ardia.app outside
 /Applications, never the installed one. Attach mode checks an instance a smoke test already launched, adding no
 launch.
@@ -253,9 +255,9 @@ export function judgeExtensionsList(list, targets = []) {
 
 export function judgeExtensionsPage(probe) {
   if (!probe) return unanswered("chrome://extensions never answered DevTools");
-  const state = `url ${probe.url}, readyState ${probe.readyState}, title ${JSON.stringify(probe.title)}, extensions-manager ${probe.manager ? "present" : "missing"}, toolbar ${probe.toolbar ? "present" : "missing"}, ${probe.items} items, ${probe.textLength} characters through its shadow roots`;
+  const state = `url ${probe.url}, readyState ${probe.readyState}, title ${JSON.stringify(probe.title)}, extensions-manager ${probe.manager ? "present" : "missing"}, toolbar ${probe.toolbar ? "present" : "missing"}, extension list ${probe.list ? "shown" : "hidden or missing"}, ${probe.items} items, ${probe.listText} characters in the list and ${probe.textLength} in all, through its shadow roots`;
   if (probe.readyState !== "complete" && !probe.errorPage) return { ok: false, symptom: null, detail: `chrome://extensions never finished loading (${state})` };
-  const ok = /^chrome:\/\/extensions\/?/.test(probe.url) && probe.manager && probe.toolbar && probe.textLength > 0 && !probe.errorPage;
+  const ok = /^chrome:\/\/extensions\/?/.test(probe.url) && probe.manager && probe.toolbar && probe.list && (probe.items > 0 || probe.listText > 0) && !probe.errorPage;
   return { ok: Boolean(ok), symptom: ok ? null : "not-rendered", detail: ok ? state : `chrome://extensions didn't render (${state}${probe.errorPage ? ", an error page" : ""})` };
 }
 
@@ -442,8 +444,8 @@ export function startFixture() {
 const left = (deadline, cap = Infinity) => Math.max(1, Math.min(cap, deadline - Date.now()));
 
 async function cdpJson(cdpPort, path, deadline) {
-  const response = await fetch(`http://127.0.0.1:${cdpPort}${path}`, { signal: AbortSignal.timeout(left(deadline, 5000)) });
-  if (!response.ok) throw new Error(`DevTools ${path} answered HTTP ${response.status}`);
+  const response = await fetch(`http://127.0.0.1:${cdpPort}${path}`, { redirect: "manual", signal: AbortSignal.timeout(left(deadline, 5000)) });
+  if (response.redirected || response.status < 200 || response.status > 299) throw new Error(`DevTools ${path} answered HTTP ${response.status}${response.type === "opaqueredirect" ? " (a redirect)" : ""}`);
   return response.json();
 }
 
@@ -571,27 +573,36 @@ async function checkBlocking({ cdpPort, fixture, out, deadline }) {
 }
 
 export const EXTENSIONS_PROBE = `(() => {
-  const seen = { text: 0, items: 0, toolbar: false };
-  const walk = (node) => {
-    if (node.shadowRoot) walk(node.shadowRoot);
+  const unrendered = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+  const seen = { text: 0, listText: 0, items: 0, toolbar: false, list: false };
+  const hidden = (node) => Boolean(node.hidden) || Boolean(node.hasAttribute && node.hasAttribute("hidden"));
+  const walk = (node, inList) => {
+    if (node.shadowRoot) walk(node.shadowRoot, inList);
     for (const child of node.childNodes) {
       if (child.nodeType === 3) {
-        if (!["STYLE", "SCRIPT"].includes(child.parentNode && child.parentNode.nodeName)) seen.text += child.textContent.trim().length;
+        const length = child.textContent.trim().length;
+        seen.text += length;
+        if (inList) seen.listText += length;
       } else if (child.nodeType === 1) {
+        if (unrendered.has(child.nodeName) || hidden(child)) continue;
+        const isList = child.localName === "extensions-item-list";
+        if (isList) seen.list = true;
         if (child.localName === "extensions-item") seen.items += 1;
         if (child.localName === "extensions-toolbar") seen.toolbar = true;
-        walk(child);
+        walk(child, inList || isList);
       }
     }
   };
   const manager = document.querySelector("extensions-manager");
-  if (manager) walk(manager);
+  if (manager) walk(manager, false);
   return {
     url: location.href,
     title: document.title,
     readyState: document.readyState,
     manager: Boolean(manager),
     toolbar: seen.toolbar,
+    list: seen.list,
+    listText: seen.listText,
     items: seen.items,
     textLength: seen.text,
     errorPage: Boolean(document.querySelector("#main-frame-error, .neterror")) || /^chrome-error:/.test(location.href),
@@ -624,11 +635,10 @@ async function checkExtensionsListed({ control, cdpPort, deadline }) {
     const list = await control.call("extensions.list", {}, left(deadline, 30_000));
     const targets = await cdpTargets(cdpPort, deadline).catch(() => null);
     return { list, targets };
-  }, { timeoutMs: left(deadline), everyMs: 1000, settled: (value) => judgeExtensionsList(value.list, value.targets ?? []).ok });
+  }, { timeoutMs: left(deadline), everyMs: 1000, settled: (value) => value.targets !== null && judgeExtensionsList(value.list, value.targets).ok });
   if (!seen.value) return unanswered(`extensions.list didn't answer: ${seen.error?.message ?? "no reply"}`);
-  const verdict = judgeExtensionsList(seen.value.list, seen.value.targets ?? []);
-  if (!verdict.ok && seen.value.targets === null) return { ...verdict, symptom: null, detail: `${verdict.detail}; DevTools didn't answer, so a running uBlock Origin couldn't be seen` };
-  return verdict;
+  if (seen.value.targets === null) return unanswered(`DevTools' target list didn't answer with a list, so the extensions on the instance couldn't be confirmed (${judgeExtensionsList(seen.value.list, []).detail})`);
+  return judgeExtensionsList(seen.value.list, seen.value.targets);
 }
 
 function statusSettled(status) {

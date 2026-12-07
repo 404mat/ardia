@@ -294,8 +294,9 @@ jobs:
           lock: ${{ steps.env.outputs.lock }}
           save: ${{ steps.env.outputs.save }}
           main_scope: ${{ steps.env.outputs.main_scope }}
+          crates: ${{ env.GPUI_CRATES }}
       - if: steps.env.outputs.save == 'true'
-        run: python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$RUNNER_TEMP/clippy-target/gpui-source-times.json"
+        run: python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$RUNNER_TEMP/clippy-target/gpui-source-times.json" --crates "$GPUI_CRATES"
       - if: steps.env.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
