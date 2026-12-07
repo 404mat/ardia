@@ -125,9 +125,10 @@ class ActOp : public content::WebContentsObserver {
       const std::string* child = params.FindString("sessionId");
       const base::DictValue* info = params.FindDict("targetInfo");
       const std::string* type = info ? info->FindString("type") : nullptr;
+      const std::string* target_id = info ? info->FindString("targetId") : nullptr;
       if (args_.settle && child && !child->empty() && type &&
-          *type == "iframe" && child_sessions_.size() < 32 &&
-          child_sessions_.insert(*child).second) {
+          *type == "iframe" && child_targets_.size() < 32 &&
+          child_targets_.emplace(*child, target_id ? *target_id : std::string()).second) {
         if (!dispatched_) arming_pending_ += 2;
         cdp_->Send("Network.enable", base::DictValue(),
                    base::BindOnce(&ActOp::OnArmStep, weak_factory_.GetWeakPtr()), *child);
@@ -137,21 +138,21 @@ class ActOp : public content::WebContentsObserver {
       return;
     }
     if (method == "Target.detachedFromTarget") {
-      if (HandleActTargetDetach(params, &child_sessions_, &in_flight_requests_,
+      if (HandleActTargetDetach(params, &child_targets_, &in_flight_requests_,
                                 finish_settle_request_) && waiting_action_net_) {
         CheckActionNet();
       }
       return;
     }
     if (method == "Network.requestWillBeSent") {
-      TrackActRequestStart(params, session, child_sessions_,
+      TrackActRequestStart(params, session, child_targets_,
                            &in_flight_requests_, &action_requests_seen_,
                            start_settle_request_);
       return;
     }
     if (method == "Network.loadingFinished" || method == "Network.loadingFailed") {
       if (const std::string* id = params.FindString("requestId")) {
-        const std::string key = ActRequestKey(session, *id);
+        const std::string key = ActRequestKey(session, child_targets_, *id);
         in_flight_requests_.erase(key);
         if (finish_settle_request_) finish_settle_request_.Run(key);
         if (waiting_action_net_) CheckActionNet();
@@ -554,7 +555,7 @@ class ActOp : public content::WebContentsObserver {
   bool final_step_dispatched_ = false;
   bool action_ok_ = false;
   int arming_pending_ = 0;
-  std::set<std::string> child_sessions_;
+  std::map<std::string, std::string> child_targets_;
   bool clear_sent_ = false;
   bool text_inserted_ = false;
   bool input_delivered_ = false;

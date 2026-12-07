@@ -203,14 +203,24 @@ base::DictValue ActAutoAttachParams() {
                base::DictValue().Set("type", "iframe").Set("exclude", false)));
 }
 
-std::string ActRequestKey(const std::string& session, const std::string& id) {
-  return session.empty() ? id : ("oopif:" + session + ":" + id);
+std::string ActRequestKey(
+    const std::string& session,
+    const std::map<std::string, std::string>& child_targets,
+    const std::string& id) {
+  if (session.empty()) {
+    return id;
+  }
+  auto it = child_targets.find(session);
+  if (it != child_targets.end() && !it->second.empty()) {
+    return "target:" + it->second + ":" + id;
+  }
+  return "oopif:" + session + ":" + id;
 }
 
 bool TrackActRequestStart(
     const base::DictValue& params,
     const std::string& session,
-    const std::set<std::string>& child_sessions,
+    const std::map<std::string, std::string>& child_targets,
     std::map<std::string, base::TimeTicks>* in_flight,
     int* seen,
     const base::RepeatingCallback<void(const std::string&, base::TimeTicks)>&
@@ -219,14 +229,14 @@ bool TrackActRequestStart(
   if (type && (*type == "EventSource" || *type == "WebSocket")) {
     return false;
   }
-  if (!session.empty() && !child_sessions.contains(session)) {
+  if (!session.empty() && !child_targets.contains(session)) {
     return false;
   }
   const std::string* id = params.FindString("requestId");
   if (!id || id->empty()) {
     return false;
   }
-  const std::string key = ActRequestKey(session, *id);
+  const std::string key = ActRequestKey(session, child_targets, *id);
   if (in_flight->contains(key) || in_flight->size() >= 256) {
     return false;
   }
@@ -241,14 +251,21 @@ bool TrackActRequestStart(
 
 bool HandleActTargetDetach(
     const base::DictValue& params,
-    std::set<std::string>* child_sessions,
+    std::map<std::string, std::string>* child_targets,
     std::map<std::string, base::TimeTicks>* in_flight,
     const base::RepeatingCallback<void(const std::string&)>& finish_cb) {
   const std::string* child = params.FindString("sessionId");
-  if (!child || child_sessions->erase(*child) == 0) {
+  if (!child) {
     return false;
   }
-  const std::string prefix = "oopif:" + *child + ":";
+  auto entry = child_targets->find(*child);
+  if (entry == child_targets->end()) {
+    return false;
+  }
+  const std::string prefix = !entry->second.empty()
+                                 ? ("target:" + entry->second + ":")
+                                 : ("oopif:" + *child + ":");
+  child_targets->erase(entry);
   for (auto it = in_flight->begin(); it != in_flight->end();) {
     if (it->first.starts_with(prefix)) {
       std::string key = it->first;

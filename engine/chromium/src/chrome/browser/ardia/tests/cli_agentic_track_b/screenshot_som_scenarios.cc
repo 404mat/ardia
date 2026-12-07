@@ -436,6 +436,57 @@ void TestLiveGeometryRefreshAndClassicScrollbars() {
   CHECK((*live_boxes)[0].GetDict().FindDouble("y").value_or(0.0) == 150.0);
 
   refresh_calls = 0;
+  live_present = true;
+  live_box = gfx::RectF(10, 150, 80, 30);
+  wc.view.copy_requests.clear();
+  int copy_attempt = 0;
+  wc.view.copy_handler = [&](const gfx::Rect&, const gfx::Size& output)
+      -> content::CopyFromSurfaceResult {
+    ++copy_attempt;
+    if (copy_attempt == 1) {
+      live_box = gfx::RectF(400, 150, 80, 30);
+      return base::unexpected(content::CopyFromSurfaceError::kVizSentEmptyBitmap);
+    }
+    content::CopyFromSurfaceSuccess ok;
+    ok.bitmap.allocN32Pixels(output.width(), output.height());
+    return ok;
+  };
+  base::expected<base::DictValue, std::string> retry_res =
+      base::unexpected(std::string("unset"));
+  ardia::ScreenshotOptions retry_opts;
+  retry_opts.ref = "e1";
+  retry_opts.marks = true;
+  retry_opts.format = ardia::ScreenshotFormat::kPng;
+  ardia::CaptureTabScreenshot(
+      &wc, std::move(retry_opts),
+      base::BindOnce(
+          [](base::expected<base::DictValue, std::string>* out,
+             base::expected<base::DictValue, std::string> res) {
+            *out = std::move(res);
+          },
+          &retry_res));
+  while (!main_rfh.visual_callbacks.empty() || !retry_res.has_value()) {
+    while (!main_rfh.visual_callbacks.empty()) {
+      auto cb = std::move(main_rfh.visual_callbacks.back());
+      main_rfh.visual_callbacks.pop_back();
+      std::move(cb).Run(true);
+    }
+    base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+    if (main_rfh.visual_callbacks.empty()) {
+      break;
+    }
+  }
+  CHECK(retry_res.has_value());
+  CHECK(refresh_calls == 2);
+  CHECK(wc.view.copy_requests.size() == 2);
+  CHECK(wc.view.copy_requests[0].first.x() == 10);
+  CHECK(wc.view.copy_requests[1].first.x() == 400);
+  const auto* retry_boxes = retry_res->FindList("boxes");
+  CHECK(retry_boxes && retry_boxes->size() == 1);
+  CHECK((*retry_boxes)[0].GetDict().FindDouble("x").value_or(-1.0) == 0.0);
+  wc.view.copy_handler = nullptr;
+
+  refresh_calls = 0;
   live_present = false;
   ardia::ScreenshotOptions gone_opts;
   gone_opts.ref = "e1";

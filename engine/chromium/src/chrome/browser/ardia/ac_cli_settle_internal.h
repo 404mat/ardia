@@ -70,7 +70,9 @@ class SettleRequests {
   SettleRequests& operator=(const SettleRequests&) = delete;
   ~SettleRequests();
 
-  bool Attach(const std::string& parent, const std::string& child);
+  bool Attach(const std::string& parent,
+              const std::string& child,
+              const std::string& target_id = std::string());
   size_t Detach(const std::string& session);
   bool Add(const std::string& session,
            const std::string& request,
@@ -92,8 +94,12 @@ class SettleRequests {
   bool SetupPending() const { return !setup_pending_.empty(); }
 
  private:
+  std::string ExternalKey(const std::string& session,
+                          const std::string& request) const;
+
   std::map<std::string, std::map<std::string, base::TimeTicks>> by_session_;
   std::map<std::string, std::string> parents_;
+  std::map<std::string, std::string> targets_;
   std::map<std::string, int> setup_pending_;
   size_t size_ = 0;
   bool overflowed_ = false;

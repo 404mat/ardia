@@ -121,25 +121,45 @@ static void TriggerAllPolicyWatches() {
 }
 
 
+bool g_simulate_rebind = false;
+bool g_rebound_e1 = false;
+bool g_e2_deleted = false;
+std::string g_last_mark_ref;
+
 RefStore::RefStore(content::WebContents* contents)
     : content::WebContentsUserData<RefStore>(*contents),
       content::WebContentsObserver(contents) {}
 RefStore::~RefStore() = default;
 WEB_CONTENTS_USER_DATA_KEY_IMPL(RefStore);
-std::string RefStore::RefFor(const PageModel&, int item) { return "e" + std::to_string(item); }
-RefStore::Resolved RefStore::Resolve(const std::string&, const PageModel&) {
+std::string RefStore::RefFor(const PageModel&, int item) {
+  if (g_simulate_rebind && item == 3) {
+    return g_rebound_e1 ? "e1" : "e2";
+  }
+  return "e" + std::to_string(item);
+}
+RefStore::Resolved RefStore::Resolve(const std::string& ref, const PageModel&) {
   RefStore::Resolved r;
   r.item = g_resolve_item;
+  if (g_simulate_rebind && ref == "e1" && r.item == 3) {
+    if (!g_rebound_e1) {
+      g_rebound_e1 = true;
+      g_e2_deleted = true;
+    }
+  }
   if (r.item < 0) r.error = "stale";
   return r;
 }
 void RefStore::DidFinishNavigation(content::NavigationHandle*) {}
 
-base::DictValue RenderSnapshot(const PageModel&, RefStore*, const std::map<int, int>& occluded_by, const SnapshotRender& render) {
+base::DictValue RenderSnapshot(const PageModel& model, RefStore* refs, const std::map<int, int>& occluded_by, const SnapshotRender& render) {
   base::DictValue out;
   out.Set("checks", static_cast<int>(render.checks));
   out.Set("occluded", static_cast<int>(occluded_by.size()));
   out.Set("unavailable", render.occlusion_unavailable);
+  if (g_simulate_rebind && refs && model.items.size() > 3) {
+    g_last_mark_ref = refs->RefFor(model, 3);
+    out.Set("recordedMarkRef", g_last_mark_ref);
+  }
   return out;
 }
 base::DictValue FinalizeTabSnapshot(content::WebContents*,
@@ -3665,6 +3685,80 @@ void TestSettleTrackingFailsClosed() {
     std::ignore = cancel.Release();
     finish();
   }
+  {
+    base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_ext;
+    base::RepeatingCallback<void(const std::string&)> finish_ext;
+    ardia::SettleArgs dedup_args;
+    dedup_args.timeout = base::Milliseconds(2000);
+    dedup_args.quiet = base::Milliseconds(200);
+    dedup_args.long_request = base::Milliseconds(5000);
+    dedup_args.max_inflight = 1;
+    dedup_args.idle = false;
+    dedup_args.frame = false;
+    dedup_args.start_inflight_out = &start_ext;
+    dedup_args.finish_inflight_out = &finish_ext;
+    std::optional<base::DictValue> dedup_out;
+    auto cancel = ardia::StartSettleOpCallback(
+        &wc, std::move(dedup_args),
+        base::BindOnce([](std::optional<base::DictValue>* out,
+                          base::expected<base::DictValue, std::string> res) {
+          CHECK(res.has_value());
+          *out = std::move(*res);
+        }, &dedup_out));
+    CHECK(start_ext && finish_ext);
+    start_ext.Run("target:T_HANDOFF:r9", base::TimeTicks::Now());
+    cdp_state.event_sink.Run("Target.attachedToTarget",
+                             IframeAttached("S_HANDOFF", "T_HANDOFF"), "", 10, false);
+    auto steps = std::move(cdp_state.sent);
+    cdp_state.sent.clear();
+    for (auto& step : steps) std::move(step.done).Run(base::DictValue());
+    cdp_state.event_sink.Run("Network.requestWillBeSent",
+                             base::DictValue().Set("requestId", "r9"), "S_HANDOFF", 10, false);
+    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(250));
+    CHECK(dedup_out.has_value());
+    CHECK(dedup_out->FindBool("settled").value_or(false));
+    CHECK(dedup_out->FindDict("network")->FindInt("inflight").value_or(-1) == 1);
+    CHECK(dedup_out->FindDict("network")->FindInt("seen").value_or(-1) == 1);
+    std::ignore = cancel.Release();
+    finish();
+  }
+  {
+    base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_ext;
+    base::RepeatingCallback<void(const std::string&)> finish_ext;
+    ardia::SettleArgs rev_args;
+    rev_args.timeout = base::Milliseconds(2000);
+    rev_args.quiet = base::Milliseconds(200);
+    rev_args.long_request = base::Milliseconds(5000);
+    rev_args.max_inflight = 0;
+    rev_args.idle = false;
+    rev_args.frame = false;
+    rev_args.start_inflight_out = &start_ext;
+    rev_args.finish_inflight_out = &finish_ext;
+    std::optional<base::DictValue> rev_out;
+    auto cancel = ardia::StartSettleOpCallback(
+        &wc, std::move(rev_args),
+        base::BindOnce([](std::optional<base::DictValue>* out,
+                          base::expected<base::DictValue, std::string> res) {
+          CHECK(res.has_value());
+          *out = std::move(*res);
+        }, &rev_out));
+    cdp_state.event_sink.Run("Target.attachedToTarget",
+                             IframeAttached("S_REV", "T_REV"), "", 10, false);
+    cdp_state.event_sink.Run("Network.requestWillBeSent",
+                             base::DictValue().Set("requestId", "r11"), "S_REV", 10, false);
+    start_ext.Run("target:T_REV:r11", base::TimeTicks::Now());
+    auto steps = std::move(cdp_state.sent);
+    cdp_state.sent.clear();
+    for (auto& step : steps) std::move(step.done).Run(base::DictValue());
+    finish_ext.Run("target:T_REV:r11");
+    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(250));
+    CHECK(rev_out.has_value());
+    CHECK(rev_out->FindBool("settled").value_or(false));
+    CHECK(rev_out->FindDict("network")->FindInt("inflight").value_or(-1) == 0);
+    CHECK(rev_out->FindDict("network")->FindInt("seen").value_or(-1) == 1);
+    std::ignore = cancel.Release();
+    finish();
+  }
   ardia::StubTab() = nullptr;
   ardia::g_cdp = nullptr;
 }
@@ -3681,11 +3775,15 @@ void TestGeometryOnlyRefRefreshBypassesModalAndMaxRefs() {
 
   const int saved_resolve = ardia::g_resolve_item;
   ardia::g_resolve_item = 3;
+  ardia::g_simulate_rebind = true;
+  ardia::g_rebound_e1 = false;
+  ardia::g_e2_deleted = false;
+  ardia::g_last_mark_ref.clear();
 
   ardia::TabOpArgs args;
   args.kind = ardia::TabOpKind::kSnapshot;
   args.geometry_only = true;
-  args.ref = "e3";
+  args.ref = "e1";
   args.max_refs = 1;
   args.occlusion = false;
 
@@ -3748,7 +3846,14 @@ void TestGeometryOnlyRefRefreshBypassesModalAndMaxRefs() {
   CHECK(box->FindDouble("y").value_or(-1.0) == 50.0);
   CHECK(box->FindDouble("width").value_or(-1.0) == 90.0);
   CHECK(box->FindDouble("height").value_or(-1.0) == 35.0);
+  CHECK(ardia::g_rebound_e1);
+  CHECK(ardia::g_last_mark_ref == "e1");
+  const std::string* recorded_ref = out->FindString("recordedMarkRef");
+  CHECK(recorded_ref && *recorded_ref == "e1");
   std::ignore = cancel.Release();
+  ardia::g_simulate_rebind = false;
+  ardia::g_rebound_e1 = false;
+  ardia::g_e2_deleted = false;
   ardia::g_resolve_item = saved_resolve;
   ardia::g_cdp = nullptr;
   base::SequencedTaskRunner::GetCurrentDefault()->Drain();

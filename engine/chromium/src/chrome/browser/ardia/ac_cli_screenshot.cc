@@ -122,9 +122,7 @@ class ScreenshotJob : public content::WebContentsObserver {
   void WebContentsDestroyed() override { Fail("the tab closed"); }
 
   ~ScreenshotJob() override {
-    if (op_id_) {
-      FinishCliOp(op_id_);
-    }
+    if (op_id_) FinishCliOp(op_id_);
     slot_.reset();
   }
 
@@ -246,6 +244,8 @@ class ScreenshotJob : public content::WebContentsObserver {
   void RequestFrame() {
     content::WebContents* contents = web_contents();
     if (!contents || contents->IsBeingDestroyed()) return Fail("the tab closed");
+    geometry_ready_for_copy_ = false;
+    refreshed_geometry_.reset();
     const uint64_t request_id = ++frame_request_id_;
     ScreenshotFrameTracker& tracker = ScreenshotFrameTracker::For(contents);
     const uint64_t started_generation = tracker.generation();

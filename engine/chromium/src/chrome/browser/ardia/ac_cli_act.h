@@ -116,12 +116,15 @@ TabOpArgs BuildActClickArgs(const ActArgs& args,
 
 base::DictValue ActAutoAttachParams();
 
-std::string ActRequestKey(const std::string& session, const std::string& id);
+std::string ActRequestKey(
+    const std::string& session,
+    const std::map<std::string, std::string>& child_targets,
+    const std::string& id);
 
 bool TrackActRequestStart(
     const base::DictValue& params,
     const std::string& session,
-    const std::set<std::string>& child_sessions,
+    const std::map<std::string, std::string>& child_targets,
     std::map<std::string, base::TimeTicks>* in_flight,
     int* seen,
     const base::RepeatingCallback<void(const std::string&, base::TimeTicks)>&
@@ -129,7 +132,7 @@ bool TrackActRequestStart(
 
 bool HandleActTargetDetach(
     const base::DictValue& params,
-    std::set<std::string>* child_sessions,
+    std::map<std::string, std::string>* child_targets,
     std::map<std::string, base::TimeTicks>* in_flight,
     const base::RepeatingCallback<void(const std::string&)>& finish_cb);
 

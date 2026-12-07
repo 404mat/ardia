@@ -933,7 +933,7 @@ void TestReviewRegressionsFocusedPolicyOverlapDialogAndNoOpType() {
   std::string oopif_ext_finished;
   env.on_settle_op = [&](ardia::SettleArgs sargs, ardia::SettleDone sdone) {
     ++oopif_settle_calls;
-    CHECK(sargs.initial_inflight.contains("oopif:child-1:r9"));
+    CHECK(sargs.initial_inflight.contains("target:T_IFRAME:r9"));
     CHECK(sargs.start_inflight_out != nullptr);
     CHECK(sargs.finish_inflight_out != nullptr);
     *sargs.start_inflight_out =
@@ -975,7 +975,8 @@ void TestReviewRegressionsFocusedPolicyOverlapDialogAndNoOpType() {
           "Target.attachedToTarget",
           base::DictValue()
               .Set("sessionId", "child-1")
-              .Set("targetInfo", base::DictValue().Set("type", "iframe")),
+              .Set("targetInfo",
+                   base::DictValue().Set("type", "iframe").Set("targetId", "T_IFRAME")),
           "", 0, false);
       std::move(call.done).Run(base::DictValue());
     } else if (call.method == "Input.dispatchKeyEvent") {
@@ -994,8 +995,8 @@ void TestReviewRegressionsFocusedPolicyOverlapDialogAndNoOpType() {
     std::move(cb).Run(true);
   }
   CHECK(oopif_settle_calls == 1);
-  CHECK(oopif_ext_started == "oopif:child-1:r10");
-  CHECK(oopif_ext_finished == "oopif:child-1:r9");
+  CHECK(oopif_ext_started == "target:T_IFRAME:r10");
+  CHECK(oopif_ext_finished == "target:T_IFRAME:r9");
   CHECK(oopif_out.has_value());
   CHECK(oopif_out->FindBool("ok").value_or(false));
   c_oopif.Release();
