@@ -762,7 +762,7 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
     struct LookGuard;
     impl Drop for LookGuard {
         fn drop(&mut self) {
-            ardia_theme::theme_look::set_thread_look(None);
+            ardia_theme::theme_look::set_thread_look(ardia_theme::theme_look::ThreadLook::Inherit);
         }
     }
     let wear = |doc: serde_json::Value| -> LookGuard {
@@ -773,7 +773,9 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
             &mut problems,
         );
         assert!(problems.is_empty(), "{problems:?}");
-        ardia_theme::theme_look::set_thread_look(Some(look));
+        ardia_theme::theme_look::set_thread_look(
+            ardia_theme::theme_look::ThreadLook::from_override(look),
+        );
         LookGuard
     };
 
@@ -1492,7 +1494,7 @@ fn the_incognito_icon_stays_in_a_160pt_sidebar_when_a_theme_hides_the_address_fi
     struct LookGuard;
     impl Drop for LookGuard {
         fn drop(&mut self) {
-            ardia_theme::theme_look::set_thread_look(None);
+            ardia_theme::theme_look::set_thread_look(ardia_theme::theme_look::ThreadLook::Inherit);
         }
     }
     let mut problems = Vec::new();
@@ -1504,7 +1506,9 @@ fn the_incognito_icon_stays_in_a_160pt_sidebar_when_a_theme_hides_the_address_fi
         &mut problems,
     );
     assert!(problems.is_empty(), "{problems:?}");
-    ardia_theme::theme_look::set_thread_look(Some(look));
+    ardia_theme::theme_look::set_thread_look(ardia_theme::theme_look::ThreadLook::from_override(
+        look,
+    ));
     let _look = LookGuard;
 
     let browser = Browser::open_kind(cx, WindowKind::Incognito, |_| {});

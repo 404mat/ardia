@@ -84,15 +84,22 @@ fn hint_for(shortcuts: &[(PluginNode, PluginShortcut)], action: &PluginNode) -> 
         .map(|(_, s)| shortcut_label(s))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum SeenSelection {
+    #[default]
+    Unseen,
+    Value(Option<String>),
+}
+
 #[derive(Clone, Debug, Default)]
 struct ListState {
     query: String,
     selected: Option<String>,
-    notified: Option<Option<String>>,
+    notified: SeenSelection,
     user_picked: bool,
     seen_search_text: Option<String>,
     seen_selected: Option<String>,
-    revealed: Option<Option<String>>,
+    revealed: SeenSelection,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -717,7 +724,7 @@ impl PluginSurfaceView {
                 .or_insert_with(|| ListState {
                     query: search_text.clone().unwrap_or_default(),
                     selected: selected_prop.clone(),
-                    notified: None,
+                    notified: SeenSelection::Unseen,
                     ..ListState::default()
                 });
             if search_text.is_some() && state.seen_search_text != search_text {
@@ -752,12 +759,12 @@ impl PluginSurfaceView {
         let effective = effective_index
             .and_then(|index| entries.item_at(index))
             .map(|(id, _)| id.clone());
-        let notify = notified.as_ref() != Some(&effective);
+        let notify = !matches!(&notified, SeenSelection::Value(prev) if *prev == effective);
         if notify {
             let gesture = user_picked;
             if let Some(state) = self.lists.get_mut(path) {
-                let first_time = state.notified.is_none();
-                state.notified = Some(effective.clone());
+                let first_time = matches!(state.notified, SeenSelection::Unseen);
+                state.notified = SeenSelection::Value(effective.clone());
                 state.user_picked = false;
                 if !first_time {
                     let arg = effective.clone().map_or(Value::Null, Value::String);
@@ -1419,15 +1426,15 @@ impl PluginSurfaceView {
         let Some(state) = self.lists.get_mut(path) else {
             return;
         };
-        if state.revealed.as_ref() == Some(effective) {
+        if matches!(&state.revealed, SeenSelection::Value(prev) if prev == effective) {
             return;
         }
-        if state.revealed.is_some()
+        if matches!(state.revealed, SeenSelection::Value(_))
             && let Some(key) = selected_key
         {
             virtual_list::scroll_to(list_key, key, Align::Nearest);
         }
-        state.revealed = Some(effective.clone());
+        state.revealed = SeenSelection::Value(effective.clone());
     }
 
     fn item_row(

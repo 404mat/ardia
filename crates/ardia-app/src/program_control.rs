@@ -104,10 +104,24 @@ const DRAG_ENDS: [(&str, &str); 3] = [
     ("nativeRefused", "stuck_drags_ended_refused"),
 ];
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum SeenPeriod {
+    #[default]
+    Unseen,
+    Period(Option<String>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ControlRestore {
+    #[default]
+    None,
+    Pending(Option<Consent>),
+}
+
 #[derive(Debug, Default)]
 struct DragsEnded {
     seen: [u64; 3],
-    period: Option<Option<String>>,
+    period: SeenPeriod,
 }
 
 impl DragsEnded {
@@ -117,9 +131,12 @@ impl DragsEnded {
         };
         let consent = ardia_telemetry::counts::consent_in_scope();
         let period = consent.as_ref().map(|c| c.epoch().to_owned());
-        let counts =
-            consent.is_some() && self.period.as_ref().is_none_or(|before| *before == period);
-        self.period = Some(period);
+        let counts = consent.is_some()
+            && match &self.period {
+                SeenPeriod::Unseen => true,
+                SeenPeriod::Period(before) => *before == period,
+            };
+        self.period = SeenPeriod::Period(period);
         for (seen, (key, field)) in self.seen.iter_mut().zip(DRAG_ENDS) {
             let total = totals.get(key).and_then(Value::as_u64).unwrap_or(0);
             let fresh = total.saturating_sub(*seen);
@@ -136,7 +153,7 @@ pub struct ControlWrites {
     applied_on: Option<bool>,
     queue: VecDeque<Queued>,
     latest_request: u64,
-    pending_restore: Option<Option<Consent>>,
+    pending_restore: ControlRestore,
 }
 
 impl ControlWrites {
@@ -145,9 +162,10 @@ impl ControlWrites {
             return false;
         }
         let first = self.applied_on.replace(on).is_none();
-        let restore = self.pending_restore.take().filter(|_| on);
+        let pending = std::mem::take(&mut self.pending_restore);
+        let restore = if on { pending } else { ControlRestore::None };
         for earlier in &mut self.queue {
-            earlier.restore = None;
+            earlier.restore = ControlRestore::None;
         }
         self.latest_request += 1;
         self.queue.push_back(Queued {
@@ -180,7 +198,7 @@ struct Queued {
     on: bool,
     first: bool,
     consent: Option<Consent>,
-    restore: Option<Option<Consent>>,
+    restore: ControlRestore,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,7 +222,7 @@ pub struct Applied {
     pub note_changed: bool,
     pub stopped_itself: bool,
     pub kept_stop_reason: bool,
-    pub restored: Option<Option<Consent>>,
+    pub restored: ControlRestore,
     pub stop: Option<ControlStop>,
 }
 
@@ -430,7 +448,7 @@ impl ProgramControlBook {
     }
 
     pub fn note_restore(&mut self, consent: Option<Consent>) {
-        self.writes.lock().pending_restore = Some(consent);
+        self.writes.lock().pending_restore = ControlRestore::Pending(consent);
     }
 
     pub fn want(&mut self, on: bool, consent: Option<Consent>) -> bool {
@@ -448,11 +466,14 @@ impl ProgramControlBook {
         }
         let request = item.request;
         self.in_flight += 1;
-        self.restoring = item.restore.map(|consent| Restoring {
-            request,
-            consent,
-            generation: None,
-        });
+        self.restoring = match item.restore {
+            ControlRestore::Pending(consent) => Some(Restoring {
+                request,
+                consent,
+                generation: None,
+            }),
+            ControlRestore::None => None,
+        };
         Some(ControlSend {
             args: if item.first && !item.on {
                 json!({})
@@ -485,18 +506,24 @@ impl ProgramControlBook {
         state: &str,
         generation: u64,
         request: Option<u64>,
-    ) -> Option<Option<Consent>> {
+    ) -> ControlRestore {
         let latest_request = self.latest_request();
-        let restoring = self.restoring.as_mut()?;
+        let Some(restoring) = self.restoring.as_mut() else {
+            return ControlRestore::None;
+        };
         if restoring.request != latest_request {
-            return None;
+            return ControlRestore::None;
         }
         if request == Some(restoring.request) {
             restoring.generation = Some(generation);
         } else if restoring.generation.is_none_or(|own| generation < own) {
-            return None;
+            return ControlRestore::None;
         }
-        let restored = (state == "on").then(|| restoring.consent.clone());
+        let restored = if state == "on" {
+            ControlRestore::Pending(restoring.consent.clone())
+        } else {
+            ControlRestore::None
+        };
         if matches!(state, "on" | "off") {
             self.restoring = None;
         }
@@ -691,7 +718,7 @@ impl AppCoordinator {
             |state| {
                 let stopped = stopped_itself(state);
                 if stopped {
-                    writes.lock().pending_restore = Some(armed);
+                    writes.lock().pending_restore = ControlRestore::Pending(armed);
                 }
                 stopped
             },
@@ -797,7 +824,7 @@ impl AppCoordinator {
         if applied.kept_stop_reason {
             ardia_telemetry::counts::count("cli_control_failure_notes_kept");
         }
-        if let Some(consent) = &applied.restored {
+        if let ControlRestore::Pending(consent) = &applied.restored {
             ardia_telemetry::counts::add_for(consent.as_ref(), "cli_control_restored", 1);
         }
         if let Some(stop) = applied.stop
