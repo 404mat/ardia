@@ -11,6 +11,7 @@ pub const INSTALL: &str = "ac_extensions_install";
 pub const INSTALL_CRX: &str = "ac_extensions_install_crx";
 pub const RELOAD: &str = "ac_extensions_reload";
 pub const UNINSTALL: &str = "ac_extensions_uninstall";
+pub const NOT_INSTALLED: &str = "No such extension";
 
 pub trait ExtensionHost: Send + Sync {
     fn profiles(&self) -> Vec<String>;
@@ -188,7 +189,7 @@ impl Round<'_> {
             && let Err(problem) =
                 self.host
                     .call(&owned.profile, UNINSTALL, json!({ "id": owned.id }))
-            && list.is_some()
+            && !(list.is_none() && problem.contains(NOT_INSTALLED))
         {
             self.out
                 .problems

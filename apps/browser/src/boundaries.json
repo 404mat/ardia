@@ -16,7 +16,8 @@
     "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
     "voice-files": "the Talk to Me voice files a lab build names with ArdiaTalkToMeModels (the checked download later), copied into the app's private store before Phonon's Rust parsers read them",
     "voice-download": "the Talk to Me voice pack Android downloads from the pinned GitHub release address (or a lab build's ArdiaTalkToMeVoiceUrl), with every server it is redirected to, and the ZIP's entries",
-    "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text"
+    "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text",
+    "plugin-extension": "a plugin's bundled Chrome extension or its synthesized page-script extension, connecting to the plugin over the loopback bridge; its content scripts run beside pages a site controls"
   },
   "customEvents": {
     "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -2941,7 +2942,66 @@
       "checks": [
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn chord_starts_with_modifier(",
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn dispatch_live(",
-        "crates/ardia-app/src/plugins/v3/manager.rs#pub fn fire("
+        "crates/ardia-app/src/plugins/v3/manager_ops.rs#pub fn fire("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:bridge",
+      "source": "plugin-extension",
+      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s, or the socket is closed. At most 8 clients (authenticated or pending), 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret: content scripts reach it through chrome.runtime ports, and MAIN-world scripts only through window.postMessage to the isolated relay, so page JavaScript never sees it and plugins are told the source of every message. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn handshake_refusal(",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn same_secret(",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn extension_origin(",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_CLIENTS",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_QUEUE_BYTES",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn incoming(",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn close(",
+        "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn exposes_shim("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:bundled-extensions",
+      "source": "plugin",
+      "guard": "contributes.extensions lists at most 8 extensions with unique names of 1 to 40 lowercase letters, digits, dashes or underscores and relative paths with no .., ~, backslash, colon, wildcard or control characters, and needs capabilities.extensions. Staging walks every path component refusing symbolic links, canonicalizes the source inside the plugin folder, copies at most 4096 files, 64 MB and 16 levels into <data>/PluginExtensions/<plugin>/<name> through a .staging folder swapped in atomically, and only folders or .crx files are taken. The bridge shim patches only Manifest V3 extensions and refuses one whose web_accessible_resources would expose __ardia/, and the secret files are written 0600. The ownership journal (journal.json, 1 MiB, atomic temp+rename) keeps only records with valid plugin ids, names, profile folders and 32-letter a-p extension ids; only journaled extensions are ever reloaded or uninstalled, a CRX whose id the user already had is never adopted, records for profiles that aren't loaded are kept rather than forgotten, and orphans from plugins no longer on are uninstalled at startup",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/contributions.rs#pub fn valid_relative(",
+        "crates/ardia-app/src/plugins/v3/staging.rs#pub fn stage(",
+        "crates/ardia-app/src/plugins/v3/staging.rs#fn refuse_link(",
+        "crates/ardia-app/src/plugins/v3/staging.rs#MAX_STAGE_BYTES",
+        "crates/ardia-app/src/plugins/v3/staging.rs#pub fn valid_extension_id(",
+        "crates/ardia-app/src/plugins/v3/extensions.rs#pub fn reconcile_orphans(",
+        "crates/ardia-app/src/plugins/v3/extensions.rs#PROFILE_NOT_LOADED",
+        "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn patch_manifest("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:page-scripts",
+      "source": "plugin",
+      "guard": "Userscripts and userstyles from contributes.scripts, contributes.styles and ardia/scripts need capabilities.scripts, and every match pattern must be an http, https or * scheme with a host of letters, digits, dots and dashes (optionally *. or a port) and a path, so file:, chrome:, chrome-untrusted:, devtools:, ardia:, chrome-extension: and <all_urls> are refused. Runtime registrations must use a pattern the manifest lists (or any web site when capabilities.scripts is true), ids are 1 to 64 letters, digits, dashes or underscores, code and css are at most 1 MB each and 8 MB in all, at most 32 scripts and 32 styles. Plugin files are read with read_plugin_file (no symbolic link anywhere on the path, 1 MB cap). The synthesized extension lives in <data>/PluginExtensions/<plugin>/_ardia_scripts outside Chromium's Scripts folder; WebKit tabs get the same scripts guarded by regular expressions built from the validated patterns, in a per-plugin content world unless the script asks for MAIN, and every script and style is removed when the plugin stops",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/contributions.rs#pub fn valid_match(",
+        "crates/ardia-app/src/plugins/v3/scripts.rs#pub fn allowed(",
+        "crates/ardia-app/src/plugins/v3/scripts.rs#pub fn match_regex(",
+        "crates/ardia-app/src/plugins/v3/scripts.rs#MAX_TOTAL_BYTES",
+        "crates/ardia-app/src/plugins/v3/staging.rs#pub fn read_plugin_file(",
+        "crates/ardia-app/src/webkit/plugin_scripts.rs#pub fn set("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:theme-overrides",
+      "source": "plugin",
+      "guard": "Theme overrides from contributes.themes and ardia/theme.apply/applyForSite take only mode, tokens, glass and backdrop; tokens are the aliases accent, surface, ink, border and radius or a known role name, every colour passes theme_color and every number its role's range (checked by theme_file::checked), radius is 0 to the widest corner and clamped per corner, glass intensity, grain and shadow are 0 to 1, sites are host names (example.com or *.example.com) and a plugin keeps at most 64 site rules. Nothing applies unless the user's UI Overrides grant is on, overrides layer above the user's theme without replacing it, and disabling, reloading or uninstalling the plugin clears its layer at once",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/themes.rs#pub fn parse_override(",
+        "crates/ardia-app/src/plugins/v3/themes.rs#MAX_SITE_RULES",
+        "crates/ardia-app/src/plugins/v3/host/theme.rs#UI_OVERRIDES_OFF",
+        "crates/ardia-theme/src/plugin_overlay.rs#pub fn role_value(",
+        "crates/ardia-app/src/plugins/v3/pillars.rs#fn stop_live("
       ],
       "detected": false
     }

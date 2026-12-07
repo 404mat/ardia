@@ -212,7 +212,7 @@ impl ScriptSet {
                 },
                 run_at: decl.run_at,
                 world: decl.world,
-                code: decl.js.iter().map(|path| read(path)).collect(),
+                code: decl.js.iter().map(|path| read(path.as_str())).collect(),
                 runtime: false,
             })
             .collect();
@@ -229,7 +229,7 @@ impl ScriptSet {
                 css: decl
                     .css
                     .iter()
-                    .map(|path| read(path))
+                    .map(|path| read(path.as_str()))
                     .collect::<Vec<_>>()
                     .join("\n"),
                 runtime: false,
