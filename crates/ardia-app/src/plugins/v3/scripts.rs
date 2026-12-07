@@ -362,14 +362,8 @@ impl ScriptSet {
         }
         for script in &self.scripts {
             let mut js = Vec::new();
-            if bridge.is_some() {
-                js.push(
-                    match script.world {
-                        World::Isolated => bridge_shim::CONTENT_FILE,
-                        World::Main => bridge_shim::MAIN_FILE,
-                    }
-                    .to_owned(),
-                );
+            if bridge.is_some() && script.world == World::Isolated {
+                js.push(bridge_shim::CONTENT_FILE.to_owned());
             }
             for (index, code) in script.code.iter().enumerate() {
                 let file = format!("js/{}/{index}.js", script.id);
@@ -384,15 +378,6 @@ impl ScriptSet {
                 "world": script.world.as_str(),
                 "all_frames": script.rule.all_frames,
             }));
-            if bridge.is_some() && script.world == World::Main {
-                entries.push(json!({
-                    "matches": script.rule.matches,
-                    "exclude_matches": script.rule.exclude_matches,
-                    "js": [bridge_shim::RELAY_FILE],
-                    "run_at": "document_start",
-                    "all_frames": script.rule.all_frames,
-                }));
-            }
         }
         let mut manifest = json!({
             "manifest_version": 3,

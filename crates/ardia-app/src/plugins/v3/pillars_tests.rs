@@ -73,7 +73,8 @@ impl FakeEngine {
                     super::crx::id_from_bytes(&bytes)
                         .unwrap_or_else(|_| fake_id(&String::from_utf8_lossy(&bytes)))
                 } else {
-                    fake_id(&path)
+                    super::crx::unpacked_id(Path::new(&path), Path::new(&path))
+                        .unwrap_or_else(|_| fake_id(&path))
                 };
                 if !list.iter().any(|(known, _)| *known == id) {
                     list.push((id.clone(), path));
@@ -348,12 +349,12 @@ fn the_synthesized_extension_covers_worlds_timing_frames_and_live_style_updates(
     );
     assert_eq!(entries[1]["world"], "MAIN");
     assert_eq!(entries[1]["all_frames"], true);
-    assert_eq!(entries[1]["js"][0], bridge_shim::MAIN_FILE);
     assert_eq!(
-        entries[2]["js"],
-        json!([bridge_shim::RELAY_FILE]),
-        "an isolated relay serves the main world"
+        entries[1]["js"],
+        json!(["js/main/0.js"]),
+        "a main-world script gets no bridge"
     );
+    assert_eq!(entries.len(), 2, "and no relay");
     assert_eq!(
         manifest["background"]["service_worker"],
         bridge_shim::WORKER_FILE
@@ -372,8 +373,6 @@ fn the_synthesized_extension_covers_worlds_timing_frames_and_live_style_updates(
     assert!(files[bridge_shim::BACKGROUND_FILE].contains(&secret));
     for page_side in [
         bridge_shim::CONTENT_FILE,
-        bridge_shim::RELAY_FILE,
-        bridge_shim::MAIN_FILE,
         style_shim::STYLE_FILE,
         "css/look.js",
         "js/main/0.js",
@@ -455,8 +454,8 @@ fn bundled_extensions_get_the_bridge_without_exposing_its_secret() {
     assert!(worker.contains("/__ardia/background.js") && worker.contains("/bg.js"));
     let scripts = manifest["content_scripts"].as_array().unwrap();
     assert_eq!(scripts[0]["js"][0], bridge_shim::CONTENT_FILE);
-    assert_eq!(scripts[1]["js"][0], bridge_shim::MAIN_FILE);
-    assert_eq!(scripts.len(), 3);
+    assert_eq!(scripts[1]["js"], json!(["m.js"]));
+    assert_eq!(scripts.len(), 2);
     assert!(
         !std::fs::read_to_string(ext.join(bridge_shim::CONTENT_FILE))
             .unwrap()

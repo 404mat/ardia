@@ -1,6 +1,6 @@
 use serde_json::{Map, Value};
 
-use super::bridge_shim::{BACKGROUND_FILE, CONTENT_FILE, RELAY_FILE, SHIM_DIR, WORKER_FILE};
+use super::bridge_shim::{BACKGROUND_FILE, CONTENT_FILE, SHIM_DIR, WORKER_FILE};
 
 pub const MAX_DECODE_ROUNDS: usize = 8;
 
@@ -103,7 +103,7 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
 }
 
 pub fn exposes_shim(manifest: &Map<String, Value>) -> bool {
-    let probes = [BACKGROUND_FILE, WORKER_FILE, CONTENT_FILE, RELAY_FILE];
+    let probes = [BACKGROUND_FILE, WORKER_FILE, CONTENT_FILE];
     manifest
         .get("web_accessible_resources")
         .and_then(Value::as_array)
@@ -147,7 +147,7 @@ mod tests {
             "???????/background.js",
             "*",
             "*/*.js",
-            "_?ardia/relay.js",
+            "_?ardia/content.js",
         ] {
             assert!(exposes(resource), "{resource} must be refused");
         }

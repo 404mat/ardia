@@ -34,67 +34,103 @@ pub fn run_node(program: &str, args: &[&Path]) -> String {
 const PAGE_RUN: &str = r#"
 const vm = require("node:vm");
 const fs = require("node:fs");
-const steps = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const plan = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 const posted = [];
-const context = vm.createContext({ setTimeout, console });
-context.postMessage = (data) => posted.push(JSON.parse(JSON.stringify(data)));
-context.addEventListener = () => {};
-vm.runInContext("globalThis.window = globalThis;", context);
-for (const step of steps) vm.runInContext(step.source, context, { filename: step.file });
-setTimeout(() => process.stdout.write(JSON.stringify(posted)), 30);
+const listeners = [];
+const connected = [];
+const world = (chrome) => {
+  const context = vm.createContext({ setTimeout, console, chrome });
+  context.postMessage = (data) => posted.push(JSON.parse(JSON.stringify(data)));
+  context.addEventListener = (kind) => listeners.push(kind);
+  vm.runInContext("globalThis.window = globalThis;", context);
+  return context;
+};
+const page = world(undefined);
+const seen = [];
+page.report = (value) => seen.push(value);
+for (const step of plan.page) vm.runInContext(step.source, page, { filename: step.file });
+const isolated = [];
+for (const step of plan.isolated) {
+  const port = { onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage: (message) => connected.push({ scope: step.scope, message }) };
+  const chrome = { runtime: { id: step.scope, connect: () => port } };
+  const context = world(chrome);
+  vm.runInContext(step.source, context, { filename: step.file });
+  vm.runInContext("ardiaPluginBridge.send('hello', 1)", context);
+  isolated.push(vm.runInContext("ardiaPluginBridge.pluginId", context));
+}
+setTimeout(() => process.stdout.write(JSON.stringify({ seen, posted, listeners, connected, isolated })), 30);
 "#;
 
-fn page_messages(steps: &[(String, String)]) -> Vec<Value> {
+fn run_worlds(page: &[(String, String)], isolated: &[(String, String)]) -> Value {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("steps.json");
-    let listed: Vec<Value> = steps
-        .iter()
-        .map(|(file, source)| json!({ "file": file, "source": source }))
-        .collect();
-    std::fs::write(&file, Value::Array(listed).to_string()).unwrap();
+    let file = dir.path().join("plan.json");
+    let steps = |list: &[(String, String)]| -> Vec<Value> {
+        list.iter()
+            .map(|(scope, source)| json!({ "file": format!("{scope}.js"), "scope": scope, "source": source }))
+            .collect()
+    };
+    let plan = json!({ "page": steps(page), "isolated": steps(isolated) });
+    std::fs::write(&file, plan.to_string()).unwrap();
     serde_json::from_str(&run_node(PAGE_RUN, &[&file])).unwrap()
 }
 
 #[test]
-fn every_main_world_script_posts_with_its_own_extensions_relay_in_any_order() {
-    let extensions = [("alpha", "a".repeat(32)), ("beta", "b".repeat(32))];
-    let shim = |index: usize| {
-        let (scope, id) = &extensions[index];
-        (
-            format!("chrome-extension://{id}/{}", bridge_shim::MAIN_FILE),
-            bridge_shim::main_js("p", scope),
-        )
-    };
-    let user = |index: usize| {
-        let (scope, id) = &extensions[index];
-        let source = format!(
-            "globalThis.ardiaPluginBridge.send(\"now\", {scope:?});\nsetTimeout(() => window.__ardiaPlugin.send(\"later\", {scope:?}), 0);\n"
+fn main_world_scripts_never_reach_a_plugin_bridge_in_any_order() {
+    let manifest = r#"{"manifest_version":3,"content_scripts":[{"matches":["https://example.com/*"],"js":["m.js"],"world":"MAIN"},{"matches":["https://example.com/*"],"js":["c.js"]}]}"#;
+    let probe = r#"report([typeof globalThis.ardiaPluginBridge, typeof window.__ardiaPlugin, Object.getOwnPropertySymbols(window).filter((key) => String(key.description).includes("ardia")).length]);"#;
+    let mut main = Vec::new();
+    let mut isolated = Vec::new();
+    for scope in ["alpha", "beta"] {
+        let mut parsed = serde_json::from_str::<serde_json::Map<String, Value>>(manifest).unwrap();
+        let shims: BTreeMap<String, String> = bridge_shim::patch_manifest(&mut parsed, "p", scope)
+            .unwrap()
+            .into_iter()
+            .collect();
+        let scripts = parsed["content_scripts"].as_array().unwrap();
+        assert_eq!(scripts[0]["js"], json!(["m.js"]), "{scope}");
+        let page: Vec<(String, String)> = scripts[0]["js"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| {
+                let file = file.as_str().unwrap();
+                let source = shims.get(file).cloned().unwrap_or_else(|| probe.to_owned());
+                (format!("{scope}-{file}"), source)
+            })
+            .collect();
+        main.push(page);
+        isolated.push((scope.to_owned(), shims[bridge_shim::CONTENT_FILE].clone()));
+    }
+    let attack = "window.postMessage({ type: 'request', topic: 'steal' }, '*');".to_owned();
+    for order in [[0, 1], [1, 0]] {
+        let mut page: Vec<(String, String)> = Vec::new();
+        for index in order {
+            page.extend(main[index].iter().cloned());
+        }
+        page.push(("page".into(), attack.clone()));
+        page.push(("page-probe".into(), probe.to_owned()));
+        let ran = run_worlds(&page, &isolated);
+        assert_eq!(ran["seen"].as_array().unwrap().len(), 3, "{ran}");
+        for seen in ran["seen"].as_array().unwrap() {
+            assert_eq!(seen, &json!(["undefined", "undefined", 0]), "{ran}");
+        }
+        assert_eq!(
+            ran["listeners"],
+            json!([]),
+            "no window relay listens: {ran}"
         );
-        (format!("chrome-extension://{id}/m.js"), source)
-    };
-    let orders = [
-        vec![shim(0), user(0), shim(1), user(1)],
-        vec![shim(1), user(1), shim(0), user(0)],
-        vec![shim(0), shim(1), user(1), user(0)],
-    ];
-    for steps in orders {
-        let posted = page_messages(&steps);
-        assert_eq!(posted.len(), 4, "{posted:?}");
-        for message in &posted {
-            let relays: Vec<&String> = message
-                .as_object()
-                .unwrap()
-                .keys()
-                .filter(|key| key.starts_with("__ardiaPluginBridge:"))
-                .collect();
-            assert_eq!(relays.len(), 1, "{message}");
-            let scope = message["payload"].as_str().unwrap();
-            assert_eq!(
-                relays[0],
-                &format!("__ardiaPluginBridge:p:{scope}"),
-                "{scope}'s script used another extension's relay: {message}"
-            );
-            assert_eq!(message[relays[0]], "up");
+        assert_eq!(
+            ran["posted"].as_array().unwrap().len(),
+            1,
+            "only the page's own post: {ran}"
+        );
+        assert_eq!(ran["isolated"], json!(["p", "p"]));
+        let connected = ran["connected"].as_array().unwrap();
+        assert_eq!(connected.len(), 2, "{ran}");
+        for (sent, scope) in connected.iter().zip(["alpha", "beta"]) {
+            assert_eq!(sent["scope"], scope, "{ran}");
+            assert_eq!(sent["message"]["source"], "content", "{ran}");
+            assert_ne!(sent["message"]["topic"], "steal", "{ran}");
         }
     }
 }
@@ -144,12 +180,14 @@ fn write(path: &Path, text: &str) {
 }
 
 fn vet(
+    target: &Path,
     journaled: &BTreeSet<String>,
-    foreign: &BTreeSet<String>,
+    foreign: &extensions::Foreign,
 ) -> impl Fn(&Path) -> Result<(), String> {
+    let target = target.to_path_buf();
     let journaled = journaled.clone();
     let foreign = foreign.clone();
-    move |next| extensions::vet(next, false, &journaled, &foreign)
+    move |next| extensions::vet(next, &target, false, &journaled, &foreign)
 }
 
 const KEY: &str =
@@ -166,9 +204,16 @@ fn a_candidate_with_another_identity_never_replaces_the_active_tree() {
     );
     write(&plugin.path().join("ext/c.js"), "1");
     let target = staging::staged_dir(data.path(), "p", "companion").unwrap();
-    let journaled = BTreeSet::from([fake_id("ours")]);
-    let none = BTreeSet::new();
-    staging::stage_prepared(plugin.path(), "ext", &target, vet(&journaled, &none)).unwrap();
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let journaled = BTreeSet::from([crx::id_for_path(&target).unwrap()]);
+    let none = extensions::Foreign::new();
+    staging::stage_prepared(
+        plugin.path(),
+        "ext",
+        &target,
+        vet(&target, &journaled, &none),
+    )
+    .unwrap();
     staging::confirm(&target);
     let working = std::fs::read_to_string(target.join("manifest.json")).unwrap();
 
@@ -179,13 +224,18 @@ fn a_candidate_with_another_identity_never_replaces_the_active_tree() {
     let keyed_id = crx::id_from_manifest_key(&plugin.path().join("ext"))
         .unwrap()
         .unwrap();
-    let foreign = BTreeSet::from([keyed_id]);
+    let foreign = extensions::Foreign::from([("Default".to_owned(), BTreeSet::from([keyed_id]))]);
+    let unjournaled = BTreeSet::new();
     for (journaled, foreign, reason) in [
         (&journaled, &none, extensions::OTHER_ID),
-        (&none, &foreign, extensions::ALREADY_HAD),
+        (&unjournaled, &foreign, extensions::ALREADY_HAD),
     ] {
-        let refused =
-            staging::stage_prepared(plugin.path(), "ext", &target, vet(journaled, foreign));
+        let refused = staging::stage_prepared(
+            plugin.path(),
+            "ext",
+            &target,
+            vet(&target, journaled, foreign),
+        );
         assert_eq!(refused, Err(reason.to_owned()));
         assert_eq!(
             std::fs::read_to_string(target.join("manifest.json")).unwrap(),
@@ -214,7 +264,8 @@ fn an_invalid_or_foreign_crx_is_refused_before_it_replaces_the_package() {
         .unwrap()
         .with_extension("crx");
     let journaled = BTreeSet::from([crx::encode_id(&raw)]);
-    let vet = |next: &Path| extensions::vet(next, true, &journaled, &BTreeSet::new());
+    let none = extensions::Foreign::new();
+    let vet = |next: &Path| extensions::vet(next, &target, true, &journaled, &none);
     staging::stage_prepared(plugin.path(), "tool.crx", &target, vet).unwrap();
     for broken in [b"not a package".to_vec(), crx::package(&[4u8; 16], b"zip")] {
         std::fs::write(plugin.path().join("tool.crx"), &broken).unwrap();

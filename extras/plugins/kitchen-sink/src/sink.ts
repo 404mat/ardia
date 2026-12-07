@@ -2,7 +2,7 @@ export type BridgeMessage = {
   client: number;
   topic: string;
   payload: unknown;
-  source: "background" | "content" | "main";
+  source: "background" | "content";
   requestId: number | null;
 };
 

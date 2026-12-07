@@ -45,6 +45,7 @@
 #include "extensions/browser/user_script_manager.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/common/extension.h"
+#include "extensions/common/manifest.h"
 
 namespace ardia {
 namespace {
@@ -453,13 +454,42 @@ AC_PROFILE_CALL(ac_extensions_uninstall) {
 }
 
 AC_PROFILE_CALL(ac_extensions_reload) {
+  Profile* profile = call.profile();
   const std::string id = call.String("id");
-  if (!ardia::Find(call.profile(), id)) {
+  const extensions::Extension* extension = ardia::Find(profile, id);
+  if (!extension) {
     return call.TakeReply().Error("No such extension");
   }
-  extensions::ExtensionRegistrar::Get(call.profile())
-      ->ReloadExtensionWithQuietFailure(id);
-  call.TakeReply().Ok();
+  if (!extensions::Manifest::IsUnpackedLocation(extension->location())) {
+    extensions::ExtensionRegistrar::Get(profile)
+        ->ReloadExtensionWithQuietFailure(id);
+    return call.TakeReply().Ok();
+  }
+  const base::FilePath load_path = extension->path();
+  base::ScopedClosureRunner scripts_install;
+  if (ardia::NamesScriptsFolder(load_path)) {
+    scripts_install = ardia::BeginScriptsInstall();
+  }
+  scoped_refptr<extensions::UnpackedInstaller> installer =
+      extensions::UnpackedInstaller::Create(profile);
+  installer->set_be_noisy_on_failure(false);
+  installer->set_completion_callback(base::BindOnce(
+      [](std::string id, base::ScopedClosureRunner scripts_install, Reply reply,
+         const extensions::Extension* loaded, const base::FilePath&,
+         const std::u16string& error) {
+        scripts_install.RunAndReset();
+        if (!loaded) {
+          return reply.Error(error.empty()
+                                 ? std::string("The extension didn't reload")
+                                 : base::UTF16ToUTF8(error));
+        }
+        if (loaded->id() != id) {
+          return reply.Error("The extension reloaded under another id");
+        }
+        reply.Send(base::DictValue().Set("id", id));
+      },
+      id, std::move(scripts_install), call.TakeReply()));
+  installer->Load(load_path);
 }
 
 AC_PROFILE_CALL(ac_extensions_configure) {

@@ -192,6 +192,19 @@ impl Journal {
         self.commit(self.owned.clone(), next)
     }
 
+    pub fn swap_pending(&mut self, gone: &Pending, next: Pending) -> Result<(), String> {
+        if !next.valid() {
+            return Err("the pending extension record isn't valid".into());
+        }
+        let mut list = self.pending.clone();
+        list.retain(|known| !known.same_slot(gone) && !known.same_slot(&next));
+        if list.len() >= MAX_JOURNAL_ENTRIES {
+            return Err("too many plugin extensions are waiting to install".into());
+        }
+        list.push(next);
+        self.commit(self.owned.clone(), list)
+    }
+
     pub fn settle(&mut self, keep: impl Fn(&Pending) -> bool) -> Result<usize, String> {
         let next: Vec<Pending> = self.pending.iter().filter(|p| keep(p)).cloned().collect();
         let gone = self.pending.len() - next.len();

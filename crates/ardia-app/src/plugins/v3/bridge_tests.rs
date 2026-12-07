@@ -14,7 +14,8 @@ use tungstenite::Message;
 use tungstenite::client::IntoClientRequest as _;
 
 use super::bridge::{
-    Bridge, BridgeEvent, MAX_CLIENTS, extension_origin, handshake_refusal, incoming, same_secret,
+    Bridge, BridgeEvent, MAX_CLIENTS, MAX_WAITING, extension_origin, handshake_refusal, incoming,
+    same_secret,
 };
 use super::env::{DevtoolsOp, Done, Guard, V3Env, Watcher};
 use super::manager::{Manager, ManagerConfig};
@@ -25,9 +26,9 @@ use super::webkit_bridge::WebKitPlan;
 const WAIT: Duration = Duration::from_secs(30);
 const KITCHEN: &str = "kitchen-sink";
 
-type Socket = tungstenite::WebSocket<TcpStream>;
+pub type Socket = tungstenite::WebSocket<TcpStream>;
 
-fn dial(port: u16, origin: Option<&str>, host: Option<&str>) -> Result<Socket, String> {
+pub fn dial(port: u16, origin: Option<&str>, host: Option<&str>) -> Result<Socket, String> {
     let mut request = format!("ws://127.0.0.1:{port}/")
         .into_client_request()
         .map_err(|error| error.to_string())?;
@@ -69,7 +70,7 @@ fn frame_where(socket: &mut Socket, wanted: impl Fn(&Value) -> bool) -> Option<V
     None
 }
 
-fn auth(socket: &mut Socket, token: &str, plugin: &str) -> Option<Value> {
+pub fn auth(socket: &mut Socket, token: &str, plugin: &str) -> Option<Value> {
     socket
         .send(Message::text(
             json!({ "type": "auth", "token": token, "pluginId": plugin }).to_string(),
@@ -86,7 +87,7 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-fn origin() -> String {
+pub fn origin() -> String {
     format!("chrome-extension://{}", "a".repeat(32))
 }
 
@@ -189,7 +190,7 @@ fn only_an_extension_holding_the_secret_reaches_the_plugin_and_teardown_leaves_n
         .send(Message::text(json!({ "type": "request", "id": 5, "topic": "page-seen", "payload": { "host": "example.com" }, "source": "main" }).to_string()))
         .unwrap();
     wait_until("the request event", || {
-        seen.lock().iter().any(|event| matches!(event, BridgeEvent::Message { request: Some(5), source, .. } if source == "main"))
+        seen.lock().iter().any(|event| matches!(event, BridgeEvent::Message { request: Some(5), source, .. } if source == "background"))
     });
     bridge.respond(id, 5, Ok(json!({ "label": "hi" }))).unwrap();
     let answer = frame_where(&mut client, |frame| frame["type"] == "response").unwrap();
@@ -434,4 +435,48 @@ fn closing_never_waits_on_a_silent_or_unauthenticated_client() {
     );
     assert_eq!(bridge.live_threads(), 0);
     drop((silent, unauthed));
+}
+
+#[test]
+fn a_flood_of_silent_sockets_keeps_handshake_workers_bounded() {
+    let bridge = Bridge::start("flood", Arc::new(|_| {})).unwrap();
+    let config = bridge.config();
+    let port = config.port;
+    let per_dialer = (2 * MAX_WAITING + 8) / 4;
+    let held: Vec<TcpStream> = std::thread::scope(|scope| {
+        let mut dialers = Vec::new();
+        for _ in 0..4 {
+            dialers.push(scope.spawn(move || {
+                (0..per_dialer)
+                    .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let mut held = Vec::new();
+        for dialer in dialers {
+            held.extend(dialer.join().unwrap());
+        }
+        held
+    });
+    assert!(held.len() > 2 * MAX_WAITING);
+    let bound = MAX_WAITING + MAX_CLIENTS + 1;
+    let until = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < until {
+        let live = bridge.live_threads();
+        assert!(
+            live <= bound,
+            "{live} bridge threads for {} sockets",
+            held.len()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(bridge.handshakes_peak(), MAX_WAITING);
+    let mut client = dial(port, Some(&origin()), None).expect("a real client still connects");
+    let ready = auth(&mut client, &config.token, "flood").expect("it authenticates");
+    assert_eq!(ready["type"], "ready");
+    assert_eq!(bridge.clients().len(), 1);
+    assert!(bridge.handshakes_peak() <= MAX_WAITING);
+    drop(held);
+    assert!(bridge.close());
+    assert_eq!(bridge.live_threads(), 0);
 }

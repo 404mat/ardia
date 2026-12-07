@@ -48,6 +48,7 @@ pub struct Synced {
     pub removed: Vec<Owned>,
     pub failed: Vec<String>,
     pub problems: Vec<String>,
+    pub unsettled: BTreeSet<String>,
 }
 
 pub fn listed(host: &dyn ExtensionHost, profile: &str) -> Result<Vec<Listed>, String> {
@@ -231,13 +232,16 @@ pub fn reconcile_orphans(
     out
 }
 
+pub type Foreign = BTreeMap<String, BTreeSet<String>>;
+
 pub fn foreign_ids(
     host: &dyn ExtensionHost,
     journal: &Mutex<Journal>,
     owned_root: &Path,
-) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+) -> Foreign {
+    let mut out = Foreign::new();
     for profile in host.profiles() {
+        let mine = out.entry(profile.clone()).or_default();
         let Ok(list) = listed(host, &profile) else {
             continue;
         };
@@ -248,7 +252,7 @@ pub fn foreign_ids(
                     entry.profile == profile && entry.expected_id.as_deref() == Some(id)
                 })
         };
-        out.extend(
+        mine.extend(
             list.into_iter()
                 .filter(|item| !ours(&item.id) && !under(owned_root, &item.path))
                 .map(|item| item.id),
@@ -259,22 +263,21 @@ pub fn foreign_ids(
 
 pub fn vet(
     candidate: &Path,
+    installed_at: &Path,
     crx: bool,
     journaled: &BTreeSet<String>,
-    foreign: &BTreeSet<String>,
+    foreign: &Foreign,
 ) -> Result<(), String> {
     let id = if crx {
-        Some(crx::id_from_file(candidate)?)
+        crx::id_from_file(candidate)?
     } else {
-        crx::id_from_manifest_key(candidate)?
-    };
-    let Some(id) = id else {
-        return Ok(());
+        crx::unpacked_id(candidate, installed_at)?
     };
     if journaled.iter().any(|known| *known != id) {
         return Err(OTHER_ID.into());
     }
-    if journaled.is_empty() && foreign.contains(&id) {
+    let everywhere = !foreign.is_empty() && foreign.values().all(|ids| ids.contains(&id));
+    if journaled.is_empty() && everywhere {
         return Err(ALREADY_HAD.into());
     }
     Ok(())
@@ -282,12 +285,7 @@ pub fn vet(
 
 pub fn finish_staging(wanted: &[Wanted], synced: &Synced) {
     for item in wanted {
-        let landed = synced
-            .reloaded
-            .iter()
-            .chain(&synced.installed)
-            .any(|owned| owned.name == item.name);
-        if synced.failed.contains(&item.name) && !landed {
+        if synced.unsettled.contains(&item.name) || synced.failed.contains(&item.name) {
             staging::restore(&item.path);
         } else {
             staging::confirm(&item.path);

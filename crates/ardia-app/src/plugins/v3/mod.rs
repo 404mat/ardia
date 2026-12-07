@@ -35,9 +35,13 @@ mod late_tests;
 #[cfg(test)]
 mod pillars_tests;
 #[cfg(test)]
+mod reply_tests;
+#[cfg(test)]
 mod review_live_tests;
 #[cfg(test)]
 mod review_tests;
+#[cfg(test)]
+mod rollback_tests;
 #[cfg(test)]
 mod tests;
 

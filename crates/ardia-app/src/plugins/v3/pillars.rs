@@ -303,7 +303,7 @@ impl Pillars {
     fn stage_all(
         &self,
         config: Option<&BridgeConfig>,
-        foreign: &BTreeSet<String>,
+        foreign: &extensions::Foreign,
         problems: &mut Vec<String>,
     ) -> (Vec<Wanted>, BTreeSet<String>) {
         let data_dir = &self.shared.data_dir;
@@ -324,7 +324,7 @@ impl Pillars {
                 if let Some(config) = config.filter(|_| !decl.crx) {
                     bridge_shim::inject(next, config, &decl.name)?;
                 }
-                extensions::vet(next, decl.crx, &journaled, foreign)
+                extensions::vet(next, &target, decl.crx, &journaled, foreign)
             });
             match staged {
                 Ok(()) => wanted.push(Wanted {

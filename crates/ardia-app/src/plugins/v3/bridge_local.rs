@@ -1,5 +1,6 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
@@ -69,5 +70,56 @@ impl Drop for LiveGuard {
         if *count == 0 {
             self.0.idle.notify_all();
         }
+    }
+}
+
+#[derive(Default)]
+pub struct Gate {
+    busy: Arc<(Mutex<usize>, Condvar)>,
+    peak: AtomicUsize,
+}
+
+pub struct GateSlot(Arc<(Mutex<usize>, Condvar)>);
+
+impl Gate {
+    pub fn admit(
+        &self,
+        most: usize,
+        within: Duration,
+        crowd_out: impl Fn(),
+        closed: impl Fn() -> bool,
+    ) -> Option<GateSlot> {
+        let deadline = Instant::now() + within;
+        let (busy, freed) = &*self.busy;
+        let mut count = busy.lock();
+        while *count >= most {
+            if closed() {
+                return None;
+            }
+            crowd_out();
+            if freed.wait_until(&mut count, deadline).timed_out() && *count >= most {
+                return None;
+            }
+        }
+        *count += 1;
+        self.peak.fetch_max(*count, Ordering::AcqRel);
+        Some(GateSlot(Arc::clone(&self.busy)))
+    }
+
+    pub fn peak(&self) -> usize {
+        self.peak.load(Ordering::Acquire)
+    }
+
+    pub fn wake(&self) {
+        self.busy.1.notify_all();
+    }
+}
+
+impl Drop for GateSlot {
+    fn drop(&mut self) {
+        let (busy, freed) = &*self.0;
+        let mut count = busy.lock();
+        *count = count.saturating_sub(1);
+        freed.notify_all();
     }
 }

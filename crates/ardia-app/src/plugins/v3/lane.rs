@@ -102,32 +102,72 @@ pub type LateInstall = Arc<dyn Fn(&str, &str, Result<Value, String>) + Send + Sy
 
 pub const DROPPED: &str = "the engine dropped the request";
 
-type Late = Box<dyn FnOnce(Result<Value, String>) + Send>;
+pub type Late = Box<dyn FnOnce(Result<Value, String>) + Send>;
 
-enum Waiter {
-    Waiting(Sender<Result<Value, String>>),
-    Late(Late),
-    Done,
+pub enum ReplyState {
+    Pending,
+    Delivered(Result<Value, String>),
+    TimedOut(Option<Late>),
+    Finished,
 }
 
-struct Reply(Arc<Mutex<Waiter>>);
+#[derive(Clone)]
+pub struct ReplySlot(Arc<(Mutex<ReplyState>, Condvar)>);
 
-impl Reply {
-    fn give(&self, reply: Result<Value, String>) {
-        let state = std::mem::replace(&mut *self.0.lock(), Waiter::Done);
-        match state {
-            Waiter::Waiting(answer) => {
-                let _ = answer.send(reply);
+impl Default for ReplySlot {
+    fn default() -> ReplySlot {
+        ReplySlot(Arc::new((Mutex::new(ReplyState::Pending), Condvar::new())))
+    }
+}
+
+impl ReplySlot {
+    pub fn give(&self, reply: Result<Value, String>) {
+        let (state, ready) = &*self.0;
+        let mut state = state.lock();
+        match std::mem::replace(&mut *state, ReplyState::Finished) {
+            ReplyState::Pending => {
+                *state = ReplyState::Delivered(reply);
+                ready.notify_all();
             }
-            Waiter::Late(late) => late(reply),
-            Waiter::Done => {}
+            ReplyState::TimedOut(late) => {
+                drop(state);
+                if let Some(late) = late {
+                    late(reply);
+                }
+            }
+            kept @ ReplyState::Delivered(_) => *state = kept,
+            ReplyState::Finished => {}
+        }
+    }
+
+    pub fn wait(&self, within: Duration, late: Option<Late>) -> Option<Result<Value, String>> {
+        let (state, ready) = &*self.0;
+        let deadline = Instant::now() + within;
+        let mut state = state.lock();
+        while matches!(*state, ReplyState::Pending) {
+            if ready.wait_until(&mut state, deadline).timed_out() {
+                break;
+            }
+        }
+        match std::mem::replace(&mut *state, ReplyState::Finished) {
+            ReplyState::Delivered(reply) => Some(reply),
+            ReplyState::Pending => {
+                *state = ReplyState::TimedOut(late);
+                None
+            }
+            other => {
+                *state = other;
+                None
+            }
         }
     }
 }
 
+struct Reply(ReplySlot);
+
 impl Drop for Reply {
     fn drop(&mut self) {
-        self.give(Err(DROPPED.into()));
+        self.0.give(Err(DROPPED.into()));
     }
 }
 
@@ -148,27 +188,16 @@ impl EnvHost {
         args: Value,
         late: Option<Late>,
     ) -> Result<Value, String> {
-        let (answer, answered) = std::sync::mpsc::channel();
-        let state = Arc::new(Mutex::new(Waiter::Waiting(answer)));
-        let reply = Reply(Arc::clone(&state));
+        let slot = ReplySlot::default();
+        let reply = Reply(slot.clone());
         self.env.engine_call(
             profile,
             service,
             args,
-            Box::new(move |outcome| reply.give(outcome)),
+            Box::new(move |outcome| reply.0.give(outcome)),
         );
-        if let Ok(outcome) = answered.recv_timeout(self.env.engine_wait()) {
-            return outcome;
-        }
-        let mut waiter = state.lock();
-        if matches!(*waiter, Waiter::Waiting(_)) {
-            *waiter = late.map_or(Waiter::Done, Waiter::Late);
-            return Err(super::extensions::no_answer(service));
-        }
-        drop(waiter);
-        answered
-            .try_recv()
-            .unwrap_or_else(|_| Err(super::extensions::no_answer(service)))
+        slot.wait(self.env.engine_wait(), late)
+            .unwrap_or_else(|| Err(super::extensions::no_answer(service)))
     }
 }
 

@@ -86,7 +86,7 @@ pub fn config() -> BridgeConfig {
 }
 
 #[test]
-fn only_main_world_sites_get_the_window_message_relay() {
+fn main_world_scripts_get_no_bridge_and_no_window_relay() {
     let declared = vec![
         "https://a.example/*".to_owned(),
         "https://b.example/*".to_owned(),
@@ -114,15 +114,28 @@ fn only_main_world_sites_get_the_window_message_relay() {
             .collect()
     };
     assert_eq!(
-        on(bridge_shim::RELAY_FILE),
-        vec![json!(["https://a.example/*"])]
-    );
-    assert_eq!(
         on(bridge_shim::CONTENT_FILE),
         vec![json!(["https://b.example/*"])]
     );
-    assert!(files[bridge_shim::CONTENT_FILE].contains("const relayMain = false;"));
-    assert!(files[bridge_shim::RELAY_FILE].contains("const relayMain = true;"));
+    let main = entries
+        .iter()
+        .find(|entry| entry["world"] == "MAIN")
+        .unwrap();
+    assert_eq!(main["js"], json!(["js/main/0.js"]));
+    assert_eq!(entries.len(), 2, "no relay entry is added");
+    assert!(
+        !files
+            .keys()
+            .any(|file| file.contains("relay") || file.contains("main.js"))
+    );
+    for shim in [
+        &files[bridge_shim::CONTENT_FILE],
+        &files[bridge_shim::BACKGROUND_FILE],
+    ] {
+        assert!(!shim.contains("addEventListener(\"message\""));
+        assert!(!shim.contains("window.postMessage"));
+        assert!(!shim.contains("\"main\""));
+    }
 
     let mut bundled = serde_json::from_str::<serde_json::Map<String, Value>>(
         r#"{"manifest_version":3,"content_scripts":[{"matches":["https://a.example/*"],"js":["m.js"],"world":"MAIN"},{"matches":["https://b.example/*"],"js":["c.js"]}]}"#,
@@ -134,11 +147,17 @@ fn only_main_world_sites_get_the_window_message_relay() {
             .into_iter()
             .collect();
     let scripts = bundled["content_scripts"].as_array().unwrap();
+    assert_eq!(scripts[0]["js"], json!(["m.js"]));
     assert_eq!(scripts[1]["js"], json!([bridge_shim::CONTENT_FILE, "c.js"]));
-    assert_eq!(scripts[2]["js"], json!([bridge_shim::RELAY_FILE]));
-    assert_eq!(scripts[2]["matches"], json!(["https://a.example/*"]));
-    assert!(shims[bridge_shim::CONTENT_FILE].contains("const relayMain = false;"));
-    let exposing = r#"{"manifest_version":3,"web_accessible_resources":[{"resources":["__ardia/relay.js"],"matches":["<all_urls>"]}]}"#;
+    assert_eq!(scripts.len(), 2);
+    assert_eq!(
+        shims.keys().cloned().collect::<Vec<_>>(),
+        vec![
+            bridge_shim::CONTENT_FILE.to_owned(),
+            bridge_shim::WORKER_FILE.to_owned()
+        ]
+    );
+    let exposing = r#"{"manifest_version":3,"web_accessible_resources":[{"resources":["__ardia/content.js"],"matches":["<all_urls>"]}]}"#;
     let mut exposing = serde_json::from_str::<serde_json::Map<String, Value>>(exposing).unwrap();
     assert!(bridge_shim::patch_manifest(&mut exposing, "p", "companion").is_err());
 }

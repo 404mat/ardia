@@ -90,6 +90,15 @@ UI Overrides, Replace the Whole Window, Show Tabs in Its Panels, Show Its Web Pa
 | `ardia/shortcuts` | `register(command, keys, { when })`, `unregister`; event `fired`. Chords must start with Cmd, Ctrl, Alt or a function key. |
 | `ardia/chrome` | `registerSlot`, `registerDock`, `unregister`, `commands`, `notify`; event `command`. |
 
+## Bundled extensions and page scripts
+
+`contributes.extensions` and `capabilities.scripts` reach the plugin through a private loopback
+bridge. Only the extension's background service worker, its extension pages and ISOLATED-world
+content scripts get `ardiaPluginBridge` (`send`, `request`, `on`). MAIN-world scripts run in the
+page's own JavaScript, so they get no bridge and no `window.postMessage` relay, on Chromium and
+WebKit alike, the same way Chrome keeps `chrome.runtime` away from pages; a MAIN script that needs
+the plugin hands work to an ISOLATED script of its own through the DOM.
+
 ## Lifecycle
 
 `enable` spawns the runtime, loads `main`, then mounts docks, slots and shortcuts on the main thread.

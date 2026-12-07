@@ -209,8 +209,8 @@ fn star_heavy_patterns_are_refused_and_guards_never_backtrack() {
 }
 
 #[test]
-fn two_bundled_extensions_never_share_a_relay() {
-    let manifest = r#"{"manifest_version":3,"content_scripts":[{"matches":["https://example.com/*"],"js":["m.js"],"world":"MAIN"}]}"#;
+fn two_bundled_extensions_never_share_a_content_core() {
+    let manifest = r#"{"manifest_version":3,"content_scripts":[{"matches":["https://example.com/*"],"js":["c.js"]}]}"#;
     let mut files = BTreeMap::new();
     for scope in ["alpha", "beta"] {
         let mut parsed = serde_json::from_str::<Map<String, Value>>(manifest).unwrap();
@@ -223,29 +223,24 @@ fn two_bundled_extensions_never_share_a_relay() {
     let alpha = bridge_shim::mark("p", "alpha");
     let beta = bridge_shim::mark("p", "beta");
     assert_ne!(alpha, beta);
-    for file in [bridge_shim::RELAY_FILE, bridge_shim::MAIN_FILE] {
-        assert!(files["alpha"][file].contains(&alpha) && !files["alpha"][file].contains(&beta));
-        assert!(files["beta"][file].contains(&beta) && !files["beta"][file].contains(&alpha));
-    }
+    let file = bridge_shim::CONTENT_FILE;
+    assert!(files["alpha"][file].contains(&alpha) && !files["alpha"][file].contains(&beta));
+    assert!(files["beta"][file].contains(&beta) && !files["beta"][file].contains(&alpha));
     let synthesized: BTreeMap<String, String> = ScriptSet::default()
         .synthesize("p", "Sink", Some(&config()))
         .into_iter()
         .collect();
     let scripts = bridge_shim::mark("p", super::contributions::SCRIPTS_NAME);
-    assert!(synthesized[bridge_shim::RELAY_FILE].contains(&scripts));
+    assert!(synthesized[bridge_shim::CONTENT_FILE].contains(&scripts));
 }
 
 #[test]
 fn receive_only_content_scripts_open_the_port() {
-    let content = bridge_shim::content_js("p", "alpha", false);
+    let content = bridge_shim::content_js("p", "alpha");
     assert!(content.contains("on: subscribe"));
-    assert!(
-        content
-            .contains("const listen = () => {\n      listening = true;\n      if (!port) open();")
-    );
+    assert!(content.contains("listening = true;\n    if (!port) open();"));
     assert!(content.contains("if (listening && alive())"));
-    let relay = bridge_shim::content_js("p", "alpha", true);
-    assert!(relay.contains("core.relaying = true;\n  core.listen();"));
+    assert!(!content.contains("addEventListener(\"message\""));
 }
 
 fn styles() -> ScriptSet {
