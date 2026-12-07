@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +12,7 @@ import {
   KNOWN_GAPS,
   NOT_SET_UP,
   UBO_ID,
+  checkExtensionsPage,
   classify,
   connectControl,
   connectFirst,
@@ -20,6 +23,7 @@ import {
   judgeCopy,
   judgeExtensionsList,
   judgeExtensionsPage,
+  judgeUboMissing,
   judgeUpdates,
   knownGaps,
   launchArgs,
@@ -269,18 +273,21 @@ test("windowsPipes lists every free-able slot named in ardia.pipes, then the pri
   assert.deepEqual(controlEndpoints({ platform: "macos", attachSocket: "/tmp/s.sock" }), ["/tmp/s.sock"]);
 });
 
-test("launches pass the debugging port as a switch and keep Linux off the real home", () => {
-  assert.deepEqual(launchArgs({ cdpPort: 9333 }), ["--no-onboarding", "--remote-debugging-port=9333"]);
-  assert.deepEqual(launchArgs({ cdpPort: 9333, noSandbox: true }).at(-1), "--no-sandbox");
+test("launches open the debugging port the way each engine reads it and keep Linux off the real home", () => {
+  assert.deepEqual(launchArgs({ platform: "linux", cdpPort: 9333 }), ["--no-onboarding", "--remote-debugging-port=9333"]);
+  assert.deepEqual(launchArgs({ platform: "windows", cdpPort: 9333 }), ["--no-onboarding"], "the Windows engine drops the switch");
+  assert.deepEqual(launchArgs({ platform: "linux", cdpPort: 9333, noSandbox: true }).at(-1), "--no-sandbox");
   const linux = launchEnv({ platform: "linux", dataDir: "/scratch/d", marker: "m1", base: { HOME: "/home/me", PATH: "/bin" }, realHome: "/home/me", exists: () => true });
   assert.equal(linux.HOME, join("/scratch/d", "home"));
   for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) assert.ok(linux[key].startsWith(join("/scratch/d", "home")), key);
   assert.equal(linux.XAUTHORITY, join("/home/me", ".Xauthority"), "the X display stays reachable");
   assert.equal(linux.ARDIA_DATA_DIR, "/scratch/d");
   assert.equal(linux.ARDIA_FEATURES_RUN_ID, "m1");
-  const windows = launchEnv({ platform: "windows", dataDir: "C:/s", marker: "m2", base: { USERPROFILE: "C:/Users/me" } });
+  assert.equal(linux.ARDIA_REMOTE_DEBUGGING_PORT, undefined);
+  const windows = launchEnv({ platform: "windows", dataDir: "C:/s", marker: "m2", cdpPort: 9333, base: { USERPROFILE: "C:/Users/me", ARDIA_REMOTE_DEBUGGING_PORT: "1" } });
   assert.equal(windows.USERPROFILE, "C:/Users/me");
   assert.equal(windows.ARDIA_BACKGROUND, "1");
+  assert.equal(windows.ARDIA_REMOTE_DEBUGGING_PORT, "9333", "the Windows engine opens the port only from this variable");
 });
 
 test("linuxFamily finds every process of the run by its marker or data folder", () => {
@@ -503,6 +510,96 @@ test("runFeatureChecks writes a report from features.status and extensions.list"
   } finally {
     control.close();
     await ardia.close();
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("a missing uBlock Origin is the known symptom only when DevTools answered", () => {
+  const missing = judgeUboMissing({ ok: true, browser: "Chrome/140" }, [], "uBlock Origin wasn't ready within 90 s");
+  assert.deepEqual([missing.ok, missing.symptom], [false, true]);
+  assert.match(missing.detail, /isn't a loaded extension/);
+  const unreachable = judgeUboMissing({ ok: false, error: "ECONNREFUSED" }, [], "uBlock Origin wasn't ready within 90 s");
+  assert.deepEqual([unreachable.ok, unreachable.symptom], [false, false]);
+  const notReady = judgeUboMissing({ ok: true, browser: "Chrome/140" }, [UBO_TARGET], "uBlock Origin wasn't ready within 90 s");
+  assert.deepEqual([notReady.ok, notReady.symptom], [false, false], "a loaded uBlock Origin that never readies isn't #7376");
+});
+
+function frame(text) {
+  const body = Buffer.from(text);
+  const head = body.length < 126 ? Buffer.from([0x81, body.length]) : Buffer.from([0x81, 126, body.length >> 8, body.length & 255]);
+  return Buffer.concat([head, body]);
+}
+
+function readFrames(buffer) {
+  const messages = [];
+  let at = 0;
+  while (buffer.length - at >= 6) {
+    let length = buffer[at + 1] & 127;
+    let offset = at + 2;
+    if (length === 126) {
+      length = buffer.readUInt16BE(offset);
+      offset += 2;
+    }
+    if (buffer.length < offset + 4 + length) break;
+    const mask = buffer.subarray(offset, offset + 4);
+    const payload = Buffer.from(buffer.subarray(offset + 4, offset + 4 + length).map((byte, index) => byte ^ mask[index % 4]));
+    if ((buffer[at] & 15) === 1) messages.push(payload.toString());
+    at = offset + 4 + length;
+  }
+  return { messages, rest: buffer.subarray(at) };
+}
+
+async function silentDevtools() {
+  const seen = [];
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    const { port } = server.address();
+    const body = req.url === "/json/version"
+      ? { Browser: "Mock/1", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/browser` }
+      : [{ id: "t1", type: "page", url: "about:blank", webSocketDebuggerUrl: `ws://127.0.0.1:${port}/page` }];
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  server.on("upgrade", (req, socket) => {
+    sockets.add(socket);
+    socket.on("error", () => {});
+    const accept = createHash("sha1").update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    let pending = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      const { messages, rest } = readFrames(Buffer.concat([pending, chunk]));
+      pending = rest;
+      for (const text of messages) {
+        const { id, method } = JSON.parse(text);
+        seen.push(method);
+        const results = { "Target.createTarget": { targetId: "t1" }, "Target.closeTarget": { success: true }, "Page.enable": {}, "Page.navigate": { frameId: "f1" } };
+        if (method in results) socket.write(frame(JSON.stringify({ id, result: results[method] })));
+      }
+    });
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  return {
+    port: server.address().port,
+    seen,
+    close: () => {
+      for (const socket of sockets) socket.destroy();
+      return new Promise((done) => server.close(done));
+    },
+  };
+}
+
+test("a connected DevTools page that stops answering Runtime.evaluate can't hold a probe past the shared deadline", async () => {
+  const devtools = await silentDevtools();
+  const out = mkdtempSync(join(tmpdir(), "features-out-"));
+  const started = Date.now();
+  try {
+    const verdict = await checkExtensionsPage({ cdpPort: devtools.port, out, deadline: started + 1500 });
+    const took = Date.now() - started;
+    assert.ok(devtools.seen.includes("Runtime.evaluate"), `the probe reached the page (${devtools.seen.join(", ")})`);
+    assert.ok(took < 4000, `took ${took} ms, past the 1.5 s budget`);
+    assert.deepEqual([verdict.ok, verdict.symptom], [false, false]);
+  } finally {
+    await devtools.close();
     rmSync(out, { recursive: true, force: true });
   }
 });

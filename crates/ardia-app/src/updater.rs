@@ -273,10 +273,18 @@ pub fn peek_backend_start() -> Option<BackendStart> {
 pub const STARTS_ON_LAUNCH: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 pub fn build_configured() -> bool {
+    configured_from(platform::info_string)
+}
+
+pub fn build_configured_peek() -> bool {
+    configured_from(platform::info_string_peek)
+}
+
+fn configured_from(info: impl Fn(&str) -> Option<String>) -> bool {
     let feed = Updater::feed_override()
-        .or_else(|| platform::info_string("SUFeedURL"))
+        .or_else(|| info("SUFeedURL"))
         .unwrap_or_default();
-    let key = platform::info_string("SUPublicEDKey").unwrap_or_default();
+    let key = info("SUPublicEDKey").unwrap_or_default();
     feed_configured(&feed, &key)
 }
 
@@ -1846,6 +1854,10 @@ mod platform {
         }
     }
 
+    pub fn info_string_peek(key: &str) -> Option<String> {
+        info_string(key)
+    }
+
     pub fn info_string(key: &str) -> Option<String> {
         let bundle: Option<Retained<AnyObject>> =
             unsafe { msg_send![class!(NSBundle), mainBundle] };
@@ -2339,6 +2351,9 @@ mod platform {
     pub fn info_string(_key: &str) -> Option<String> {
         None
     }
+    pub fn info_string_peek(key: &str) -> Option<String> {
+        info_string(key)
+    }
     pub fn default_string(_key: &str) -> Option<String> {
         None
     }
@@ -2524,6 +2539,17 @@ mod platform {
         super::channel_of_version(&crate::cli::current_app_version())
     }
     pub fn info_string(key: &str) -> Option<String> {
+        info_string_with(key, install)
+    }
+    pub fn info_string_peek(key: &str) -> Option<String> {
+        info_string_with(key, peek_install)
+    }
+    fn peek_install() -> Option<Install> {
+        INSTALL
+            .with(|install| install.borrow().clone())
+            .unwrap_or_else(read_install)
+    }
+    fn info_string_with(key: &str, install: impl FnOnce() -> Option<Install>) -> Option<String> {
         let refused_override = super::Updater::feed_override()
             .is_some_and(|feed| !ardia_update_core::is_valid_windows_published_under(&feed));
         if refused_override || data_dir().is_none() || install().is_none() {
@@ -2784,8 +2810,7 @@ mod platform {
 
     impl Sparkle {
         pub fn available() -> bool {
-            let known = INSTALL.with(|install| install.borrow().clone());
-            data_dir().is_some() && known.unwrap_or_else(read_install).is_some()
+            data_dir().is_some() && peek_install().is_some()
         }
         pub fn start() -> Option<Sparkle> {
             let downloads = data_dir()?.join(updates::DOWNLOADS_FOLDER);

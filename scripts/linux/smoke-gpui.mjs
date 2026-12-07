@@ -10,7 +10,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
-import { failed as failedFeatures, freePort, runFeatureChecks } from "../verify-packaged-features.mjs";
+import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFeatureChecks } from "../verify-packaged-features.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
@@ -1815,6 +1815,7 @@ export async function runSmoke(options) {
       });
       for (const result of report.results) results.push(`${result.status.padEnd(5)} feature ${result.id}: ${result.detail}`);
       if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}, signal=${exitInfo.signal}) during the packaged feature checks`);
+      if (!report.ok) process.stderr.write(featuresMarkdown(report));
       if (!report.ok) throw new Error(`packaged feature checks failed: ${failedFeatures(report.results).map((result) => result.id).join(", ")} (features/features.md)`);
     }
 

@@ -144,7 +144,7 @@ $stderrPath = Join-Path $outRoot "stderr.log"
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $exe
-$psi.Arguments = if ($NoFeatures) { "--no-onboarding" } else { "--no-onboarding --remote-debugging-port=$cdpPort" }
+$psi.Arguments = "--no-onboarding"
 $psi.WorkingDirectory = Split-Path -Parent $exe
 $psi.UseShellExecute = $false
 $psi.RedirectStandardOutput = $true
@@ -152,6 +152,7 @@ $psi.RedirectStandardError = $true
 $psi.EnvironmentVariables["ARDIA_BACKGROUND"] = "1"
 $psi.EnvironmentVariables["ARDIA_DATA_DIR"] = $dataDir
 $psi.EnvironmentVariables["RUST_LOG"] = "info,ardia_app=debug"
+if (-not $NoFeatures) { $psi.EnvironmentVariables["ARDIA_REMOTE_DEBUGGING_PORT"] = "$cdpPort" }
 
 $proc = New-Object System.Diagnostics.Process
 $proc.StartInfo = $psi

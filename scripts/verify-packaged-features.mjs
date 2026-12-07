@@ -29,7 +29,8 @@ even then. A known gap that passes is XPASS and fails the run until it leaves KN
 unnoticed. Every probe shares one deadline (--timeout-seconds) and retries transient DevTools errors within it.
 
 Launch mode starts a hidden scratch instance of --app (ARDIA_BACKGROUND=1, a scratch ARDIA_DATA_DIR, and on Linux a
-scratch HOME and XDG folders so no launcher can open the real profile), runs the checks, quits it, waits for its
+scratch HOME and XDG folders so no launcher can open the real profile; the debugging port is ARDIA_REMOTE_DEBUGGING_PORT
+on macOS and Windows, whose engines open it only for a scratch test instance, and --remote-debugging-port on Linux), runs the checks, quits it, waits for its
 whole process family to exit and removes the scratch folder. macOS takes an exported or copied Ardia.app outside
 /Applications, never the installed one. Attach mode checks an instance a smoke test already launched, adding no
 launch.
@@ -70,8 +71,11 @@ export const KNOWN_GAPS = {
     "extensions.page": "#7451",
   },
   linux: {
+    "adblock.settings": "#7376",
+    "adblock.blocks": "#7376",
     "copy.platform": "#7450",
     "updates.configured": "#7143",
+    "extensions.listed": "#7376",
   },
 };
 
@@ -279,6 +283,7 @@ export function markdown(report) {
     "| --- | --- | --- |",
     ...report.results.map((result) => `| ${result.id} | ${result.status}${result.issue ? ` (${result.issue})` : ""} | ${String(result.detail).replaceAll("|", "\\|").replaceAll("\n", " ")} |`),
     "",
+    report.devtools ? `DevTools on the instance: ${report.devtools.ok ? `answered (${report.devtools.browser})` : `didn't answer (${report.devtools.error})`}.` : "",
     `Enforced on ${report.platform}: ${enforced.join(", ") || "none"}. Known gaps: ${Object.entries(report.knownGaps).map(([id, issue]) => `${id} (${issue})`).join(", ") || "none"}.`,
     `${report.ok ? "All enforced checks passed" : "Failed"} in ${(report.elapsedMs / 1000).toFixed(1)} s.`,
   ];
@@ -436,15 +441,25 @@ async function cdpJson(cdpPort, path, deadline) {
   return response.json();
 }
 
+export async function devtoolsReach(cdpPort, deadline) {
+  try {
+    const version = await cdpJson(cdpPort, "/json/version", deadline);
+    return { ok: true, browser: String(version?.Browser ?? "unknown") };
+  } catch (error) {
+    return { ok: false, error: error.cause?.code ?? error.message };
+  }
+}
+
 async function devtoolsLib() {
   return import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "lib", "instance.mjs")).href);
 }
 
-async function openPage(cdpPort, deadline) {
+export async function openPage(cdpPort, deadline) {
   const { devtools } = await devtoolsLib();
   const version = await cdpJson(cdpPort, "/json/version", deadline);
   const browser = await devtools({ webSocketDebuggerUrl: version.webSocketDebuggerUrl, url: "browser" }, { connectTimeout: left(deadline, 10_000) });
   let targetId;
+  const closeTarget = () => (targetId ? browser.send("Target.closeTarget", { targetId }, { timeout: left(deadline, 3000) }).catch(() => {}) : null);
   try {
     ({ targetId } = await browser.send("Target.createTarget", { url: "about:blank", background: true }, { timeout: left(deadline, 10_000) }));
     const found = await pollUntil(async () => (await cdpJson(cdpPort, "/json/list", deadline)).find((target) => target.id === targetId), { timeoutMs: left(deadline, 10_000), everyMs: 150 });
@@ -453,23 +468,24 @@ async function openPage(cdpPort, deadline) {
     await session.send("Page.enable", {}, { timeout: left(deadline, 10_000) });
     return {
       session,
+      evaluate: (expression) => session.eval(expression, { timeout: left(deadline, 10_000) }),
       navigate: (to) => session.send("Page.navigate", { url: to }, { timeout: left(deadline, 10_000) }),
       async close() {
         session.close();
-        await browser.send("Target.closeTarget", { targetId }, { timeout: 3000 }).catch(() => {});
+        await closeTarget();
         browser.close();
       },
     };
   } catch (error) {
-    if (targetId) await browser.send("Target.closeTarget", { targetId }, { timeout: 3000 }).catch(() => {});
+    await closeTarget();
     browser.close();
     throw error;
   }
 }
 
-async function screenshot(session, file) {
+async function screenshot(session, file, deadline) {
   try {
-    const shot = await session.send("Page.captureScreenshot", { format: "png" }, { timeout: 10_000 });
+    const shot = await session.send("Page.captureScreenshot", { format: "png" }, { timeout: left(deadline, 10_000) });
     writeFileSync(file, Buffer.from(shot.data, "base64"));
     return file;
   } catch {
@@ -492,15 +508,27 @@ async function attempt(deadline, everyMs, run) {
   }
 }
 
+export function uboTargets(targets) {
+  return (Array.isArray(targets) ? targets : []).filter((target) => String(target.url).startsWith(`chrome-extension://${UBO_ID}/`));
+}
+
+export function judgeUboMissing(reach, targets, waited) {
+  if (!reach.ok) return unanswered(`${waited}; DevTools didn't answer (${reach.error}), so uBlock Origin couldn't be looked for`);
+  const ubo = uboTargets(targets);
+  if (ubo.length) return unanswered(`${waited}; uBlock Origin runs (${ubo.map((target) => target.type).join(", ")}) but never reported ready`);
+  return { ok: false, symptom: true, detail: `${waited}; DevTools answered (${reach.browser}) and uBlock Origin isn't a loaded extension` };
+}
+
 async function checkBlocking({ cdpPort, fixture, out, deadline }) {
   let ready;
   try {
     const { uboReady } = await devtoolsLib();
     ready = await uboReady(cdpPort, { seconds: left(deadline) / 1000, until: deadline });
   } catch (error) {
-    const targets = await cdpJson(cdpPort, "/json/list", Date.now() + 5000).catch(() => []);
-    const ubo = targets.filter((target) => String(target.url).includes(UBO_ID)).map((target) => `${target.type} ${target.url}`);
-    return unanswered(`${error.message}; uBlock Origin targets: ${ubo.join(", ") || "none"}`);
+    const after = Date.now() + 5000;
+    const reach = await devtoolsReach(cdpPort, after);
+    const targets = reach.ok ? await cdpJson(cdpPort, "/json/list", after).catch(() => []) : [];
+    return judgeUboMissing(reach, targets, error.message);
   }
   return attempt(deadline, 1000, async () => {
     const page = await openPage(cdpPort, deadline);
@@ -509,19 +537,19 @@ async function checkBlocking({ cdpPort, fixture, out, deadline }) {
       page.session.on("Network.loadingFailed", (event) => failures.push(event.errorText));
       await page.session.send("Network.enable", {}, { timeout: left(deadline, 10_000) });
       await page.navigate(fixture.url);
-      const loaded = await pollUntil(() => page.session.eval("document.readyState === 'complete' && document.title"), { timeoutMs: left(deadline, 15_000), everyMs: 150 });
+      const loaded = await pollUntil(() => page.evaluate("document.readyState === 'complete' && document.title"), { timeoutMs: left(deadline, 15_000), everyMs: 150 });
       if (loaded.value !== FIXTURE_TITLE) return unanswered(`the fixture page never loaded (${loaded.error?.message ?? JSON.stringify(loaded.value)})`);
       const answer = await page.session.eval(
         `Promise.all([fetch("/first-party.json", { cache: "no-store" }).then((r) => r.ok ? "loaded" : "status " + r.status, () => "failed"), fetch(${JSON.stringify(AD_URL)}, { mode: "no-cors", cache: "no-store" }).then(() => "loaded", () => "failed")])`,
         { timeout: left(deadline, 15_000) },
       );
-      await sleep(300);
+      await sleep(Math.min(300, left(deadline)));
       const [own, ad] = answer ?? [];
       const blocked = failures.find((text) => /ERR_BLOCKED_BY_CLIENT/.test(text));
       if (own === "loaded" && ad === "failed" && blocked) {
         return { ok: true, symptom: false, detail: `uBlock Origin ready (${ready}); the fixture's first-party request loaded and its ad request was blocked (${blocked})` };
       }
-      const file = await screenshot(page.session, join(out, "features-adblock.blocks.png"));
+      const file = await screenshot(page.session, join(out, "features-adblock.blocks.png"), deadline);
       return { ok: false, symptom: own === "loaded" && ad === "loaded", detail: `the ad request wasn't blocked (first-party ${own}, ad ${ad}, network failures: ${failures.join(", ") || "none"})`, screenshot: file };
     } finally {
       await page.close();
@@ -546,12 +574,12 @@ const EXTENSIONS_PROBE = `(() => {
   };
 })()`;
 
-async function checkExtensionsPage({ cdpPort, out, deadline }) {
+export async function checkExtensionsPage({ cdpPort, out, deadline, open = openPage }) {
   return attempt(deadline, 1000, async () => {
-    const page = await openPage(cdpPort, deadline);
+    const page = await open(cdpPort, deadline);
     try {
       await page.navigate("chrome://extensions");
-      const probe = await pollUntil(() => page.session.eval(EXTENSIONS_PROBE), {
+      const probe = await pollUntil(() => page.evaluate(EXTENSIONS_PROBE), {
         timeoutMs: left(deadline, 20_000),
         everyMs: 250,
         settled: (value) => value?.readyState === "complete" && judgeExtensionsPage(value).ok,
@@ -559,12 +587,24 @@ async function checkExtensionsPage({ cdpPort, out, deadline }) {
       if (probe.value === undefined) return unanswered(`chrome://extensions ${probe.error ? `lost DevTools: ${probe.error.message}` : "never answered DevTools"}`);
       const verdict = judgeExtensionsPage(probe.value);
       if (verdict.ok) return verdict;
-      const file = await screenshot(page.session, join(out, "features-extensions.page.png"));
+      const file = await screenshot(page.session, join(out, "features-extensions.page.png"), deadline);
       return { ...verdict, final: true, screenshot: file };
     } finally {
       await page.close();
     }
   });
+}
+
+async function checkExtensionsListed({ control, cdpPort, deadline }) {
+  const seen = await pollUntil(async () => {
+    const list = await control.call("extensions.list", {}, left(deadline, 30_000));
+    const targets = await cdpJson(cdpPort, "/json/list", deadline).catch(() => null);
+    return { list, targets };
+  }, { timeoutMs: left(deadline), everyMs: 1000, settled: (value) => judgeExtensionsList(value.list, value.targets ?? []).ok });
+  if (!seen.value) return unanswered(`extensions.list didn't answer: ${seen.error?.message ?? "no reply"}`);
+  const verdict = judgeExtensionsList(seen.value.list, seen.value.targets ?? []);
+  if (!verdict.ok && seen.value.targets === null) return { ...verdict, symptom: false, detail: `${verdict.detail}; DevTools didn't answer, so a running uBlock Origin couldn't be seen` };
+  return verdict;
 }
 
 function statusSettled(status) {
@@ -578,51 +618,52 @@ export async function runFeatureChecks({ control, cdpPort, platform, out, app = 
   const deadline = started + timeoutSeconds * 1000;
   const wanted = (id) => !only || only.includes(id);
   const gaps = knownGaps(platform, { extra: known, enforceAll });
-  const results = [];
-  const record = (id, verdict) => results.push({
-    id,
-    status: verdict.ok ? "PASS" : "FAIL",
-    symptom: Boolean(verdict.symptom),
-    detail: verdict.detail,
-    ...(verdict.screenshot ? { screenshot: basename(verdict.screenshot) } : {}),
-  });
-  const guard = async (id, run) => {
-    if (!wanted(id)) return;
-    try {
-      record(id, await run());
-    } catch (error) {
-      record(id, unanswered(error.message));
-    }
-  };
+  const verdicts = new Map();
+  const settle = (id, run) => (wanted(id)
+    ? Promise.resolve().then(run).catch((error) => unanswered(error.message)).then((verdict) => verdicts.set(id, verdict))
+    : null);
   const fixture = await startFixture();
+  let reach = null;
   try {
-    const needsStatus = ["adblock.settings", "updates.configured", "copy.platform"].some(wanted);
-    const read = needsStatus
-      ? pollUntil(() => control.call("features.status", {}, left(deadline, 20_000)), { timeoutMs: left(deadline), everyMs: 500, settled: statusSettled })
-      : Promise.resolve({ value: null, settled: true });
-    const blocking = wanted("adblock.blocks") ? checkBlocking({ cdpPort, fixture, out, deadline }).catch((error) => unanswered(error.message)) : null;
-    const settings = await read;
-    const status = settings.value ?? null;
-    if (status) writeFileSync(join(out, "features-status.json"), `${JSON.stringify(status, null, 2)}\n`);
-    const statusMissing = unanswered(`features.status didn't answer: ${settings.error?.message ?? "no reply"}`);
-    await guard("adblock.settings", () => (status ? judgeBlockerSettings(status.adBlocker) : statusMissing));
-    if (blocking) record("adblock.blocks", await blocking);
-    await guard("updates.configured", () => (status ? judgeUpdates(status.updates, updatesExpectation({ platform, app, expect: expectUpdates }), expectedVersion) : statusMissing));
-    await guard("copy.platform", () => (status ? judgeCopy(status.syncCopy, platform) : statusMissing));
-    await guard("extensions.listed", async () => {
-      const list = await control.call("extensions.list", {}, left(deadline, 30_000));
-      const targets = await cdpJson(cdpPort, "/json/list", Date.now() + 5000).catch(() => []);
-      return judgeExtensionsList(list, targets);
-    });
-    await guard("extensions.page", () => checkExtensionsPage({ cdpPort, out, deadline }));
+    const statusIds = ["adblock.settings", "updates.configured", "copy.platform"];
+    const status = statusIds.some(wanted)
+      ? pollUntil(() => control.call("features.status", {}, left(deadline, 20_000)), { timeoutMs: left(deadline), everyMs: 500, settled: statusSettled }).then((settings) => {
+        if (settings.value) writeFileSync(join(out, "features-status.json"), `${JSON.stringify(settings.value, null, 2)}\n`);
+        return settings;
+      })
+      : Promise.resolve({ value: null });
+    const fromStatus = (judge) => async () => {
+      const settings = await status;
+      return settings.value ? judge(settings.value) : unanswered(`features.status didn't answer: ${settings.error?.message ?? "no reply"}`);
+    };
+    reach = await devtoolsReach(cdpPort, Math.min(deadline, Date.now() + 5000));
+    await Promise.all([
+      settle("adblock.settings", fromStatus((value) => judgeBlockerSettings(value.adBlocker))),
+      settle("adblock.blocks", () => checkBlocking({ cdpPort, fixture, out, deadline })),
+      settle("updates.configured", fromStatus((value) => judgeUpdates(value.updates, updatesExpectation({ platform, app, expect: expectUpdates }), expectedVersion))),
+      settle("copy.platform", fromStatus((value) => judgeCopy(value.syncCopy, platform))),
+      settle("extensions.listed", () => checkExtensionsListed({ control, cdpPort, deadline })),
+      settle("extensions.page", () => checkExtensionsPage({ cdpPort, out, deadline })),
+    ]);
   } finally {
     await fixture.close();
   }
+  const results = CHECKS.filter((check) => verdicts.has(check.id)).map(({ id }) => {
+    const verdict = verdicts.get(id);
+    return {
+      id,
+      status: verdict.ok ? "PASS" : "FAIL",
+      symptom: Boolean(verdict.symptom),
+      detail: verdict.detail,
+      ...(verdict.screenshot ? { screenshot: basename(verdict.screenshot) } : {}),
+    };
+  });
   const classified = classify(results, gaps);
   const report = {
     platform,
     ok: failed(classified).length === 0,
     elapsedMs: Date.now() - started,
+    devtools: reach,
     knownGaps: gaps,
     results: classified,
   };
@@ -671,12 +712,14 @@ export function launcherOf(app, platform, exists = existsSync, isFile = (path) =
   return found;
 }
 
-export function launchArgs({ cdpPort, noSandbox = false }) {
-  return ["--no-onboarding", `--remote-debugging-port=${cdpPort}`, ...(noSandbox ? ["--no-sandbox"] : [])];
+export function launchArgs({ platform, cdpPort, noSandbox = false }) {
+  return ["--no-onboarding", ...(platform === "linux" ? [`--remote-debugging-port=${cdpPort}`] : []), ...(noSandbox ? ["--no-sandbox"] : [])];
 }
 
-export function launchEnv({ platform, dataDir, marker, base = process.env, realHome = homedir(), exists = existsSync }) {
+export function launchEnv({ platform, dataDir, marker, cdpPort = null, base = process.env, realHome = homedir(), exists = existsSync }) {
   const env = { ...base, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, [RUN_MARKER]: marker };
+  delete env.ARDIA_REMOTE_DEBUGGING_PORT;
+  if (platform === "windows" && cdpPort) env.ARDIA_REMOTE_DEBUGGING_PORT = String(cdpPort);
   if (platform !== "linux") return env;
   const home = join(dataDir, "home");
   const xauthority = base.XAUTHORITY || (exists(join(realHome, ".Xauthority")) ? join(realHome, ".Xauthority") : null);
@@ -789,9 +832,9 @@ async function launchScratch(options, scratch) {
     return [socket];
   }
   const launcher = launcherOf(options.app, options.platform);
-  const env = launchEnv({ platform: options.platform, dataDir, marker });
+  const env = launchEnv({ platform: options.platform, dataDir, marker, cdpPort });
   if (env.HOME !== process.env.HOME) mkdirSync(env.HOME, { recursive: true });
-  const child = spawn(launcher, launchArgs({ cdpPort, noSandbox: options.noSandbox }), { cwd: dirname(launcher), env, stdio: ["ignore", "ignore", "ignore"] });
+  const child = spawn(launcher, launchArgs({ platform: options.platform, cdpPort, noSandbox: options.noSandbox }), { cwd: dirname(launcher), env, stdio: ["ignore", "ignore", "ignore"] });
   scratch.child = child;
   let exited = null;
   child.on("exit", (code, signal) => {
