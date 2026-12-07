@@ -548,7 +548,7 @@ fn menu_material(p: &crate::look::Palette) -> [AnyElement; 2] {
     ]
 }
 
-pub const MENU_SCALE_FROM: f32 = 0.94;
+pub const MENU_SCALE_FROM: f32 = crate::primitives::appear::SHRUNK;
 
 pub fn menu_scale(progress: f32) -> f32 {
     MENU_SCALE_FROM + (1.0 - MENU_SCALE_FROM) * progress
@@ -922,7 +922,7 @@ pub fn render_panels(
                     .child(
                         crate::primitives::controls::popover(
                             SharedString::from(format!("bookmark-folder-menu-{}", panel.level)),
-                            false,
+                            p.glass,
                             fit::MENU_WIDTH,
                             &p,
                         )
@@ -930,7 +930,7 @@ pub fn render_panels(
                         .py(px(0.))
                         .opacity(progress)
                         .scale(menu_scale(progress))
-                        .children(menu_material(&p))
+                        .when(!p.glass, |this| this.children(menu_material(&p)))
                         .when(!*fading, |this| {
                             let panel_hover = ctx.clone();
                             let panel_level = panel.level;

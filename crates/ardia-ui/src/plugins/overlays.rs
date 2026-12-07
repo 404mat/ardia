@@ -409,7 +409,7 @@ impl PluginLayer {
                             ),
                             glass_panel(
                                 "plugin-toolbar-popover",
-                                false,
+                                p.glass,
                                 ardia_theme::layout::panel::RADIUS,
                                 &p,
                             )

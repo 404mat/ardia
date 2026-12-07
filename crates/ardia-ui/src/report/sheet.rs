@@ -864,9 +864,8 @@ impl Render for ReportSheetView {
                         .opacity_group()
                         .with_animation(
                             "report-appear",
-                            Animation::new(Duration::from_millis(APPEAR_MS)).with_easing(|t| {
-                                ardia_theme::motion::ease_out_cubic(f64::from(t)) as f32
-                            }),
+                            Animation::new(Duration::from_millis(APPEAR_MS))
+                                .with_easing(|t| crate::primitives::tokens::Curve::Enter.ease(t)),
                             |d, t| d.opacity(t),
                         ),
                     ),

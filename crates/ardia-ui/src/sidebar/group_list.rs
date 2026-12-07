@@ -980,7 +980,9 @@ pub fn entry(c: &Chrome, entry: &Entry) -> AnyElement {
             let live = crate::sidebar::tab_row::row_in_motion(
                 c,
                 &crate::sidebar::drag::split_row_key(split.id.as_str()),
-            );
+            ) || tabs.iter().any(|t| {
+                crate::sidebar::tab_badge_motion::tab_in_motion(c.window.id.as_str(), &t.id)
+            });
             let split = Arc::clone(split);
             let tabs = tabs.clone();
             let deps = crate::window::parts::tab_deps(&tabs)
@@ -1014,6 +1016,7 @@ pub(crate) struct GroupBlock {
     pub(crate) fill: Hsla,
     pub(crate) stroke: Hsla,
     pub(crate) at_rest: bool,
+    pub(crate) active_indicator: Option<AnyElement>,
     pub(crate) header: AnyElement,
     pub(crate) members: Vec<FoldMember>,
     pub(crate) first_gap: [f32; 2],
@@ -1077,9 +1080,32 @@ pub fn group_block(c: &Chrome, group: &Arc<TabGroup>, children: &[Entry]) -> Any
         })
         .collect();
     let label = SharedString::from(label_of(c, group));
-    let profile = c.window.profile_id.as_str();
+    let profile = c
+        .sections
+        .profile
+        .as_ref()
+        .unwrap_or(&c.window.profile_id)
+        .as_str();
     let outer = list_motion::origin_key(profile, ancestors.first().map(|g| g.as_str()));
     let inner = list_motion::origin_key(profile, Some(group.id.as_str()));
+    let active_indicator = c
+        .active
+        .filter(|active_tab| {
+            c.state
+                .group_of(active_tab.id.as_str())
+                .is_some_and(|g| g.id == group.id)
+        })
+        .and_then(|_| crate::sidebar::active_indicator::current_vertical_glide(window, profile))
+        .filter(|glide| glide.in_group)
+        .and_then(|glide| {
+            let (origin_left, origin_top) = list_motion::origin_point(window, &inner)?;
+            Some(crate::sidebar::vertical_indicator_element(
+                c,
+                glide,
+                origin_left,
+                origin_top - f32::from(px(sidebar::GROUP_BORDER)),
+            ))
+        });
     let block = GroupBlock {
         window_key: c.window.id.as_str().to_owned(),
         id: group.id.clone(),
@@ -1088,6 +1114,7 @@ pub fn group_block(c: &Chrome, group: &Arc<TabGroup>, children: &[Entry]) -> Any
         fill,
         stroke,
         at_rest,
+        active_indicator,
         header: div()
             .relative()
             .child(list_motion::origin_probe(window, &inner))
@@ -1641,6 +1668,7 @@ impl RenderOnce for GroupBlock {
                         .opacity(opacity),
                 )
             })
+            .children(self.active_indicator)
             .child(self.header)
             .children(fold)
     }

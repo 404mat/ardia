@@ -1349,7 +1349,7 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
         .when(view.target_menu, |this| {
             this.child(
                 gpui::deferred(
-                    popover("import-target-menu", false, 180., &p)
+                    popover("import-target-menu", p.glass, 180., &p)
                         .absolute()
                         .bottom(px(26.))
                         .right_0()

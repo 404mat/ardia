@@ -2223,7 +2223,7 @@ impl PluginSurfaceView {
                         }),
                     )
                     .child(
-                        popover("plugin-action-menu", false, 220., &p)
+                        popover("plugin-action-menu", p.glass, 220., &p)
                             .absolute()
                             .left(at.x)
                             .top(at.y)
@@ -2276,7 +2276,7 @@ impl PluginSurfaceView {
                         }),
                     )
                     .child(
-                        popover("plugin-select-menu", false, 200., &p)
+                        popover("plugin-select-menu", p.glass, 200., &p)
                             .absolute()
                             .left(at.x)
                             .top(at.y)

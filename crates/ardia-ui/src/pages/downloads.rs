@@ -998,7 +998,7 @@ fn download_menu_popover(ctx: &Ctx, download: &Download, at: Point<Pixels>) -> A
                     .position(at)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        popover("download-menu", false, MENU_WIDTH, &p)
+                        popover("download-menu", p.glass, MENU_WIDTH, &p)
                             .debug_selector(|| "download-menu".into())
                             .occlude()
                             .children(rows),

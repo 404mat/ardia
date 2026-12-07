@@ -1,3 +1,4 @@
+pub mod active_indicator;
 pub mod app_menu;
 pub mod away_title;
 pub mod clean_up_upsell;
@@ -40,6 +41,7 @@ pub mod strip_hover;
 pub mod strip_layout;
 pub mod strip_modes;
 pub mod strip_motion;
+pub mod tab_badge_motion;
 pub mod tab_row;
 pub mod tab_strip;
 pub mod tab_switcher;
@@ -804,6 +806,7 @@ fn rows(
     let clearable = sections.unpinned.len();
     let new_tab_shown = new_tab_shown();
     let new_tab_at_top = new_tab_at_top(c);
+    let active_glide = vertical_active_indicator(c, profile);
     let (pinned, pinned_end_inside) =
         live_folders::pinned_list(c, profile, &sections.pinned, list, viewport_hint)
             .map_or((None, false), |(list, inside)| (Some(list), inside));
@@ -819,8 +822,9 @@ fn rows(
         .relative()
         .child(list_motion::origin_probe(
             c.window.id.as_str(),
-            c.window.profile_id.as_str(),
+            profile.as_str(),
         ))
+        .children(active_glide)
         .when(pinned_rows, |this| {
             this.child(
                 div()
@@ -1236,19 +1240,92 @@ fn page(
         .into_any_element()
 }
 
-fn tile_grid(c: &Chrome, profile: &ProfileId, inner: f32, floor: f32) -> AnyElement {
-    let profile = profile.clone();
-    let group = crate::primitives::glass::pinned_grid_glass_group(profile.as_str());
-    let deps = ((u64::from(inner.to_bits()) << 32) | u64::from(floor.to_bits()))
-        ^ group
-        ^ pinned_grid::DeviceScale::of(c).bits().rotate_left(16);
-    crate::window::parts::sidebar_part(
+pub(crate) fn vertical_indicator_element(
+    c: &Chrome,
+    glide: active_indicator::VerticalGlide,
+    origin_left: f32,
+    origin_top: f32,
+) -> AnyElement {
+    let fill = row_look::row_fill(c, true, false);
+    let glow = if fill.glow {
+        row_look::selected_glow(c)
+    } else {
+        Vec::new()
+    };
+    div()
+        .id("sidebar-active-indicator")
+        .debug_selector(|| "sidebar-active-indicator".into())
+        .absolute()
+        .top(Pixels::from(glide.top - origin_top))
+        .left(Pixels::from(glide.left - origin_left))
+        .w(Pixels::from(glide.width))
+        .h(px(sidebar::row_height()))
+        .rounded(px(row_look::chrome_radius()))
+        .when_some(fill.rest, |this, color| this.bg(color))
+        .when_some(fill.border, |this, hairline| {
+            this.child(tab_row::row_hairline(hairline))
+        })
+        .when(!glow.is_empty(), |this| {
+            this.child(crate::primitives::outer_glow::outer_glow(
+                px(row_look::chrome_radius()),
+                glow,
+            ))
+        })
+        .when(glide.moving, |this| this.child(tab_row::frame_pump()))
+        .into_any_element()
+}
+
+fn vertical_active_indicator(c: &Chrome, profile: &ProfileId) -> Option<AnyElement> {
+    let window = c.window.id.as_str();
+    let profile_key = profile.as_str();
+    let active_tab = c.active?;
+    let active_key = if let Some(split) = c.state.split_of(active_tab.id.as_str()).filter(|_| {
+        ardia_state::tidy::split_row_panes(c.state, &active_tab.id).contains(&active_tab.id)
+    }) {
+        drag::split_row_key(split.id.as_str())
+    } else {
+        active_tab.id.clone()
+    };
+    let allow_paint = !drag::active(c)
+        && !drag_motion::busy(window)
+        && !pager::paging(window)
+        && list_motion::offset(window, &active_key).is_none()
+        && list_motion::appearing(window, &active_key).is_none()
+        && !c.renaming_tab(&active_tab.id);
+    let allow_start = allow_paint && !list_motion::in_motion(window);
+    let active_group = c
+        .state
+        .group_of(active_tab.id.as_str())
+        .map(|g| g.id.clone());
+    let rect = list_motion::row_rect(window, &active_key);
+    let glide = active_indicator::update_vertical(
+        window,
+        profile_key,
+        &active_key,
+        active_group.clone(),
+        rect,
+        allow_start,
+        allow_paint,
+    )?;
+    if glide.in_group
+        && let Some(group) = active_group
+    {
+        let inner = list_motion::origin_key(profile_key, Some(group.as_str()));
+        if list_motion::origin_point(window, &inner).is_some() {
+            return None;
+        }
+    }
+    let (origin_left, origin_top) = list_motion::origin_point(window, profile_key)?;
+    Some(vertical_indicator_element(
         c,
-        "pinned-grid",
-        deps,
-        tab_row::list_in_motion(c),
-        move |c| pinned_grid::pinned_grid(c, &profile, &c.sections.tiles, inner, floor),
-    )
+        glide,
+        origin_left,
+        origin_top,
+    ))
+}
+
+fn tile_grid(c: &Chrome, profile: &ProfileId, inner: f32, floor: f32) -> AnyElement {
+    pinned_grid::pinned_grid(c, profile, &c.sections.tiles, inner, floor)
 }
 
 pub(crate) fn page_active<'a>(
@@ -1285,6 +1362,7 @@ fn color_bits(color: gpui::Hsla) -> [u32; 4] {
 
 fn motion_busy(window_key: &str) -> bool {
     list_motion::in_motion(window_key)
+        || tab_badge_motion::in_motion(window_key)
         || crate::sidebar::drag_motion::busy(window_key)
         || crate::sidebar::dock_drag::active(window_key)
         || crate::sidebar::dock_drag::moving(window_key, crate::sidebar::motion_clock::now())

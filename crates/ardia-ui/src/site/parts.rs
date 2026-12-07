@@ -299,7 +299,7 @@ pub fn prompt_popover(
     close: Option<Click>,
 ) -> gpui::Stateful<gpui::Div> {
     let p = c.p;
-    glass_panel(id, false, panel::RADIUS, p)
+    glass_panel(id, p.glass, panel::RADIUS, p)
         .w(px(width))
         .relative()
         .text_color(p.text)

@@ -1208,6 +1208,7 @@ pub fn tab_card(c: &Chrome, tab: &Tab) -> AnyElement {
         })
         .child(
             div()
+                .w_full()
                 .mt(px(row_look::SPACE_M))
                 .flex()
                 .gap(px(ACTION_GAP))

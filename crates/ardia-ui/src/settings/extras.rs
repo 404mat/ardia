@@ -1395,36 +1395,39 @@ pub fn password_manager_popup(view: &SettingsWindowView, profile: &ProfileId) ->
         .when(open, |this| {
             this.child(
                 gpui::deferred(
-                    popover("popup-menu:passwordManager", false, MANAGER_POPUP_WIDTH, &p)
-                        .debug_selector(|| "popup-menu:passwordManager".into())
-                        .absolute()
-                        .top(px(POPUP_HEIGHT + 2.))
-                        .right_0()
-                        .children(options.into_iter().enumerate().flat_map(
-                            |(index, (choice, title, split))| {
-                                let emit = view.emit.clone();
-                                let msg = cmd(format!("manager:{}:{choice}", id.as_str()));
-                                let item = MenuRow::new(
-                                    SharedString::from(format!(
-                                        "popup-item:passwordManager:{index}"
-                                    )),
-                                    title,
-                                    &p,
-                                )
-                                .checked(choice == value)
-                                .on_click(move |_, window, cx| {
-                                    emit.send(Msg::CloseOverlays, window, cx);
-                                    emit.send(msg.clone(), window, cx);
-                                })
-                                .into_any_element();
-                                let mut out: Vec<AnyElement> = Vec::new();
-                                if split {
-                                    out.push(separator(&p).into_any_element());
-                                }
-                                out.push(item);
-                                out
-                            },
-                        )),
+                    popover(
+                        "popup-menu:passwordManager",
+                        p.glass,
+                        MANAGER_POPUP_WIDTH,
+                        &p,
+                    )
+                    .debug_selector(|| "popup-menu:passwordManager".into())
+                    .absolute()
+                    .top(px(POPUP_HEIGHT + 2.))
+                    .right_0()
+                    .children(options.into_iter().enumerate().flat_map(
+                        |(index, (choice, title, split))| {
+                            let emit = view.emit.clone();
+                            let msg = cmd(format!("manager:{}:{choice}", id.as_str()));
+                            let item = MenuRow::new(
+                                SharedString::from(format!("popup-item:passwordManager:{index}")),
+                                title,
+                                &p,
+                            )
+                            .checked(choice == value)
+                            .on_click(move |_, window, cx| {
+                                emit.send(Msg::CloseOverlays, window, cx);
+                                emit.send(msg.clone(), window, cx);
+                            })
+                            .into_any_element();
+                            let mut out: Vec<AnyElement> = Vec::new();
+                            if split {
+                                out.push(separator(&p).into_any_element());
+                            }
+                            out.push(item);
+                            out
+                        },
+                    )),
                 )
                 .with_priority(2),
             )
