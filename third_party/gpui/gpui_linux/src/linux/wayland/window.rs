@@ -2281,17 +2281,21 @@ impl PlatformWindow for WaylandWindow {
         let drew = present_frame(
             &mut *renderer,
             |renderer| renderer.acquire_frame(),
-            |renderer| {
+            |renderer, frame| {
+                let shown = native_views.shown(scene);
+                renderer.set_native_view_holes(
+                    hosts_native_views.then(|| gpui_wgpu::NativeViewHoles { scale, shown }),
+                );
+                renderer.render_acquired(frame, scene)
+            },
+            |_| {
                 if let Some(steps) = staged_input.take() {
                     apply_input_region(surface, globals, steps.as_deref());
                     *applied_input = steps;
                 }
-                let shown = native_views.place(scene);
-                renderer.set_native_view_holes(
-                    hosts_native_views.then(|| gpui_wgpu::NativeViewHoles { scale, shown }),
-                );
+                native_views.place(scene);
             },
-            |renderer, frame| renderer.present_acquired(frame, scene),
+            |renderer, frame| renderer.present_rendered(frame),
             || native_views.after_commit(),
         );
         if drew {
@@ -2686,6 +2690,7 @@ mod present_frame_tests {
         position: i32,
         hole: i32,
         acquires: bool,
+        renders: bool,
         shown: Vec<(i32, i32)>,
         reported: usize,
     }
@@ -2701,16 +2706,15 @@ mod present_frame_tests {
             self.shown.push((self.position, self.hole));
         }
 
-        fn frame(&mut self, position: i32, acquires: bool) {
+        fn frame(&mut self, position: i32, acquires: bool, renders: bool) {
             self.acquires = acquires;
+            self.renders = renders;
             let drew = present_frame(
                 &mut *self,
                 |surface| surface.acquires.then_some(position),
+                |surface, _| surface.renders,
                 |surface| surface.staged_position = Some(position),
-                |surface, hole| {
-                    surface.commit(Some(hole));
-                    true
-                },
+                |surface, hole| surface.commit(Some(hole)),
                 || {},
             );
             if drew {
@@ -2722,12 +2726,12 @@ mod present_frame_tests {
     }
 
     #[test]
-    fn a_failed_acquisition_stages_nothing_the_retry_commit_could_show_over_a_stale_hole() {
+    fn a_frame_that_fails_to_acquire_or_render_stages_nothing_a_retry_commit_could_show() {
         let mut surface = Surface::default();
-        surface.frame(10, true);
-        surface.frame(20, false);
-        surface.frame(20, false);
-        surface.frame(20, true);
+        surface.frame(10, true, true);
+        surface.frame(20, false, true);
+        surface.frame(20, true, false);
+        surface.frame(20, true, true);
         assert_eq!(surface.shown, [(10, 10), (10, 10), (10, 10), (20, 20)]);
         assert!(
             surface
@@ -2821,20 +2825,22 @@ mod rounded_rect_tests {
 fn present_frame<Renderer, Frame>(
     renderer: Renderer,
     acquire: impl FnOnce(&mut Renderer) -> Option<Frame>,
+    render: impl FnOnce(&mut Renderer, &Frame) -> bool,
     stage: impl FnOnce(&mut Renderer),
-    present: impl FnOnce(&mut Renderer, Frame) -> bool,
+    present: impl FnOnce(&mut Renderer, Frame),
     committed: impl FnOnce(),
 ) -> bool {
     let mut renderer = renderer;
     let Some(frame) = acquire(&mut renderer) else {
         return false;
     };
-    stage(&mut renderer);
-    let drew = present(&mut renderer, frame);
-    if drew {
-        committed();
+    if !render(&mut renderer, &frame) {
+        return false;
     }
-    drew
+    stage(&mut renderer);
+    present(&mut renderer, frame);
+    committed();
+    true
 }
 
 pub(crate) fn catches_page_click(

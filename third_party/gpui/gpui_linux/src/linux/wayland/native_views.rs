@@ -486,6 +486,25 @@ impl WaylandNativeViews {
         }
     }
 
+    pub(crate) fn shown(&self, scene: &Scene) -> Vec<NativeViewId> {
+        let scale = self.scale.get();
+        let Ok(views) = self.views.try_borrow() else {
+            return Vec::new();
+        };
+        let mut shown: Vec<NativeViewId> = Vec::new();
+        for native_view in scene.attached_native_views() {
+            if shown.contains(&native_view.id)
+                || !views.iter().any(|attached| attached.id == native_view.id)
+            {
+                continue;
+            }
+            if native_view_frame(native_view, scale).is_some() {
+                shown.push(native_view.id);
+            }
+        }
+        shown
+    }
+
     pub(crate) fn place(&self, scene: &Scene) -> Vec<NativeViewId> {
         if self.views.borrow().is_empty() {
             self.place_backdrop(None, Hsla::default());

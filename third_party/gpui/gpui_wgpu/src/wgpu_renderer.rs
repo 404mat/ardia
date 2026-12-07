@@ -1125,7 +1125,11 @@ impl WgpuRenderer {
         let Some(frame) = self.acquire_frame() else {
             return false;
         };
-        self.present_acquired(frame, scene)
+        if !self.render_acquired(&frame, scene) {
+            return false;
+        }
+        self.present_rendered(frame);
+        true
     }
 
     pub fn acquire_frame(&mut self) -> Option<AcquiredFrame> {
@@ -1195,7 +1199,7 @@ impl WgpuRenderer {
         Some(AcquiredFrame(frame))
     }
 
-    pub fn present_acquired(&mut self, frame: AcquiredFrame, scene: &Scene) -> bool {
+    pub fn render_acquired(&mut self, frame: &AcquiredFrame, scene: &Scene) -> bool {
         // The acquired texture is the authority on frame dimensions; the surface
         // configuration is only a request.
         let RendererState::Ready { core, .. } = &mut self.state else {
@@ -1213,9 +1217,15 @@ impl WgpuRenderer {
             log::error!("{error:#}");
             return false;
         }
-
-        core.resources.queue.present(frame);
         true
+    }
+
+    pub fn present_rendered(&mut self, frame: AcquiredFrame) {
+        let RendererState::Ready { core, .. } = &mut self.state else {
+            return;
+        };
+        let AcquiredFrame(frame) = frame;
+        core.resources.queue.present(frame);
     }
 }
 
