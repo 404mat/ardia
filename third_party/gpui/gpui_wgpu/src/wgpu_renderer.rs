@@ -131,6 +131,7 @@ pub(crate) struct WgpuPipelines {
     pub(crate) mono_sprites: wgpu::RenderPipeline,
     pub(crate) subpixel_sprites: Option<wgpu::RenderPipeline>,
     pub(crate) poly_sprites: wgpu::RenderPipeline,
+    pub(crate) native_views: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
     pub(crate) premultiplied_alpha: bool,
@@ -858,6 +859,23 @@ impl WgpuRendererCore {
             &shader_module,
         );
 
+        let native_views = create_pipeline(
+            "native_views",
+            "vs_native_view",
+            "fs_native_view",
+            &layouts.globals,
+            &layouts.instances,
+            None,
+            wgpu::PrimitiveTopology::TriangleStrip,
+            &[Some(wgpu::ColorTargetState {
+                format: surface_format,
+                blend: Some(NATIVE_VIEW_ERASE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            false,
+            &shader_module,
+        );
+
         let opaque_quads = create_pipeline(
             "opaque_quads",
             "vs_opaque_quad",
@@ -996,6 +1014,7 @@ impl WgpuRendererCore {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            native_views,
             surfaces,
             premultiplied_alpha,
         }
@@ -1038,6 +1057,12 @@ impl WgpuRenderer {
         self.is_bgr = is_bgr;
         if let Some(core) = self.core_mut() {
             core.is_bgr = is_bgr;
+        }
+    }
+
+    pub fn set_native_view_holes(&mut self, holes: Option<NativeViewHoles>) {
+        if let Some(core) = self.core_mut() {
+            core.fast_frame.native_view_holes = holes;
         }
     }
 
@@ -2308,6 +2333,10 @@ pub struct WgpuHeadlessRenderer {
     any(test, feature = "bench-support", feature = "test-support")
 ))]
 impl WgpuHeadlessRenderer {
+    pub fn set_native_view_holes(&mut self, holes: Option<NativeViewHoles>) {
+        self.core.fast_frame.native_view_holes = holes;
+    }
+
     pub fn new() -> anyhow::Result<Self> {
         let (context, target_format) = WgpuContext::new_headless()?;
         crate::fast::dynamic_textures::init(&context);
@@ -2533,6 +2562,119 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
 
     fn sprite_atlas(&self) -> Arc<dyn gpui::PlatformAtlas> {
         self.core.atlas.clone()
+    }
+}
+
+const NATIVE_VIEW_ERASE: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NativeViewHoles {
+    pub scale: f32,
+    pub shown: Vec<gpui::NativeViewId>,
+}
+
+pub fn native_view_logical_rect(bounds: Bounds<ScaledPixels>, scale: f32) -> Option<Bounds<i32>> {
+    let scale = usable_scale(scale);
+    let edge = |value: f32| {
+        let logical = (value / scale).round();
+        logical
+            .is_finite()
+            .then(|| logical.clamp(i32::MIN as f32, i32::MAX as f32) as i32)
+    };
+    let left = edge(bounds.origin.x.0)?;
+    let top = edge(bounds.origin.y.0)?;
+    let right = edge((bounds.origin.x + bounds.size.width).0)?;
+    let bottom = edge((bounds.origin.y + bounds.size.height).0)?;
+    Some(Bounds {
+        origin: gpui::point(left, top),
+        size: gpui::size(right.saturating_sub(left), bottom.saturating_sub(top)),
+    })
+}
+
+fn usable_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+fn placed_device_rect(bounds: Bounds<ScaledPixels>, scale: f32) -> Option<Bounds<ScaledPixels>> {
+    let logical = native_view_logical_rect(bounds, scale)?;
+    let scale = usable_scale(scale);
+    let inward = |value: i32, round: fn(f32) -> f32| round(value as f32 * scale);
+    let left = inward(logical.origin.x, f32::ceil);
+    let top = inward(logical.origin.y, f32::ceil);
+    let right = inward(logical.origin.x + logical.size.width, f32::floor).max(left);
+    let bottom = inward(logical.origin.y + logical.size.height, f32::floor).max(top);
+    Some(Bounds {
+        origin: gpui::point(ScaledPixels(left), ScaledPixels(top)),
+        size: gpui::size(ScaledPixels(right - left), ScaledPixels(bottom - top)),
+    })
+}
+
+pub(crate) fn native_view_erases(
+    native_views: &[gpui::PaintNativeView],
+    holes: &NativeViewHoles,
+) -> Vec<gpui::Quad> {
+    native_views
+        .iter()
+        .map(|native_view| {
+            let placed = holes
+                .shown
+                .contains(&native_view.id)
+                .then(|| {
+                    let frame = placed_device_rect(native_view.bounds, holes.scale)?;
+                    let visible = placed_device_rect(
+                        native_view
+                            .bounds
+                            .intersect(&native_view.content_mask.bounds),
+                        holes.scale,
+                    )?;
+                    Some((frame, visible))
+                })
+                .flatten();
+            let (frame, visible) = placed.unwrap_or_default();
+            gpui::Quad {
+                order: native_view.order,
+                border_style: gpui::BorderStyle::Solid,
+                bounds: if native_view.round_visible_clip {
+                    visible
+                } else {
+                    frame
+                },
+                content_mask: gpui::ContentMask { bounds: visible },
+                background: gpui::Hsla {
+                    h: 0.,
+                    s: 0.,
+                    l: 0.,
+                    a: erased_opacity(native_view.opacity),
+                }
+                .into(),
+                border_color: gpui::Hsla::transparent_black(),
+                corner_radii: native_view.hole_corner_radii,
+                border_widths: gpui::Edges::default(),
+            }
+        })
+        .collect()
+}
+
+fn erased_opacity(opacity: f32) -> f32 {
+    if opacity.is_nan() {
+        1.
+    } else {
+        opacity.clamp(0., 1.)
     }
 }
 

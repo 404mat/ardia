@@ -51,6 +51,7 @@ pub(crate) struct FrameState {
     curves: Vec<PathCurve>,
     tiles: Vec<PathTile>,
     scene_globals: Vec<GlobalParams>,
+    pub(crate) native_view_holes: Option<crate::wgpu_renderer::NativeViewHoles>,
 }
 
 /// The GPU objects a frame is recorded with, borrowed from whoever owns them:
@@ -145,6 +146,7 @@ pub(crate) struct SceneUpload {
     monochrome_sprites: InstanceBinding,
     subpixel_sprites: InstanceBinding,
     polychrome_sprites: InstanceBinding,
+    native_views: InstanceBinding,
 }
 
 struct InstanceBinding {
@@ -171,6 +173,7 @@ pub(crate) struct PlannedScene<'a> {
     tiles_start: u32,
     /// Whether the scene is a rounded clip scope's content, drawn masked.
     clipped: bool,
+    native_view_erases: Option<Vec<gpui::Quad>>,
 }
 
 struct GroupPlan {
@@ -194,6 +197,7 @@ fn plan_scene<'a>(
     scene: &'a Scene,
     viewport: (u32, u32),
     clipped: bool,
+    holes: Option<&crate::wgpu_renderer::NativeViewHoles>,
     scenes: &mut Vec<PlannedScene<'a>>,
     paths: &mut PathData,
 ) -> usize {
@@ -203,7 +207,7 @@ fn plan_scene<'a>(
             continue;
         };
         let child = frame.content.scene().expect("rounded clip content");
-        let content = plan_scene(child, viewport, true, scenes, paths);
+        let content = plan_scene(child, viewport, true, holes, scenes, paths);
         groups.push(GroupPlan {
             texture: sprite.tile.texture_id.index,
             content,
@@ -220,6 +224,8 @@ fn plan_scene<'a>(
         viewport,
         tiles_start,
         clipped,
+        native_view_erases: holes
+            .map(|holes| crate::wgpu_renderer::native_view_erases(&scene.native_views, holes)),
     });
     index
 }
@@ -288,12 +294,20 @@ fn record_with(
             &raster.scene,
             (tile_size, tile_size),
             false,
+            None,
             &mut scenes,
             &mut path_data,
         ));
     }
     let viewport = (size.width.0 as u32, size.height.0 as u32);
-    plan_scene(scene, viewport, false, &mut scenes, &mut path_data);
+    plan_scene(
+        scene,
+        viewport,
+        false,
+        state.native_view_holes.as_ref(),
+        &mut scenes,
+        &mut path_data,
+    );
 
     let result = upload(host, &state.bind_groups, &scenes, &paints, &curves, &tiles)
         .with_context(|| {
@@ -379,7 +393,7 @@ fn upload(
     curves: &[PathCurve],
     tiles: &[PathTile],
 ) -> Result<(Vec<SceneUpload>, PathUpload)> {
-    const SCENE_ARRAYS: usize = 6;
+    const SCENE_ARRAYS: usize = 7;
     let mut arrays: Vec<&[u8]> = Vec::with_capacity(scenes.len() * SCENE_ARRAYS + 3);
     // SAFETY: the primitives and path records are `#[repr(C)]` plain data, as
     // upstream's `write_instance_binding` relies on too.
@@ -393,6 +407,7 @@ fn upload(
                 bytes_of(&scene.monochrome_sprites),
                 bytes_of(&scene.subpixel_sprites),
                 bytes_of(&scene.polychrome_sprites),
+                bytes_of(planned.native_view_erases.as_deref().unwrap_or_default()),
             ]);
         }
         arrays.extend([bytes_of(paints), bytes_of(curves), bytes_of(tiles)]);
@@ -407,6 +422,7 @@ fn upload(
         size_of::<gpui::MonochromeSprite>(),
         size_of::<gpui::SubpixelSprite>(),
         size_of::<gpui::PolychromeSprite>(),
+        size_of::<gpui::Quad>(),
     ]
     .repeat(scenes.len());
     strides.extend([
@@ -506,6 +522,7 @@ fn upload(
                 monochrome_sprites: bind(first + 3, "monochrome_sprites_bind_group"),
                 subpixel_sprites: bind(first + 4, "subpixel_sprites_bind_group"),
                 polychrome_sprites: bind(first + 5, "polychrome_sprites_bind_group"),
+                native_views: bind(first + 6, "native_views_bind_group"),
             }
         })
         .collect();
@@ -977,8 +994,19 @@ pub(crate) fn draw_scene(
             // Surfaces are macOS-only for video playback and are not
             // implemented by the WGPU renderer.
             PrimitiveBatch::Surfaces(_surfaces) => {}
-            // Native views are only composited by the Metal renderer.
-            PrimitiveBatch::NativeViews(_) => {}
+            PrimitiveBatch::NativeViews(range) => {
+                if graph.scenes[step.scene].native_view_erases.is_some() {
+                    draw_batch(
+                        &mut pass,
+                        &mut bound,
+                        scene_globals,
+                        &pipelines.native_views,
+                        &upload.native_views,
+                        None,
+                        range,
+                    );
+                }
+            }
         }
     }
     drop(pass);
