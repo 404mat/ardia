@@ -25,6 +25,13 @@ macOS 27 ships Xcode 27; the Mac and iPhone workflows pin Xcode 27.1 with `DEVEL
 - The Android job runs Gradle with `--build-cache`. Pushes to `main` save `~/.gradle` under the build files' hash plus
   the commit, and pull requests restore the newest one, so unchanged modules and their unit tests come from the cache.
 - `core-rs` keeps its Cargo registry and `target` in the Actions cache, keyed by the toolchain and lockfiles.
+- The GPUI jobs keep their Cargo registry and `target` through `.github/actions/rust-env` and `rust-cache-save`, keyed
+  `<prefix>-rust-<toolchain>-<lockfiles hash>-{pr-N | main-<UTC day>-<commit>}`. A run restores its own lockfile first and
+  then any cache of the same toolchain, so a `Cargo.lock` bump rebuilds only the crates it changed. Blacksmith's cache is
+  its own, so Blacksmith jobs save on every `main` push and on pull requests that change the lockfile. The Windows jobs
+  share GitHub's 10 GB cache, so there pull requests only restore and `main` saves once a UTC day per lockfile, and the
+  `Caches` workflow keeps only `main`'s newest copy of each (`--main-only` and `--newest-only` in `caches.yml`). The job
+  log's `Cargo cache:` line says what was restored and why the run saves or not.
 
 ## What stays on GitHub
 
