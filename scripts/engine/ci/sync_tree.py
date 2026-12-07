@@ -18,9 +18,11 @@ symlink target and bytes already match, so siso rebuilds only what the change to
 4. Reconciles the tree over the union of what the series touches now, what it touched last time (the ledger,
    .ardia-ci-touched.json beside src) and what sits under the layers' directories: writes a path only when it differs,
    removes what the series no longer makes there, and puts a path the series stopped touching back to the base (or
-   chromium's git HEAD), or removes it when neither has it; a path under an Ardia-only root (series.py ardia_roots)
-   is never put back, since it has no Chromium original. Removals and empty layer directories go before any write, so
-   a layer subdirectory can become a file and a file a subdirectory, and nothing is left for check to trip on.
+   chromium's git HEAD), or removes it when neither has it; a path under an Ardia-only root (series.py ardia_roots,
+   from the layers' paths and the roots the ledger remembers) is never put back and is dropped from the base, since it
+   has no Chromium original. Removals and empty layer directories go before any write, and a path that became a
+   directory is never unlinked, so a layer subdirectory can become a file and a file a subdirectory, a retry after
+   either stopped half way included, and nothing is left for check to trip on.
 5. Runs series.py check (the tree must equal the series from the base, byte for byte), then writes the ledger.
 """
 
@@ -107,7 +109,8 @@ def written_dirs(inventory, previous):
 
 def guard_writes(tree, base, inventory, previous):
     pathguard.require_tree_writable(str(tree), written_dirs(inventory, previous), "sync_tree.py")
-    pathguard.require_tree_writable(str(base), written_dirs({"files": inventory["files"], "dirs": []}, None),
+    pathguard.require_tree_writable(str(base), written_dirs({"files": inventory["files"],
+                                                             "dirs": inventory.get("roots", [])}, None),
                                     "sync_tree.py")
 
 
@@ -126,6 +129,26 @@ def prune_empty_dirs(tree, want, owned):
     return pruned
 
 
+def real_dir(path):
+    return os.path.isdir(path) and not os.path.islink(path)
+
+
+def drop_from_base(base, roots):
+    dropped = []
+    for root in roots:
+        top = pathlib.Path(base, root)
+        if top.is_symlink() or not top.is_dir():
+            if os.path.lexists(top) and not top.is_dir():
+                os.unlink(top)
+                dropped.append(root)
+            continue
+        for dirpath, dirnames, names in os.walk(top):
+            for name in names + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
+                os.unlink(os.path.join(dirpath, name))
+                dropped.append(str(pathlib.Path(dirpath, name).relative_to(base)))
+    return dropped
+
+
 def under_roots(rel, roots):
     return any(rel == root or rel.startswith(root + "/") for root in roots)
 
@@ -142,18 +165,18 @@ def reconcile(tree, want, inventory, previous, original_of):
         if rel in desired or rel in owned_now:
             if rel in desired and os.path.lexists(wanted):
                 writes.append(rel)
-            elif os.path.lexists(target):
+            elif os.path.lexists(target) and not real_dir(target):
                 remove(target)
                 removed.append(rel)
             continue
         original = None if under_roots(rel, roots) else original_of(rel)
         if original is None:
-            if os.path.lexists(target):
+            if os.path.lexists(target) and not real_dir(target):
                 remove(target)
                 removed.append(rel)
         else:
             restores.append((rel, original))
-    removed += prune_empty_dirs(tree, want, inventory["dirs"])
+    removed += prune_empty_dirs(tree, want, sorted(set(inventory["dirs"]) | set(roots)))
     for rel in writes:
         target, wanted = pathlib.Path(tree, rel), pathlib.Path(want, rel)
         if not same(wanted, target):
@@ -186,8 +209,8 @@ def tracked_in_git(tree, rel):
     ).returncode == 0
 
 
-def write_ledger(ledger, paths, complete=True):
-    record = {"paths": sorted(paths)}
+def write_ledger(ledger, paths, roots, complete=True):
+    record = {"paths": sorted(paths), "roots": sorted(roots)}
     if not complete:
         record["complete"] = False
     handle, tmp_ledger = tempfile.mkstemp(prefix=ledger.name + ".", suffix=".tmp", dir=ledger.parent)
@@ -246,19 +269,21 @@ def main():
     env = dict(os.environ, CHROMIUM_SRC=str(src), AC_SERIES_BASE=str(base), AC_TARGET_OS=target_os,
                AC_TARGET_CPU=target_cpu, AC_CHROMIUM_BUILD=str(src.parents[2]))
     platform_args = ["--platform", target_os, "--cpu", target_cpu]
-    inventory = series_inventory.inventory(target_os, target_cpu, src=str(src))
+    previous = json.loads(ledger.read_text()) if ledger.exists() else None
+    inventory = series_inventory.inventory(target_os, target_cpu, src=str(src),
+                                           known_roots=previous.get("roots", []) if previous else [])
     for patch in inventory["patches"]:
         text = (REPO / "engine" / "patches" / patch).read_text(encoding="utf-8", errors="surrogateescape")
         if UNSUPPORTED.search(text):
             sys.exit(f"sync: {patch} deletes, renames, copies or changes a mode, which series.py can't inventory")
     check_base_target(base, target_os, target_cpu)
-    previous = json.loads(ledger.read_text()) if ledger.exists() else None
     guard_writes(src, base, inventory, previous)
     pathguard.require_tree_writable(str(src.parent), [ledger.name], "sync_tree.py")
     if a.preflight:
         print(f"sync: {src} and {base} are safe to write")
         return
     had_complete_ledger = previous is not None and previous.get("complete", True)
+    dropped = drop_from_base(base, inventory["roots"])
     hydrated = hydrate_base(
         src,
         base,
@@ -287,11 +312,11 @@ def main():
         run_series(env, "materialize", "--until", inventory["last"], str(want), *platform_args)
         earlier = set(previous["paths"]) if previous else set()
         desired = set(inventory["files"]) | files_under(want, inventory["dirs"])
-        write_ledger(ledger, earlier | desired, complete=had_complete_ledger)
+        write_ledger(ledger, earlier | desired, inventory["roots"], complete=had_complete_ledger)
         result = reconcile(src, want, inventory, previous, original_of)
     run_series(env, "check", *platform_args)
-    write_ledger(ledger, result["paths"])
-    print(f"sync: {len(hydrated)} added to the base, {len(result['changed'])} written, "
+    write_ledger(ledger, result["paths"], inventory["roots"])
+    print(f"sync: {len(dropped)} dropped from the base, {len(hydrated)} added to it, {len(result['changed'])} written, "
           f"{len(result['restored'])} put back to the base, {len(result['removed'])} removed")
     for rel in hydrated[:100]:
         print(f"  based {rel}")
