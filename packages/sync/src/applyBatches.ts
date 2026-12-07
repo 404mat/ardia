@@ -149,8 +149,10 @@ function dropRepeatedSteps(state: ScopeState, launch: string) {
       const id = `${batch.p}\n${key}`;
       const prior = latest.get(id);
       const alike = prior && !!prior.batch.ok === !!batch.ok && !!prior.batch.r === !!batch.r;
-      if (alike && prior.step[0] === step[0] && prior.step[1] === step[1]) delete batch.k[key];
-      else latest.set(id, { batch, step });
+      if (alike && prior.step[0] === step[0] && prior.step[1] === step[1]) {
+        if (batch.r && batch.at > prior.batch.at) prior.batch.at = batch.at;
+        delete batch.k[key];
+      } else latest.set(id, { batch, step });
     }
   }
   state.applying = state.applying?.filter((b) => b.l === launch || Object.keys(b.k).length);

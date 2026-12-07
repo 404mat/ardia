@@ -745,3 +745,30 @@ test("a held failed batch stays partial when one of its keys gets a newer remote
   assert.equal(a.memory.get("b:k0"), "newer-remote");
   assert.equal(a.memory.size, 2);
 });
+
+test("collapsing two live duplicate recovery batches keeps the newer recovery deadline", async () => {
+  const { a, b } = await pairWith({ "b:t1": "T1" });
+  await remoteChange(a, b, () => a.memory.set("b:t1", "T1 renamed"));
+  b.killed();
+  a.memory.delete("b:t1");
+  a.tick(1_000);
+  await a.sync();
+  b.tick(UNSEEN_KEPT_MS);
+  const step: ApplyBatch["k"][string] = [JSON.stringify("T1"), JSON.stringify("T1 renamed")];
+  const olderAt = b.folder.now - UNSEEN_KEPT_MS + 10_000;
+  const newerAt = b.folder.now - 10_000;
+  b.state.applying = [
+    { id: 1, p: "b:", l: "b-old", at: olderAt, r: 1, k: { "b:t1": step } },
+    { id: 2, p: "b:", l: "b-old", at: newerAt, r: 1, k: { "b:t1": step } },
+  ];
+  b.mode = { ignores: (key) => key === "b:t1" };
+  await b.sync();
+  assert.equal(b.state.applying?.filter((entry) => entry.l === "b-old").length, 1);
+  b.tick(20_000);
+  b.mode = {};
+  const { published } = await b.sync();
+  assert.equal(published, 0);
+  await settle([b, a], 3);
+  assert.deepEqual(view(a), {});
+  assert.deepEqual(view(b), {});
+});
