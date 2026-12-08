@@ -1891,16 +1891,22 @@ mod tests {
         }];
         let switched = email_rows("haroon@jamil.no", history(), &tabs, true, true);
         assert!(
-            matches!(&switched.items[0], Suggestion::Page { tab_id: Some(id), url, .. }
+            matches!(&switched.items[0], Suggestion::Page { tab_id: None, url, .. }
+                if url == "https://jamil.no"),
+            "{:?}",
+            switched.items
+        );
+        assert!(
+            matches!(&switched.items[1], Suggestion::Page { tab_id: Some(id), url, .. }
                 if id == &tab && url == "https://jamil.no/"),
             "{:?}",
             switched.items
         );
         assert_eq!(
-            switched.via_of(&switched.items[0]),
+            switched.via_of(&switched.items[1]),
             Some(SuggestionVia::OpenTab)
         );
-        assert!(searches_for(&switched.items[1], "haroon@jamil.no"));
+        assert!(searches_for(&switched.items[2], "haroon@jamil.no"));
     }
 
     #[test]
@@ -1931,14 +1937,21 @@ mod tests {
         }];
         let switched = email_rows("haroon@MÜNCHEN.de", history(), &tabs, true, true);
         assert!(
-            matches!(&switched.items[0], Suggestion::Page { tab_id: Some(id), .. } if id == &tab),
+            matches!(&switched.items[0], Suggestion::Page { tab_id: None, url, .. }
+                if url == "https://xn--mnchen-3ya.de"),
+            "{:?}",
+            switched.items
+        );
+        assert!(
+            matches!(&switched.items[1], Suggestion::Page { tab_id: Some(id), .. } if id == &tab),
             "{:?}",
             switched.items
         );
         assert_eq!(
-            switched.via_of(&switched.items[0]),
+            switched.via_of(&switched.items[1]),
             Some(SuggestionVia::OpenTab)
         );
+        assert!(searches_for(&switched.items[2], "haroon@MÜNCHEN.de"));
 
         let fullwidth = email_rows("haroon@ｇｍａｉｌ.com", history(), &[], true, true);
         assert!(searches_for(&fullwidth.items[0], "haroon@ｇｍａｉｌ.com"));
