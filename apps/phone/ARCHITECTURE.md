@@ -403,7 +403,7 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   worlds (`JS_INJECTION_IN_FRAME_AND_WORLD`); without one the row says the feature isn't supported and nothing is
   kept. Turning it on needs a screen lock the device check can prove (Android 11+: `BIOMETRIC_STRONG |
   DEVICE_CREDENTIAL`; Android 10: a strong biometric); without one the switch stays off and the row asks for one.
-  `ArdiaLogins.setEnabled(on)` is Android's; `openProviderSettings` does nothing there. The switch is the saved
+  `ArdiaLogins.setEnabled(on)` is the app-owned switch on both phones. The switch is the saved
   preference and nothing else (`LoginSwitch`): whether this phone can fill at all is its own input. Both `commit()`
   results are checked. An off that can't be saved still reads off in this process (`offNotSaved`), revokes, tells JS,
   and is saved again on every state read and on returning to the foreground; an on that can't be saved stays off and
@@ -7279,7 +7279,7 @@ offers to save a new password or update a changed one, and the saved login syncs
   view holds the saved seal), `passwords_save_never` (only when the never list was written) or `passwords_save_failed`. With sync on, each launch sends
   `passwords_mirrored_bucket` and the legacy field `autofill_provider_enabled`, which now means the local in-Ardia
   filling setting on both phones, not an OS provider. Counts contain no URLs, site names, usernames or passwords.
-  `autofill_fills_suggestion` remains an existing field for the Android direct-fill path; iPhone uses its native list.
+  `autofill_fills_suggestion` counts direct suggestion-pill fills on both Android and iPhone; `autofill_fills_list` counts multi-match menu/picker fills.
 - **Verification.** Run the password and sync-logins suites through `scripts/agent/run` on a Mac, including the
   opener vectors, hostile origins and bounds, state/key/activation checks, revoke and connection transitions.
   Verify scoped Keychain deletion in the running app as well. Run the phone's node tests and typecheck as its CI does.
