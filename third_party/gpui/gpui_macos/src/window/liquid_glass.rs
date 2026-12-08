@@ -2178,16 +2178,24 @@ mod tests {
                 .sync(&layout, &fixture.host, &fixture.gpui_view)
         });
         assert_eq!(units.len(), 1);
-        let (_, container) = &units[0];
-        let slot: Retained<NSView> = unsafe { msg_send![&**container, contentView] };
+        let (_, clip) = &units[0];
+        let slot = group_slot(clip);
         let translates: Bool =
             unsafe { msg_send![&*slot, translatesAutoresizingMaskIntoConstraints] };
         assert!(!translates.as_bool());
-        assert_ne!(slot.frame().size.width, 140.);
-        unsafe {
-            let _: () = msg_send![&**container, layoutSubtreeIfNeeded];
-        }
-        assert_eq!(slot.frame().size.width, 140.);
+        let managed_frame = rect([0., 0., 140., 60.]);
+        slot.setFrame(managed_frame);
+        let moved_regions = regions.map(|mut region| {
+            region.bounds.origin.x += ScaledPixels(10.);
+            region
+        });
+        let moved_layout = GlassLayout::new(&moved_regions, [], 2., [0., 0., 400., 300.], None);
+        with_disabled_actions(|| {
+            fixture
+                .glass
+                .sync(&moved_layout, &fixture.host, &fixture.gpui_view)
+        });
+        assert_eq!(slot.frame(), managed_frame);
         fixture.glass.remove();
     }
 

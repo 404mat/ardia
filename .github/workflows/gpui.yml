@@ -86,6 +86,9 @@ jobs:
     outputs:
       crates: ${{ steps.scope.outputs.crates }}
       crates_csv: ${{ steps.scope.outputs.crates_csv }}
+      linux_crates_csv: ${{ steps.scope.outputs.linux_crates_csv }}
+      windows_crates_csv: ${{ steps.scope.outputs.windows_crates_csv }}
+      macos_crates_csv: ${{ steps.scope.outputs.macos_crates_csv }}
       full: ${{ steps.scope.outputs.full }}
       desktop: ${{ steps.scope.outputs.desktop }}
       bundle: ${{ steps.scope.outputs.bundle }}
@@ -163,7 +166,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
-      GPUI_CRATES: ${{ needs.plan.outputs.crates_csv }}
+      GPUI_CRATES: ${{ needs.plan.outputs.linux_crates_csv }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -234,7 +237,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "1"
-      GPUI_CRATES: ${{ needs.plan.outputs.crates_csv }}
+      GPUI_CRATES: ${{ needs.plan.outputs.macos_crates_csv }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -381,7 +384,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
-      GPUI_CRATES: ${{ needs.plan.outputs.crates_csv }}
+      GPUI_CRATES: ${{ needs.plan.outputs.windows_crates_csv }}
     defaults:
       run:
         shell: bash
