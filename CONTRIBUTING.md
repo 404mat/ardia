@@ -238,7 +238,8 @@ issue.
 - **Handle the review bots.** Greptile reviews every PR, and CodeRabbit joins once a maintainer starts it. Fix or
   answer each comment and resolve its thread.
 - **`ready` and `incomplete`.** A PR is `ready` when it has a screenshot or video, no open bot threads, no conflicts
-  with `main` and no failed check. Otherwise it is `incomplete`. The labels update on every push and once a day;
+  with `main` and no failed check (the Land gate doesn't count: it only says whether a maintainer can land the PR).
+  Otherwise it is `incomplete`. The labels update on every push and once a day;
   comment `/recheck` to update them now. We look at `ready` PRs first.
 - **3 open PRs per person**, unless you're vouched. A fourth gets `over-limit` and waits until one of your earlier
   ones is merged or closed.
