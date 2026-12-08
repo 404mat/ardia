@@ -187,6 +187,11 @@ jobs:
           REFUSAL_DIALOG_SHOT: ${{ runner.temp }}/refusal-dialog.png
         run: |
           exec dbus-run-session -- bash -c 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && exec python3 -I scripts/ci/gpui-tests.py linux "$RUNNER_TEMP/linux.json" --crates "$GPUI_CRATES" --harnesses'
+      - name: Linux shadow knockout
+        if: needs.plan.outputs.full == 'true'
+        run: |
+          cargo test --locked -p gpui_linux --test shadow_knockout 2>&1 | tee "$RUNNER_TEMP/linux-shadow-knockout.log"
+          grep -q "test result: ok. 2 passed" "$RUNNER_TEMP/linux-shadow-knockout.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpui-report-linux
@@ -409,6 +414,11 @@ jobs:
         run: |
           cargo test --locked -p gpui_windows --lib dialog::tests:: -- --include-ignored --test-threads=1 2>&1 | tee "$RUNNER_TEMP/file-dialogs.log"
           grep -q "test result: ok. 13 passed" "$RUNNER_TEMP/file-dialogs.log"
+      - name: Windows shadow knockout
+        if: needs.plan.outputs.full == 'true'
+        run: |
+          cargo test --locked -p gpui_windows --lib fast::layers::tests::a_knocked_out_shadow 2>&1 | tee "$RUNNER_TEMP/shadow-knockout.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/shadow-knockout.log"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
