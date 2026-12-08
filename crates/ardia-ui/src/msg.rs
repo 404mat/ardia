@@ -202,6 +202,7 @@ pub enum Msg {
     UrlHover(bool),
     CloseOverlays,
     Menu(Option<(MenuTarget, Point<Pixels>)>),
+    NativeMenuClosed,
     Rename(Option<RenameTarget>),
     TileLetters(Option<TabId>),
     HoverTab(Option<TabId>),

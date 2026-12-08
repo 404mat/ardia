@@ -65,6 +65,8 @@ thread_local! {
     static HELD: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
     static FIELD_BOUNDS: RefCell<HashMap<String, FieldBounds>> = RefCell::new(HashMap::new());
     static NATIVE_MENUS: Cell<usize> = const { Cell::new(0) };
+    static NATIVE_MENU_WINDOWS: RefCell<HashMap<gpui::WindowId, usize>> =
+        RefCell::new(HashMap::new());
 }
 
 pub(crate) fn forget_window(window: &str) {
@@ -209,6 +211,38 @@ pub fn native_menu_closed() {
 
 pub fn native_menu_shown() -> bool {
     NATIVE_MENUS.with(Cell::get) > 0
+}
+
+pub fn native_menu_shown_in(window: gpui::WindowId) -> bool {
+    NATIVE_MENU_WINDOWS.with(|windows| windows.borrow().contains_key(&window))
+}
+
+pub struct NativeMenuHold {
+    window: gpui::WindowId,
+}
+
+impl Drop for NativeMenuHold {
+    fn drop(&mut self) {
+        native_menu_closed();
+        NATIVE_MENU_WINDOWS.with(|windows| {
+            let mut windows = windows.borrow_mut();
+            if let Some(count) = windows.get_mut(&self.window) {
+                if *count <= 1 {
+                    windows.remove(&self.window);
+                } else {
+                    *count -= 1;
+                }
+            }
+        });
+    }
+}
+
+pub fn native_menu_hold(window: gpui::WindowId) -> NativeMenuHold {
+    native_menu_opened();
+    NATIVE_MENU_WINDOWS.with(|windows| {
+        *windows.borrow_mut().entry(window).or_insert(0) += 1;
+    });
+    NativeMenuHold { window }
 }
 
 pub fn holders_of(c: &Chrome) -> Holders {

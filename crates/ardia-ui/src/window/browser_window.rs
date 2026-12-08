@@ -154,6 +154,8 @@ pub struct BrowserWindowView {
     new_tab_linger_task: Option<Task<()>>,
     glow_end_task: Option<(Instant, Task<()>)>,
     page_focus: Option<PageFocusWait>,
+    commit_refocus_after_menu: Vec<TabId>,
+    menu_overlay_active: bool,
     extension_home_shown: Option<TabId>,
     clicked_page: Option<(TabId, String)>,
     rename_opened_by_press: bool,
@@ -549,6 +551,8 @@ impl BrowserWindowView {
             new_tab_linger_task: None,
             glow_end_task: None,
             page_focus: None,
+            commit_refocus_after_menu: Vec::new(),
+            menu_overlay_active: false,
             extension_home_shown: None,
             clicked_page: None,
             rename_opened_by_press: false,
@@ -807,6 +811,12 @@ impl BrowserWindowView {
         {
             ardia_telemetry::counts::count("tab_switcher_menu_releases");
             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
+        }
+        if topics.contains(HostTopics::MENU_CLOSED)
+            && !self.removed
+            && !self.commit_refocus_after_menu.is_empty()
+        {
+            self.retry_commit_refocus_after_menu(window, cx);
         }
         let switcher_only =
             HostTopics::PICTURES | HostTopics::MENU_CLOSED | HostTopics::PAGE_PRESSED;
@@ -1207,6 +1217,8 @@ impl BrowserWindowView {
             return;
         }
         self.removed = true;
+        self.commit_refocus_after_menu.clear();
+        self.menu_overlay_active = false;
         crate::window::forget::forget_window(&self.window_id, cx);
         crate::window::viewports::forget(self.gpui_window);
         crate::chrome_slots::note_private_window(self.window_id.as_str(), false);
@@ -1732,9 +1744,13 @@ impl BrowserWindowView {
                 }
             }
             Msg::Menu(menu) => {
+                if menu.is_some() {
+                    self.menu_overlay_active = true;
+                }
                 self.ui.menu = menu;
                 cx.notify();
             }
+            Msg::NativeMenuClosed => self.retry_commit_refocus_after_menu(window, cx),
             Msg::EditPinnedUrl(tab) => {
                 let state = Arc::clone(&self.state);
                 crate::popovers::pin_prompts::edit_pinned_url(
@@ -2664,6 +2680,7 @@ impl BrowserWindowView {
             RenameTarget::Group(group) => self.state.group(group.as_str()).map(|g| g.name.clone()),
         };
         let Some(current) = current else {
+            cx.notify();
             return;
         };
         let style = self.rename_style(&target);
@@ -3548,13 +3565,45 @@ impl BrowserWindowView {
         }
     }
 
+    fn menu_blocks_commit_focus(&self) -> bool {
+        self.ui.menu.is_some()
+            || self.menu_overlay_active
+            || crate::window::hover_hold::native_menu_shown_in(self.gpui_window)
+            || self.host.native_menu_open()
+    }
+
+    fn defer_commit_refocus_for_menu(&mut self, tab: TabId) {
+        if !self.removed && !self.commit_refocus_after_menu.contains(&tab) {
+            self.commit_refocus_after_menu.push(tab);
+        }
+    }
+
+    fn schedule_commit_refocus(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_keeps_keys_after_commit(&tab, window, cx) {
+            self.focus_committed_page(tab, window, cx);
+        } else if self.menu_blocks_commit_focus() {
+            self.defer_commit_refocus_for_menu(tab);
+        } else {
+            ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
+        }
+    }
+
+    fn retry_commit_refocus_after_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.removed
+            || self.menu_blocks_commit_focus()
+            || self.commit_refocus_after_menu.is_empty()
+        {
+            return;
+        }
+        let pending = std::mem::take(&mut self.commit_refocus_after_menu);
+        for tab in pending {
+            self.schedule_commit_refocus(tab, window, cx);
+        }
+    }
+
     fn refocus_committed_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for tab in self.host.take_pages_to_refocus(&self.window_id) {
-            if self.page_keeps_keys_after_commit(&tab, window, cx) {
-                self.focus_committed_page(tab, window, cx);
-            } else {
-                ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
-            }
+            self.schedule_commit_refocus(tab, window, cx);
         }
     }
 
@@ -3564,19 +3613,24 @@ impl BrowserWindowView {
             window.on_next_frame(move |window, cx| {
                 let host = view
                     .update(cx, |this, cx| {
-                        this.page_keeps_keys_after_commit(&tab, window, cx)
-                            .then(|| Arc::clone(&this.host))
+                        if this.page_keeps_keys_after_commit(&tab, window, cx) {
+                            Some(Arc::clone(&this.host))
+                        } else {
+                            if this.menu_blocks_commit_focus() {
+                                this.defer_commit_refocus_for_menu(tab.clone());
+                            } else {
+                                ardia_telemetry::counts::count(
+                                    "page_focus_after_commit_left_to_chrome",
+                                );
+                            }
+                            None
+                        }
                     })
                     .ok()
                     .flatten();
-                match host {
-                    Some(host) => {
-                        ardia_telemetry::counts::count("page_focus_restored_after_commit");
-                        host.focus_page(tab);
-                    }
-                    None => {
-                        ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
-                    }
+                if let Some(host) = host {
+                    ardia_telemetry::counts::count("page_focus_restored_after_commit");
+                    host.focus_page(tab);
                 }
             });
             window.refresh();
@@ -3594,7 +3648,7 @@ impl BrowserWindowView {
             || !holds_focus
             || self.panel.is_open()
             || self.ui.rename.is_some()
-            || self.ui.menu.is_some()
+            || self.menu_blocks_commit_focus()
             || self.overlay_was_occluding
             || self.field_holds_focus(window, cx)
             || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
@@ -5660,6 +5714,15 @@ impl BrowserWindowView {
         );
         if let Some((target, _)) = native_menu {
             crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
+        }
+        self.menu_overlay_active = self.ui.menu.is_some();
+        if !self.commit_refocus_after_menu.is_empty() && !self.menu_blocks_commit_focus() {
+            let view = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.retry_commit_refocus_after_menu(window, cx);
+                });
+            });
         }
         let p = self.look.p;
         let card = layout.card;

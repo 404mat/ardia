@@ -699,26 +699,32 @@ pub fn show_native(
     let Some(reply) = host.show_menu(items) else {
         return false;
     };
-    crate::window::hover_hold::native_menu_opened();
+    let hold = crate::window::hover_hold::native_menu_hold(window.window_handle().window_id());
     let emit = emit.clone();
     let consent = ardia_telemetry::counts::consent_in_scope();
     window
         .spawn(cx, async move |cx| {
             let answer = reply.await;
-            crate::window::hover_hold::native_menu_closed();
-            let Ok(Some(chosen)) = answer else {
-                return;
-            };
-            let Some(msgs) = picks.get(&chosen).cloned() else {
-                return;
-            };
-            crate::press_telemetry::note_menu_pick(&chosen);
-            let _ = cx.update(|window, cx| {
-                ardia_telemetry::counts::counting_under(consent, || {
-                    for msg in msgs {
-                        emit.send(msg, window, cx);
+            drop(hold);
+            let msgs = match answer {
+                Ok(Some(chosen)) => {
+                    let msgs = picks.get(&chosen).cloned();
+                    if msgs.is_some() {
+                        crate::press_telemetry::note_menu_pick(&chosen);
                     }
-                })
+                    msgs
+                }
+                _ => None,
+            };
+            let _ = cx.update(|window, cx| {
+                if let Some(msgs) = msgs {
+                    ardia_telemetry::counts::counting_under(consent, || {
+                        for msg in msgs {
+                            emit.send(msg, window, cx);
+                        }
+                    });
+                }
+                emit.send(Msg::NativeMenuClosed, window, cx);
             });
         })
         .detach();

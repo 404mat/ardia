@@ -5891,6 +5891,10 @@ impl UiHost for AppCoordinator {
             .unwrap_or_default()
     }
 
+    fn native_menu_open(&self) -> bool {
+        crate::menu_tracking::is_tracking()
+    }
+
     fn set_page_inert(&self, window: WindowId, inert: bool) {
         #[cfg(windows)]
         {

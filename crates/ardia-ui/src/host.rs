@@ -922,6 +922,10 @@ pub trait UiHost: Send + Sync + 'static {
         Vec::new()
     }
 
+    fn native_menu_open(&self) -> bool {
+        false
+    }
+
     fn set_page_inert(&self, _window: WindowId, _inert: bool) {}
 
     fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
