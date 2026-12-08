@@ -363,6 +363,7 @@ pub struct Bridge {
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
     pub extension_lists_revision: u64,
     pub password_app_asks: crate::password_app_pairing::Asks,
+    pub password_app_told: Option<crate::password_app_pairing::ToldState>,
     pub(crate) extension_loads: HashMap<ProfileId, crate::extensions::ExtensionLoad>,
     pub extension_watched: HashSet<ProfileId>,
     pub(crate) extension_install_notices: crate::extensions::ExtensionInstallNotices,
@@ -1563,9 +1564,13 @@ impl AppCoordinator {
         let name = action_name(&action);
         let closing = self.pages_closed_by(&action);
         let intent = match &action {
-            Action::DeleteProfile { .. } | Action::ShareProfileData { .. } => {
-                Intent::of(&action, self)
-            }
+            Action::DeleteProfile { .. }
+            | Action::ShareProfileData { .. }
+            | Action::SwitchProfile { .. }
+            | Action::OpenWindow { .. }
+            | Action::ReopenClosed { .. }
+            | Action::RestoreClosed { .. }
+            | Action::OpenLastWindowOrNew => Intent::of(&action, self),
             _ => Intent::None,
         };
         match self.store.dispatch(action) {
@@ -1724,6 +1729,13 @@ impl AppCoordinator {
     fn follow_through(&self, intent: Intent, outcome: &Outcome) {
         match intent {
             Intent::None => {}
+            Intent::ShowsProfile => self.password_app_profile_shown(),
+            Intent::MayRevealProfile(before) => {
+                let after = self.store.read(crate::password_app_pairing::shown_profiles);
+                if after.iter().any(|profile| !before.contains(profile)) {
+                    self.password_app_profile_shown();
+                }
+            }
             Intent::Navigate(tab) => self.load_navigation(&tab),
             Intent::NavigateIfMoved => {
                 if let Some(tab) = &outcome.tab {
@@ -3906,6 +3918,8 @@ enum Intent {
         previous_folder: String,
         previous_engine: Option<EngineProfileId>,
     },
+    ShowsProfile,
+    MayRevealProfile(Vec<ProfileId>),
 }
 
 impl Intent {
@@ -3914,6 +3928,14 @@ impl Intent {
             Action::Navigate { tab, .. } => Intent::Navigate(tab.clone()),
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
+            Action::SwitchProfile { .. } | Action::OpenWindow { .. } => Intent::ShowsProfile,
+            Action::ReopenClosed { .. }
+            | Action::RestoreClosed { .. }
+            | Action::OpenLastWindowOrNew => Intent::MayRevealProfile(
+                coordinator
+                    .store
+                    .read(crate::password_app_pairing::shown_profiles),
+            ),
             Action::DeleteProfile { profile } => {
                 let state = coordinator.store.snapshot();
                 let folder = crate::reconcile::canonical_profile_folder(&state, profile);

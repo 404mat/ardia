@@ -1563,6 +1563,33 @@
       ]
     },
     {
+      "id": "password-app:linux-allowed-browsers",
+      "detected": false,
+      "source": "other-app",
+      "guard": "Linux reads /etc/1password/custom_allowed_browsers only to decide whether to show the 1Password pairing hint: the folder must not be a symlink, must be a root-owned folder writable by no one but its owner and searchable by others; the file is opened with O_NOFOLLOW and O_NONBLOCK and its own fstat must show a root-owned regular file writable by no one but its owner, readable by others and at most 64 KiB; it must be UTF-8, and a line counts only when it is ardia once surrounding whitespace is trimmed. Anything else shows the hint. The copied command refuses and leaves alone any untrusted folder: it goes on only when find positively confirms an existing /etc/1password is a real folder that root owns and only root can write, then sets that verified folder to 0755 so 1Password and Ardia can read inside it; a missing folder is created root:root 0755 and confirmed the same way. It then touches an existing file only when find positively confirms a regular, root-owned file with one link that only root can write (anything else, including find failing, refuses). It checks the last byte with od so a file ending in NUL still gets a newline, adds ardia once on its own line and sets the file root:root 0644.",
+      "checks": [
+        "crates/ardia-ui/src/settings/extras.rs#fn read_allowed_browsers",
+        "crates/ardia-ui/src/settings/extras.rs#the_allowlist_counts_only_when_root_owns_it_and_others_cannot_write",
+        "crates/ardia-ui/src/settings/extras.rs#linux_pairs_1password_through_its_allowed_browsers_file",
+        "crates/ardia-app/src/password_app_pairing.rs#the_linux_allowlist_is_trusted_only_when_others_cannot_change_it",
+        "crates/ardia-app/src/password_app_pairing.rs#the_linux_allow_script_adds_ardia_once_on_its_own_line_and_refuses_links",
+        "crates/ardia-app/src/password_app_pairing.rs#the_linux_allow_script_never_promotes_a_file_others_could_change",
+        "crates/ardia-app/src/password_app_pairing.rs#the_linux_allow_script_ends_a_line_that_ends_in_nul"
+      ]
+    },
+    {
+      "id": "password-app:pairing-told-file",
+      "detected": false,
+      "source": "other-app",
+      "guard": "password-app-pairing.json in the data folder is read without following a symlink, only as a regular file of at most 64 KiB; only string entries of its told array are kept, and anything else reads as nothing told, which at worst shows the pairing hint once more. It is written to a uniquely named staged file created with create_new (so no existing file or symlink is opened), synced, and renamed into place, which replaces a symlink rather than writing through it.",
+      "checks": [
+        "crates/ardia-app/src/password_app_pairing.rs#fn read_told",
+        "crates/ardia-app/src/password_app_pairing.rs#the_told_profiles_survive_a_relaunch",
+        "crates/ardia-app/src/password_app_pairing.rs#the_told_file_is_read_only_as_a_small_regular_file",
+        "crates/ardia-app/src/password_app_pairing.rs#saving_the_told_file_replaces_a_link_instead_of_writing_through_it"
+      ]
+    },
+    {
       "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
       "source": "other-app",
       "guard": "Files dropped on a regular window or on a page owned by a regular profile: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
