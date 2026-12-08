@@ -267,26 +267,39 @@ pub(crate) fn sized_glass_hue(
         .into_any_element()
 }
 
-fn status(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
+fn status(
+    c: &Chrome,
+    tab: &Tab,
+    capture: crate::sidebar::tab_badge_motion::CaptureFrame,
+) -> Option<AnyElement> {
     let badges_on = c.state.settings.show_top_app_badges;
     let (box_w, box_h) = row_look::TILE_STATUS_BOX;
     let (inset_x, inset_y) = row_look::TILE_STATUS_INSET;
     let mute = ardia_state::mute::mute_state(c.state, tab);
-    let playing = badges_on && (tab.live.audible || mute.is_some());
+    let playing = tab.live.audible || mute.is_some();
     let pip_open = badges_on && c.host.media_pip_open(&tab.id);
     let pip_frame = crate::sidebar::tab_badge_motion::pip(c.window.id.as_str(), &tab.id, pip_open);
-    let speaker_frame = crate::sidebar::tab_badge_motion::speaker(
-        c.window.id.as_str(),
-        &tab.id,
-        playing,
-        mute.is_some(),
-    );
+    let speaker_frame = if capture.visible() {
+        crate::sidebar::tab_badge_motion::speaker_held(
+            c.window.id.as_str(),
+            &tab.id,
+            mute.is_some(),
+        )
+    } else {
+        crate::sidebar::tab_badge_motion::speaker(
+            c.window.id.as_str(),
+            &tab.id,
+            playing,
+            mute.is_some(),
+        )
+    };
     let active_unread = badges_on
         .then(|| tab_unread(&c.state.settings, tab))
         .flatten();
     let unread_frame =
         crate::sidebar::tab_badge_motion::unread(c.window.id.as_str(), &tab.id, active_unread);
-    if !pip_frame.visible() && !speaker_frame.visible() && !unread_frame.visible() {
+    let speaker_shown = speaker_frame.visible();
+    if !pip_frame.visible() && !speaker_shown && !unread_frame.visible() {
         return None;
     }
     Some(
@@ -313,7 +326,7 @@ fn status(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
                         )),
                 )
             })
-            .when(speaker_frame.visible(), |this| {
+            .when(speaker_shown, |this| {
                 let glyph = crate::sidebar::tab_row::animated_speaker_glyph(
                     speaker_frame,
                     row_look::TILE_STATUS_SPEAKER,
@@ -788,6 +801,7 @@ fn tile(
             cx.new(|_| ghost)
         })
         .on_drop(move |drag: &TabDrag, window, cx| drop_ctx.drop(drag, window, cx));
+    let capture = crate::media::tab_badges::capture_frame(c, tab);
     hover_card::attach(row, c, tab)
         .when(
             crate::sidebar::tile_letters::open_tab(c.window.id.as_str()).as_ref() == Some(&tab.id),
@@ -798,7 +812,7 @@ fn tile(
                 ))
             },
         )
-        .child(crate::media::tab_badges::with_badges(
+        .child(crate::media::tab_badges::with_capture_frame(
             c,
             tab,
             c.look.icon_points(16.),
@@ -811,9 +825,10 @@ fn tile(
                     PEEK_MARK_ICON,
                 ))
                 .into_any_element(),
+            capture,
         ))
         .children(crate::live::views::tile_badge(c, tab))
-        .children(status(c, tab))
+        .children(status(c, tab, capture))
         .into_any_element()
 }
 

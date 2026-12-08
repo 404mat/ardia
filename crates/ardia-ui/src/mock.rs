@@ -662,6 +662,11 @@ impl MockUiHost {
         self.signal.emit(crate::host_data::HostTopics::PAGE);
     }
 
+    pub fn clear_share_bar(&self, tab: &TabId) {
+        self.shares.lock().remove(tab);
+        self.signal.emit(crate::host_data::HostTopics::PAGE);
+    }
+
     pub fn set_media_access(&self, tab: &TabId, access: crate::host_data::MediaCapture) {
         self.recorded
             .lock()
