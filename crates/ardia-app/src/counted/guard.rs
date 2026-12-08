@@ -128,6 +128,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "token-captured",
     ),
     ("power_up.rs start thread", "no-telemetry"),
+    ("profiling.rs watch_app_active block", "no-telemetry"),
     ("recorder.rs drive executor", "per-event"),
     ("report.rs finish_trace thread", "no-telemetry"),
     ("report.rs save_draft thread", "no-telemetry"),
