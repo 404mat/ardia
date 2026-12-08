@@ -2642,10 +2642,12 @@
     {
       "id": "native:windows-sealed-secrets",
       "source": "native",
-      "guard": "GPUI on Windows keeps connected accounts, plugin secrets and sync keys as DPAPI files in its data folder (Secrets\\\\account-x<hex>.dpapi, Sync\\\\sync-key-x<hex>.dpapi): a file is read only if it is a regular file of at most 256 KiB, it opens only for this Windows user with the entropy that names its purpose, instance and account, so a file renamed onto another account or copied from a test instance doesn't open, and writes are staged then renamed into place",
+      "guard": "GPUI on Windows keeps connected accounts, plugin secrets and sync keys as DPAPI files in its data folder (Secrets\\\\account-x<hex>.dpapi, Sync\\\\sync-key-x<hex>.dpapi): a file is read only if it is a regular file of at most 256 KiB, it opens only for this Windows user with the entropy that names its purpose, instance and account, so a file renamed onto another account or copied from a test instance doesn't open, and writes are staged then renamed into place; a sync key the 0.2.47 app sealed as Sync\\\\sync-key-<device>.dpapi is read only for a device name of at most 64 letters, digits, - or _ that isn't shaped like an x<hex> or h<hex> file, only when the new name is missing, through the same read, and its key is then written to the new name and read back to compare: those two steps are only attempted, and when either fails the 0.2.47 key is still returned and not moved yet; the 0.2.47 file is left in place either way; reading, saving and removing a sealed sync key run one at a time, so a removal is never undone by a copy still being written",
       "checks": [
         "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn load",
-        "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn entropy"
+        "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn entropy",
+        "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn load_earlier",
+        "crates/ardia-app/src/os_secrets/sealed_folder.rs#fn shaped_like_hex_name"
       ],
       "detected": false
     },
