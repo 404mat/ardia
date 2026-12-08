@@ -104,7 +104,7 @@ Pages, links and patterns: Ardia opens these only as pages you navigate to, or m
   `accounts.google.com` (Google's sign-in page for Live Folders, opened in a tab), `www.atlassian.com`,
   `your-team.atlassian.net` (a placeholder), `crbug.com`.
 - Streaming sites matched by name for DRM and media handling (`crates/ardia-app/assets/webkit/page_media.js`,
-  `crates/ardia-app/assets/webkit/world.js`): `netflix.com`, `disneyplus.com`, `max.com`, `hbomax.com`, `primevideo.com`, `hulu.com`,
+  `crates/ardia-app/assets/webkit/world.js`): `netflix.com`, `disneyplus.com`, `max.com`, `hbomax.com`, `primevideo.com`, `hulu.com`, `hulu.jp`,
   `tv.apple.com`, `music.apple.com`, `peacocktv.com`, `paramountplus.com`, `crunchyroll.com`, `hotstar.com`,
   `jiohotstar.com`, `v.qq.com`, `audible.com`, `audible.co.uk`, `audible.ca`, `audible.com.au`, `audible.de`,
   `audible.fr`, `audible.it`, `audible.es`, `audible.co.jp`, `audible.in`, `audible.com.br`, `canalplus.com`,

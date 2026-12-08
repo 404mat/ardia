@@ -1127,6 +1127,6 @@ mod tests {
         );
         assert_eq!(passkey_button(access(PasskeyStatus::Authorized)), None);
         assert_eq!(passkey_button(PasskeyAccess::default()), None);
-        assert_eq!(protected_video_sites().len(), 32);
+        assert_eq!(protected_video_sites().len(), 33);
     }
 }
