@@ -61,6 +61,7 @@ jobs:
       code: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.code == 'true' }}
       repo: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.repo == 'true' }}
       phone: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.phone == 'true' }}
+      pin: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.pin == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: github.event_name == 'push'
@@ -136,6 +137,10 @@ jobs:
               - "packages/phone/**"
               - "packages/core/**"
               - ".github/workflows/checks.yml"
+            pin:
+              - "apps/browser/official-plugins.json"
+              - "scripts/release/official-plugins.py"
+              - ".github/workflows/checks.yml"
 
   check:
     name: typecheck and tests
@@ -186,6 +191,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Repository tests
         run: node --run test:root
+      - name: Verify pinned official plugin artifacts
+        if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.pin == 'true') }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import json; [print(p["name"], k) for p in json.load(open("apps/browser/official-plugins.json"))["plugins"] for k, a in p["artifacts"].items() if a.get("sha256")]' | while read -r name key; do
+            python3 scripts/release/official-plugins.py fetch "$name" "$key" "$RUNNER_TEMP/official-$name-$key"
+          done
       - name: ArdiaCore prerender posts C++ test
         if: ${{ !cancelled() }}
         run: |
