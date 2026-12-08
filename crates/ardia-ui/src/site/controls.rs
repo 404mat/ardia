@@ -812,6 +812,23 @@ pub fn site_controls_panel(
                 .render(c),
             );
         }
+        if origin.is_some()
+            && page_engine == ardia_state::model::PageEngine::Chromium
+            && !tab.profile_id.is_incognito()
+        {
+            body.push(
+                PanelRow::new("site-install-app", "Install Page as App…")
+                    .icon("square.and.arrow.down.on.square")
+                    .on_click(close_then(
+                        c,
+                        vec![Msg::Command(SharedString::from(format!(
+                            "installPageAsApp:{}",
+                            tab.id
+                        )))],
+                    ))
+                    .render(c),
+            );
+        }
         if origin.is_some() {
             body.push(panel_separator(c));
             body.extend(reader_rows(c, tab).into_iter().skip(1));

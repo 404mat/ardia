@@ -121,6 +121,7 @@ string_enum!(Command {
     Autofill = "autofill",
     OpenFile = "openFile",
     SavePage = "savePage",
+    InstallPageAsApp = "installPageAsApp",
     EmailPageLocation = "emailPageLocation",
     PrintWithSystemDialog = "printWithSystemDialog",
     Stop = "stop",
@@ -736,6 +737,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         .variants(AUTOFILL),
     spec(Command::OpenFile, "Open File…").keys(&["⌘O"]),
     spec(Command::SavePage, "Save Page As…").page(),
+    spec(Command::InstallPageAsApp, "Install Page as App…").page(),
     spec(Command::EmailPageLocation, "Email Page Location")
         .keys(&["⇧⌘I"])
         .page(),
@@ -842,6 +844,7 @@ impl Command {
                 | Command::Share
                 | Command::Print
                 | Command::SavePage
+                | Command::InstallPageAsApp
                 | Command::PrintWithSystemDialog
                 | Command::ToggleReader
                 | Command::FindInPage

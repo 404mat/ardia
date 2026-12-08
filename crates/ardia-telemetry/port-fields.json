@@ -235,6 +235,7 @@
     "usage_counts.full_screen_menu_bar_frames_kept": "Times the page frame that Settings \u203a Appearance \u203a In full screen: Remove takes away came back because the menu bar was shown over a full-screen window, pointed at or set to never hide (#4778), counted once each time it comes back",
     "usage_counts.history_menu_opens": "Times a Back or Forward history menu opened with pages in it, from a right-click or a hold on the button, in the toolbar or the sidebar header",
     "usage_counts.history_menu_picks": "Pages picked from a Back or Forward history menu, in the same tab or a new one",
+    "usage_counts.install_page_as_app": "Times Install Page as App… was asked for, from the File menu, the command bar, the site controls panel or a keyboard shortcut, counted before the page is checked, so refused WebKit, internal and engine pages count too",
     "usage_counts.hover_card_aim_holds": "Times a tab hover card or calendar preview stayed open while the pointer crossed another row on its way to the card",
     "usage_counts.hover_card_aim_holds_ended": "Aim holds that ended without the pointer reaching the card",
     "usage_counts.hover_sidebar_theme_colours": "Times the hidden sidebar peeked out over a custom profile theme, whose colours it paints as sRGB like the window behind it",

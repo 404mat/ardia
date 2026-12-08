@@ -649,6 +649,11 @@ impl AppCoordinator {
             | "forceReload" | "stop" | "copyUrl" | "copyUrlAsMarkdown" | "share" | "toggleMute"
             | "findInPage" | "zoomIn" | "zoomOut" | "zoomReset" | "devTools" | "toggleDevTools"
             | "viewSource" | "print" | "savePage" => tab.is_some(),
+            "installPageAsApp" => tab.is_some_and(|t| {
+                !t.profile_id.is_incognito()
+                    && self.internal_page_of(&t.id).is_none()
+                    && (t.url.starts_with("http://") || t.url.starts_with("https://"))
+            }),
             "capture" | "captureVisiblePage" | "captureFullPage" => tab.is_some_and(|t| {
                 crate::capture::captures_page(&t.url) && self.engine_tab(&t.id).is_some()
             }),
@@ -1058,5 +1063,91 @@ mod tests {
             "returnToPinnedUrl",
             None,
         ));
+    }
+
+    #[test]
+    fn install_page_as_app_policy_matches_installable_pages() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("install-policy"),
+        ));
+        let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        let window = app
+            .store()
+            .snapshot()
+            .window_order
+            .first()
+            .cloned()
+            .expect("window");
+        let marks = crate::menu_marks::MenuMarks::default();
+        let web = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://example.com".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .expect("web tab");
+        assert!(app.command_enabled_in(
+            &app.store().snapshot(),
+            Some(&window),
+            &marks,
+            "installPageAsApp",
+            None,
+        ));
+        app.dispatch_action(ardia_state::Action::Navigate {
+            tab: web,
+            input: "ardia://history".into(),
+        })
+        .unwrap();
+        assert!(!app.command_enabled_in(
+            &app.store().snapshot(),
+            Some(&window),
+            &marks,
+            "installPageAsApp",
+            None,
+        ));
+        let incognito = app
+            .dispatch_action(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Incognito,
+                profile: None,
+                url: Some("https://example.com".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .expect("incognito window");
+        assert!(!app.command_enabled_in(
+            &app.store().snapshot(),
+            Some(&incognito),
+            &marks,
+            "installPageAsApp",
+            None,
+        ));
+        let incognito_tab = app
+            .store()
+            .snapshot()
+            .tabs
+            .values()
+            .find(|t| t.window_id == incognito)
+            .map(|t| t.id.clone())
+            .expect("incognito tab");
+        assert!(
+            app.run_page_command(&incognito_tab, ardia_ui::PageCommand::InstallPageAsApp)
+                .is_err()
+        );
     }
 }

@@ -1548,6 +1548,15 @@ impl BrowserWindowView {
                     self.host.page_command(tab, page_command);
                 }
             }
+            Command::InstallPageAsApp => {
+                if let Some(tab) = arg
+                    .map(ardia_state::TabId::new)
+                    .filter(|tab| self.state.tab(tab.as_str()).is_some())
+                    .or(tab)
+                {
+                    self.host.page_command(tab, PageCommand::InstallPageAsApp);
+                }
+            }
             Command::ToggleReader => {
                 if let Some(tab) = tab {
                     self.host.toggle_reader(tab);
