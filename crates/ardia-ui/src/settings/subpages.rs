@@ -677,13 +677,15 @@ fn passwords_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement 
                     div()
                         .text_size(px(crate::primitives::tokens::type_size::title()))
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Passwords are locked"),
+                        .child(crate::i18n::t("Passwords are locked")),
                 )
                 .child(
                     div()
                         .text_size(px(crate::primitives::tokens::type_size::small()))
                         .text_color(p.text_secondary)
-                        .child("Unlock with Touch ID or your login password to see them."),
+                        .child(crate::i18n::t(
+                            "Unlock with Touch ID or your login password to see them.",
+                        )),
                 )
                 .child(tagged(
                     "passwords-unlock".into(),
@@ -1439,7 +1441,7 @@ fn engine_row(
                 div()
                     .text_size(px(crate::primitives::tokens::type_size::small()))
                     .text_color(p.text_secondary)
-                    .child("Default"),
+                    .child(crate::i18n::t("Default")),
             )
             .into_any_element()
     } else {
@@ -3603,7 +3605,7 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                         .mb(px(4.))
                         .text_size(px(crate::primitives::tokens::type_size::caption()))
                         .text_color(p.text_secondary)
-                        .child("Site"),
+                        .child(crate::i18n::t("Site")),
                 )
                 .child(
                     field_box(&p)
@@ -4158,7 +4160,7 @@ fn install_dialog(
                     .mt(px(space::XL))
                     .mb(px(space::S))
                     .text_size(px(TypeSize::Body.points()))
-                    .child("It can:"),
+                    .child(crate::i18n::t("It can:")),
             )
             .child(
                 div()

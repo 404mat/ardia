@@ -1414,7 +1414,7 @@ impl OnboardingWindowView {
                         .text_color(ink.subtitle)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cancel)
-                        .child("Cancel"),
+                        .child(crate::i18n::t("Cancel")),
                 )
             })
             .into_any_element()

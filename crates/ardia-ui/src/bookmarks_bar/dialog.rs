@@ -688,7 +688,7 @@ pub fn render_prompt(
             .line_height(px(crate::primitives::tokens::line_height::body()))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(ink.text)
-            .child("New Folder")
+            .child(crate::i18n::t("New Folder"))
             .into_any_element(),
         div()
             .absolute()

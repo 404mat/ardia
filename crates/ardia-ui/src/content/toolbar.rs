@@ -103,7 +103,7 @@ pub fn inline_incognito_pill(c: &Chrome, ink: ToolbarInk) -> AnyElement {
             c.p,
         ))
         .child(icon(Icon::Incognito, 12., ink.secondary))
-        .child(SharedString::new_static("Incognito"))
+        .child(crate::i18n::t("Incognito"))
         .into_any_element()
 }
 
@@ -141,7 +141,7 @@ pub fn floating_incognito_overlay(c: &Chrome, card: Rect) -> Option<AnyElement> 
             ))
             .child(crate::content::web_slot::page_hole(11.))
             .child(icon(Icon::Incognito, 12., c.p.text_secondary))
-            .child(SharedString::new_static("Incognito"))
+            .child(crate::i18n::t("Incognito"))
             .into_any_element(),
     )
 }
@@ -1151,7 +1151,7 @@ fn action_button(
     div()
         .id(SharedString::from(action_selector.clone()))
         .debug_selector(move || action_selector)
-        .a11y_button(action.title.clone())
+        .a11y_raw(crate::primitives::a11y::Role::Button, action.title.clone())
         .aria_disabled(!action.enabled)
         .relative()
         .flex_none()
@@ -1201,7 +1201,7 @@ fn action_button(
                 );
             }
         })
-        .tooltip(crate::primitives::controls::tooltip(
+        .tooltip(crate::primitives::controls::tooltip_raw(
             action.title.clone(),
             c.p,
         ))
@@ -1835,7 +1835,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
                     c.p,
                 ))
                 .child(icon(Icon::Incognito, 12., bar.ink.secondary))
-                .child(SharedString::new_static("Incognito")),
+                .child(crate::i18n::t("Incognito")),
         );
     }
     if let Some(shown) = tab.filter(|_| plan.items.count() > 0) {

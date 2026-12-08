@@ -582,6 +582,14 @@ impl SettingsWindowView {
         self.search.read(cx).text()
     }
 
+    pub fn search_for(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |input, cx| input.set_text(query, false, cx));
+        self.query = query.to_owned();
+        self.selected_result = 0;
+        cx.notify();
+    }
+
     pub fn shortcut_search_text<'a>(&self, cx: &'a App) -> &'a str {
         self.shortcut_search.read(cx).text()
     }
@@ -2280,7 +2288,7 @@ impl SettingsWindowView {
                                 gpui::white(),
                             )),
                     )
-                    .child(pane.title())
+                    .child(pane.label())
             }))
             .into_any_element()
     }
@@ -2307,7 +2315,7 @@ impl SettingsWindowView {
                     div()
                         .text_size(px(crate::primitives::tokens::type_size::body()))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("No Results"),
+                        .child(crate::i18n::t("No Results")),
                 )
                 .child(
                     div()
@@ -2316,13 +2324,13 @@ impl SettingsWindowView {
                         .text_color(p.text_secondary)
                         .child(
                             match ardia_state::shortcuts::Shortcut::parse_glyphs(self.query.trim()) {
-                                Some(combo) => format!(
-                                    "No command or setting uses {}.",
-                                    combo.format(ardia_state::shortcuts::Platform::current())
+                                Some(combo) => crate::i18n::tf(
+                                    "No command or setting uses {keys}.",
+                                    &[("keys", &combo.format(ardia_state::shortcuts::Platform::current()))],
                                 ),
-                                None => format!(
-                                    "Nothing matches \u{201c}{}\u{201d}. Try a setting's name or a shorter word, like \u{201c}dark\u{201d} or \u{201c}downloads\u{201d}.",
-                                    self.query.trim()
+                                None => crate::i18n::tf(
+                                    "Nothing matches \u{201c}{query}\u{201d}. Try a setting's name or a shorter word, like \u{201c}dark\u{201d} or \u{201c}downloads\u{201d}.",
+                                    &[("query", self.query.trim())],
                                 ),
                             },
                         ),
@@ -2392,13 +2400,14 @@ impl SettingsWindowView {
                 p.text_secondary
             };
             let hover = p.row_hover;
+            let section = crate::i18n::t(row.section);
             let place = if row.section != row.title && row.section != row.pane.title() {
-                format!("{} \u{203a} {}", row.pane.title(), row.section)
+                format!("{} \u{203a} {}", row.pane.label(), section)
             } else {
-                row.pane.title().to_owned()
+                row.pane.label().to_owned()
             };
             let needs = (!row.shown_in(settings, &self.system) && !row.needs.is_empty())
-                .then_some(row.needs);
+                .then_some(crate::i18n::t(row.needs));
             div()
                 .id(SharedString::from(format!("settings-result:{}", row.id)))
                 .debug_selector(move || format!("settings-result:{}", row.id))
@@ -2433,11 +2442,11 @@ impl SettingsWindowView {
                         .text_size(px(crate::primitives::tokens::type_size::caption()))
                         .text_color(secondary)
                         .child({
-                            let offset = place.len().saturating_sub(row.section.len());
-                            let marks: Vec<_> = if place.ends_with(row.section)
-                                && place.len() > row.pane.title().len()
+                            let offset = place.len().saturating_sub(section.len());
+                            let marks: Vec<_> = if place.ends_with(section)
+                                && place.len() > row.pane.label().len()
                             {
-                                rows::match_ranges(row.section, &self.query)
+                                rows::match_ranges(section, &self.query)
                                     .into_iter()
                                     .map(|range| (range.start + offset..range.end + offset, bold()))
                                     .collect()
@@ -2605,7 +2614,7 @@ impl SettingsWindowView {
         {
             return SharedString::from(profile.name.clone());
         }
-        SharedString::new_static(self.pane.title())
+        SharedString::new_static(self.pane.label())
     }
 }
 

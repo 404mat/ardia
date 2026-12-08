@@ -436,3 +436,94 @@ fn fallback_picks_keep_the_group_only_for_the_same_profile() {
         }
     }));
 }
+
+#[test]
+fn group_choices_localize_fallbacks_and_keep_explicit_names_verbatim() {
+    use ardia_state::closed::{ParkedGroup, ParkedPins};
+    use ardia_state::groups::TabGroup;
+
+    let mut state = crate::mock::fresh_state();
+    let profile = state.profile_order[0].clone();
+    let ids = ardia_state::IdGen::new(1);
+    state
+        .apply(
+            ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(profile.clone()),
+                url: None,
+                frame: None,
+            },
+            1,
+            &ids,
+        )
+        .expect("open window");
+    let win = state.focus_order[0].clone();
+    state
+        .apply(
+            ardia_state::Action::NewTab {
+                window: win.clone(),
+                tab: ardia_state::actions::NewTab::default(),
+            },
+            2,
+            &ids,
+        )
+        .expect("blank tab");
+    let tab_id = state.active_tab(win.as_str()).expect("active").id.clone();
+
+    let unnamed_live: TabGroup = serde_json::from_value(serde_json::json!({
+        "id": "g-unnamed-live",
+        "name": "",
+        "windowId": win.as_str(),
+        "profileId": profile.as_str(),
+        "tabIds": [tab_id.as_str()],
+        "createdAt": 1
+    }))
+    .expect("unnamed live group");
+    let named_live: TabGroup = serde_json::from_value(serde_json::json!({
+        "id": "g-named-live",
+        "name": "New Group",
+        "windowId": win.as_str(),
+        "profileId": profile.as_str(),
+        "tabIds": [],
+        "createdAt": 2
+    }))
+    .expect("named live group");
+    let groups_map = std::sync::Arc::make_mut(&mut state.groups);
+    groups_map.insert(unnamed_live.id.clone(), std::sync::Arc::new(unnamed_live));
+    groups_map.insert(named_live.id.clone(), std::sync::Arc::new(named_live));
+
+    let unnamed_parked: ParkedGroup =
+        serde_json::from_value(serde_json::json!({ "id": "p-unnamed", "name": "" }))
+            .expect("unnamed parked");
+    let named_parked: ParkedGroup =
+        serde_json::from_value(serde_json::json!({ "id": "p-named", "name": "Tab Group" }))
+            .expect("named parked");
+    std::sync::Arc::make_mut(&mut state.persisted)
+        .parked_pins
+        .insert(
+            profile.clone(),
+            ParkedPins {
+                tabs: Vec::new(),
+                groups: vec![unnamed_parked, named_parked],
+                splits: None,
+            },
+        );
+
+    let choices = crate::i18n::with_locale(crate::i18n::Locale::SimplifiedChinese, || {
+        super::rules::group_choices_in(&state, &profile, None, "ruleGroup")
+    });
+    let labels: Vec<(String, bool)> = choices
+        .into_iter()
+        .skip(1)
+        .map(|c| (c.label.to_string(), c.verbatim))
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            ("新建分组".to_owned(), true),
+            ("New Group".to_owned(), true),
+            ("标签页组".to_owned(), true),
+            ("Tab Group".to_owned(), true),
+        ]
+    );
+}

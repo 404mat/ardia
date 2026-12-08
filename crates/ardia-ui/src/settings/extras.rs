@@ -552,7 +552,7 @@ fn official_row(view: &SettingsWindowView, plugin: &OfficialPlugin) -> AnyElemen
                 div()
                     .text_size(px(crate::primitives::tokens::type_size::small()))
                     .text_color(p.text_tertiary)
-                    .child("Coming soon"),
+                    .child(crate::i18n::t("Coming soon")),
             )
         })
         .when_some(shown.first_command.clone(), |this, command| {

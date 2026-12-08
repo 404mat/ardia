@@ -185,6 +185,7 @@ pub fn live_folder_menu(
             icon: None,
             symbol: None,
             enabled: !repos.is_empty(),
+            verbatim: false,
             children: sections(vec![
                 vec![
                     MenuItem::new("repos:all", "Show All Repositories")

@@ -927,6 +927,94 @@ mod mac {
         }
     }
 
+    fn settings_shot(language: &str, pane: ardia_ui::settings::rows::Pane) -> Shot {
+        let platform = gpui_platform::current_platform(true);
+        let mut cx = HeadlessAppContext::with_platform(
+            platform.text_system(),
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        cx.update(bind_global_keybindings);
+        let host = MockUiHost::fresh();
+        host.open_window(WindowKind::Main, Some("https://example.com/docs/start"))
+            .expect("a window");
+        host.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("appearance", "light")
+                .set("language", language),
+            from_sync: false,
+        });
+        let shared: Arc<dyn UiHost> = host.clone();
+        let handle = cx
+            .update(|cx| {
+                ardia_ui::settings::request_pane(pane, cx);
+                ardia_ui::open_settings_window(shared, cx)
+            })
+            .expect("settings open");
+        let mut shot = Shot {
+            cx,
+            host,
+            window: WindowId::new("settings"),
+            handle,
+        };
+        shot.settle();
+        shot
+    }
+
+    fn shoot_settings_in_each_language() {
+        use ardia_ui::settings::rows::Pane;
+        for (language, query) in [("en", "downloads"), ("zh-Hans", "下载")] {
+            for (pane, name) in [(Pane::General, "general"), (Pane::Tabs, "tabs")] {
+                let mut shot = settings_shot(language, pane);
+                shot.save(&format!("settings-{name}-{language}"), 0, 2000);
+            }
+            let mut shot = settings_shot(language, Pane::General);
+            shot.cx
+                .update_window(shot.handle, |root, _, cx| {
+                    let view = root
+                        .downcast::<ardia_ui::settings::SettingsWindowView>()
+                        .expect("the settings view");
+                    view.update(cx, |view, cx| view.search_for(query, cx));
+                })
+                .expect("the window is open");
+            shot.settle();
+            shot.save(&format!("settings-search-{language}"), 0, 2000);
+        }
+        ardia_ui::i18n::set(ardia_ui::i18n::Locale::English);
+    }
+
+    fn shoot_the_browser_window_in_each_language() {
+        for language in ["en", "zh-Hans"] {
+            let mut shot = Shot::open(|host, window| {
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new()
+                        .set("appearance", "light")
+                        .set("language", language),
+                    from_sync: false,
+                });
+                for url in ["https://example.com/news", "https://example.org/mail"] {
+                    host.store()
+                        .dispatch(Action::NewTab {
+                            window: window.clone(),
+                            tab: NewTab {
+                                url: Some(url.to_owned()),
+                                ..NewTab::default()
+                            },
+                        })
+                        .expect("a new tab");
+                }
+                host.store()
+                    .dispatch(Action::NewTab {
+                        window: window.clone(),
+                        tab: NewTab::default(),
+                    })
+                    .expect("a blank tab");
+            });
+            shot.save(&format!("browser-{language}"), 0, 2000);
+        }
+        ardia_ui::i18n::set(ardia_ui::i18n::Locale::English);
+    }
+
     fn shoot_sleeping_and_live_tabs_side_by_side() {
         let titles = [
             "Inbox (live)",
@@ -1435,6 +1523,11 @@ mod mac {
             return;
         }
         let films: &[(&str, fn())] = &[
+            ("settings-languages", shoot_settings_in_each_language),
+            (
+                "browser-languages",
+                shoot_the_browser_window_in_each_language,
+            ),
             ("plugin-chrome", shoot_plugin_chrome_slots_and_docks),
             (
                 "site-auto-pip",

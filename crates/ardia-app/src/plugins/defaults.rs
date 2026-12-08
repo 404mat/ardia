@@ -69,6 +69,7 @@ pub const CONFIG_SETTING_KEYS: &[&str] = &[
     "balancedTopApps",
     "selectedTabGlow",
     "interfaceScale",
+    "language",
     "sidebarTextSize",
     "sidebarTextContrast",
     "selectedTopApp",

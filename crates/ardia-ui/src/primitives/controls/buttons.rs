@@ -288,7 +288,7 @@ impl IconButton {
     }
 
     pub fn tooltip(mut self, text: impl Into<SharedString>, p: &Palette) -> Self {
-        self.tip = Some((text.into(), *p));
+        self.tip = Some((crate::i18n::shared(text.into()), *p));
         self
     }
 
@@ -438,7 +438,7 @@ impl TextButton {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, p: &Palette) -> Self {
         TextButton {
             id: id.into(),
-            title: title.into(),
+            title: crate::i18n::shared(title.into()),
             plate: TextPlate::Toolbar,
             height: None,
             pad: space::M,
@@ -688,7 +688,7 @@ impl PillButton {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, p: &Palette) -> Self {
         PillButton {
             id: id.into(),
-            title: title.into(),
+            title: crate::i18n::shared(title.into()),
             tone: PillTone::Prompt,
             primary: false,
             size: None,
@@ -840,7 +840,7 @@ impl StepperButton {
             width: STEPPER_WIDTH,
             height: STEPPER_HEIGHT,
             disabled: false,
-            tip: tooltip.into(),
+            tip: crate::i18n::shared(tooltip.into()),
             p: *p,
             on_click: None,
         }
@@ -956,7 +956,7 @@ impl CloseButton {
     }
 
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
-        self.tip = text.into();
+        self.tip = crate::i18n::shared(text.into());
         self
     }
 
@@ -1406,7 +1406,7 @@ impl PushButton {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, p: &Palette) -> Self {
         PushButton {
             id: id.into(),
-            label: label.into(),
+            label: crate::i18n::shared(label.into()),
             kind: ButtonKind::Plain,
             glyph: None,
             height: PUSH_HEIGHT,

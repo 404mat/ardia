@@ -1404,7 +1404,9 @@ fn pane_label(c: &Chrome, tab: &Tab, ink: Hsla, colors: &SwitcherColors) -> AnyE
                 .text_size(px(title_size()))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ink)
-                .child(SharedString::from(tab.display_title())),
+                .child(SharedString::from(crate::window::chrome::display_title(
+                    tab,
+                ))),
         )
         .into_any_element()
 }
@@ -1524,7 +1526,9 @@ fn list_pane(
                             FontWeight::MEDIUM
                         })
                         .text_color(ink)
-                        .child(SharedString::from(tab.display_title())),
+                        .child(SharedString::from(crate::window::chrome::display_title(
+                            tab,
+                        ))),
                 )
                 .when(!site.is_empty(), |this| {
                     this.child(

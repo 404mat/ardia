@@ -5,6 +5,7 @@ pub mod content;
 pub mod file_prompt;
 pub mod host;
 pub mod host_data;
+pub mod i18n;
 pub mod icon_picker;
 pub mod import;
 pub mod keybindings;
