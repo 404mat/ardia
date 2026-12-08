@@ -1,4 +1,8 @@
-use super::{is_macos_version_at_least, visual_effect::set_triangle_path};
+use super::{
+    is_macos_version_at_least,
+    layout_writes::{self, Writer},
+    visual_effect::set_triangle_path,
+};
 use gpui::{
     BackdropAppearance, Bounds, DrawOrder, LiquidGlassRegion, LiquidGlassStyle, Rgba, ScaledPixels,
 };
@@ -1215,6 +1219,7 @@ impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
             let target = rect(placement.frame);
             if view.frame() != target {
                 mutated = true;
+                layout_writes::record_in_view(Writer::LiquidGlass, view);
                 view.setFrame(target);
             }
         }
@@ -1347,6 +1352,7 @@ impl PoolOps<GroupView, GroupPlacement> for GroupOps<'_> {
             let target = rect(placement.clip);
             if group.clip.frame() != target {
                 mutated = true;
+                layout_writes::record_in_view(Writer::LiquidGlass, &group.clip);
                 group.clip.setFrame(target);
             }
         }
@@ -1369,6 +1375,7 @@ impl PoolOps<GroupView, GroupPlacement> for GroupOps<'_> {
             let target = rect(container_frame);
             if group.container.frame() != target {
                 mutated = true;
+                layout_writes::record_in_view(Writer::LiquidGlass, &group.container);
                 group.container.setFrame(target);
             }
             let translates: Bool =
@@ -1377,12 +1384,14 @@ impl PoolOps<GroupView, GroupPlacement> for GroupOps<'_> {
                 let bounds = group.container.bounds();
                 if group.slot.frame() != bounds {
                     mutated = true;
+                    layout_writes::record_in_view(Writer::LiquidGlass, &group.slot);
                     group.slot.setFrame(bounds);
                 }
             }
         }
         if previous.is_none_or(|previous| previous.bounds[2..4] != placement.bounds[2..4]) {
             mutated = true;
+            layout_writes::record_in_view(Writer::LiquidGlass, &group.slot);
             group.slot.setFrame(group.container.bounds());
         }
         if previous.is_none_or(|previous| previous.alpha != placement.alpha) {

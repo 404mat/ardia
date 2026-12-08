@@ -1475,6 +1475,7 @@ impl AppCoordinator {
         crate::mouse_shortcuts::install(self.weak());
         crate::mouse_gestures::install(self.weak());
         crate::scroll_phase::install();
+        crate::layout_write_counts::install();
         crate::scroll_zoom::install(self.weak());
         crate::page_window_drag::install(self.weak());
         crate::peek_links::watch_mouse();

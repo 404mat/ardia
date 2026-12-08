@@ -88,6 +88,7 @@ pub mod ipc;
 pub mod last_window;
 pub mod launch_journey;
 pub mod launch_open;
+pub mod layout_write_counts;
 pub mod library_actions;
 pub mod link_activation;
 pub mod link_clicks;
