@@ -15,7 +15,8 @@ apps/phone/                 the app, and the root of its own pnpm workspace with
   src/                      the Mac's folder rules (.agents/guides/conventions.md): components/ui, components/<feature>,
                             state/<domain>, platform, lib
   ios/                      the iPhone project, checked in (bundle id com.ardia.browser.ios, the SwiftUI app's,
-                            iOS 27, React Native's prebuilt core); iPhone only, so an iPad runs it as an iPhone app
+                            iOS 26 and later, React Native's prebuilt core); iPhone only, so an iPad runs it as an
+                            iPhone app
   scripts/gradle-locked     Gradle under one lock, so one Android build runs at a time
 packages/phone/             @ardia/phone-native, the Expo module package
   src/                      the TypeScript side: PageView and its types
@@ -6032,7 +6033,7 @@ Found on the way, not speed:
 
 What a simulator can't show here: the 120 Hz pacing of the list scrolls, touch-to-screen delay, and how much slower a
 phone's CPU makes Expo UI's frame build; the Archive's 260 ms frame on the Mac's CPU could be several times that on the
-oldest iPhone that runs iOS 27.
+oldest iPhone that runs iOS 26.
 
 Traps for anyone repeating this:
 - A Simlock lease ends after about an hour (13:30, 14:32, 15:34, 16:37 here) whatever the load; its `agent-device` then
@@ -6238,7 +6239,7 @@ What it needs, for a yes or no:
    - Let Xcode create a development certificate and profile for the bundle id. For the measurement id, that means an App ID `com.ardia.browser.ios.measure`, with no capabilities beyond the defaults if it's built without the app group.
    - On the phone, turn on Developer Mode (Settings › Privacy & Security › Developer Mode) and trust the Mac.
 3. **The devices.**
-   - The oldest iPhone that runs iOS 27 (the deployment target is iOS 27.0 in both apps). It shows the worst case for JavaScript, glass and memory.
+   - The oldest iPhone that runs iOS 26 (the deployment target is iOS 26.0 in both apps). It shows the worst case for JavaScript, glass and memory.
    - A current one, with 120 Hz ProMotion, for frame pacing.
    - Which phones he has is his to say.
 4. **The Mac.** This Mac, with Xcode 27.1, over a cable for the first pairing, then over the same network.
