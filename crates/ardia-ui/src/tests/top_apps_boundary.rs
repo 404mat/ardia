@@ -517,11 +517,7 @@ fn tile_order(scene: &Scene) -> Vec<TabId> {
         .collect()
 }
 
-#[gpui::test]
-fn a_row_dropped_on_the_centre_of_the_painted_seventh_slot_becomes_the_last_top_app(
-    cx: &mut TestAppContext,
-) {
-    let scene = scene(cx, 6, false);
+fn seventh_slot(scene: &Scene, cx: &mut TestAppContext) -> Point<Pixels> {
     let tile = |cx: &mut TestAppContext, i: usize| {
         let selector: &'static str =
             Box::leak(format!("tile:{}", scene.tiles[i].as_str()).into_boxed_str());
@@ -530,8 +526,16 @@ fn a_row_dropped_on_the_centre_of_the_painted_seventh_slot_becomes_the_last_top_
     let first = tile(cx, 0);
     let below_first = tile(cx, 3);
     let pitch = below_first.top() - first.top();
+    point(first.center().x, below_first.center().y + pitch)
+}
+
+#[gpui::test]
+fn a_row_dropped_on_the_centre_of_the_painted_seventh_slot_becomes_the_last_top_app(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 6, false);
+    let centre = seventh_slot(&scene, cx);
     let mut lifted = lift(&scene, cx);
-    let centre = point(first.center().x, below_first.center().y + pitch);
     walk(
         &mut lifted.visual,
         point(lifted.x, lifted.grid.bottom() - px(20.)),
@@ -976,4 +980,387 @@ fn a_row_held_at_a_collapsed_folders_bottom_edge_keeps_inside_or_after(cx: &mut 
         "held from above: {from_above:?}"
     );
     assert!(inside_of(&reached_inside), "{reached_inside:?}");
+}
+
+struct Step {
+    seen: Seen,
+    tile_face: bool,
+    row_face: bool,
+}
+
+fn step_to(scene: &Scene, visual: &mut VisualTestContext, at: Point<Pixels>) -> Step {
+    move_to(visual, at);
+    let seen = seen(scene, visual, f32::from(at.y));
+    Step {
+        seen,
+        tile_face: visual.debug_bounds("drag-ghost-tile-face").is_some(),
+        row_face: visual.debug_bounds("drag-ghost-row-face").is_some(),
+    }
+}
+
+fn hover_the_seventh_slot(scene: &Scene, cx: &mut TestAppContext) -> (Lifted, Point<Pixels>) {
+    let slot = seventh_slot(scene, cx);
+    let mut lifted = lift(scene, cx);
+    walk(
+        &mut lifted.visual,
+        point(lifted.x, lifted.grid.bottom() - px(20.)),
+        slot,
+    );
+    for _ in 0..12 {
+        move_to(&mut lifted.visual, slot);
+    }
+    (lifted, slot)
+}
+
+fn descend_until_lit(
+    scene: &Scene,
+    visual: &mut VisualTestContext,
+    from: Point<Pixels>,
+    step: f32,
+) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let mut at = from;
+    for _ in 0..40 {
+        let next = step_to(scene, visual, at);
+        let lit = matches!(next.seen.aim, Aim::Into(_));
+        steps.push(next);
+        if lit {
+            return steps;
+        }
+        at.y += px(step);
+    }
+    panic!(
+        "no folder lights on the way down\n{}",
+        trace(&steps.into_iter().map(|s| s.seen).collect::<Vec<_>>())
+    );
+}
+
+fn release_here(visual: &mut VisualTestContext, at: Point<Pixels>) {
+    visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    crate::sidebar::motion_clock::run_freely();
+}
+
+fn descend_from_the_seventh_slot(scene: &Scene, cx: &mut TestAppContext, step: f32) -> Vec<Step> {
+    let (mut lifted, slot) = hover_the_seventh_slot(scene, cx);
+    let bottom = lifted.kyrra + 90.0;
+    let mut steps = Vec::new();
+    let mut y = f32::from(slot.y);
+    while y <= bottom {
+        steps.push(step_to(scene, &mut lifted.visual, point(slot.x, px(y))));
+        y += step;
+    }
+    release_at_start(&mut lifted);
+    steps
+}
+
+fn assert_descent_lands_on_kyrra(scene: &Scene, cx: &mut TestAppContext, step: f32) {
+    let steps = descend_from_the_seventh_slot(scene, cx, step);
+    let rows: Vec<Seen> = steps.iter().map(|s| s.seen.clone()).collect();
+    let traces = trace(&rows);
+    let runs = runs(&rows);
+    assert_eq!(
+        runs.first().map(|(aim, ..)| aim),
+        Some(&Aim::TopApps),
+        "the descent starts on the seventh slot\n{traces}"
+    );
+    let handoff = runs.get(1);
+    assert_eq!(
+        handoff.map(|(aim, ..)| aim),
+        Some(&Aim::Into("Kyrra")),
+        "leaving the seventh slot at {step}pt a frame hands straight to Kyrra\n{traces}"
+    );
+    let travel = handoff.map_or(0.0, |(_, from, to)| (to - from).abs() + step);
+    assert!(
+        travel >= STEADY_LIT,
+        "Kyrra stays lit for only {travel:.1}pt of a {step}pt a frame descent\n{traces}"
+    );
+    assert!(
+        rows.iter().all(|s| !s.both) && flips_back(&rows, true).is_empty(),
+        "the descent at {step}pt a frame flips back\n{traces}"
+    );
+    let last_lit = rows
+        .iter()
+        .rposition(|s| s.aim == Aim::Into("Kyrra"))
+        .unwrap_or(0);
+    let limit = 12.0 * crate::scale::current();
+    let jumps: Vec<String> = rows[..=last_lit]
+        .windows(2)
+        .filter(|w| (w[1].kyrra_top - w[0].kyrra_top).abs() > limit)
+        .map(|w| {
+            format!(
+                "Kyrra jumps from {:.1} to {:.1} at y {:.1}",
+                w[0].kyrra_top, w[1].kyrra_top, w[1].y
+            )
+        })
+        .collect();
+    assert!(
+        jumps.is_empty(),
+        "Kyrra jumps across the seam at {step}pt a frame: {jumps:?}\n{traces}"
+    );
+}
+
+#[gpui::test]
+fn a_slow_straight_descent_from_the_seventh_top_app_slot_lands_on_the_first_folder(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 6, false);
+    assert_descent_lands_on_kyrra(&scene, cx, 1.0);
+}
+
+#[gpui::test]
+fn a_brisk_straight_descent_from_the_seventh_top_app_slot_lands_on_the_first_folder(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 6, false);
+    assert_descent_lands_on_kyrra(&scene, cx, 4.0);
+}
+
+#[gpui::test]
+fn the_ghost_paints_its_row_face_on_the_first_frame_a_folder_lights(cx: &mut TestAppContext) {
+    let scene = scene(cx, 6, false);
+    let steps = descend_from_the_seventh_slot(&scene, cx, 4.0);
+    let faces = steps
+        .iter()
+        .map(|s| {
+            format!(
+                "y {:.1} {:?} tile {} row {}",
+                s.seen.y, s.seen.aim, s.tile_face, s.row_face
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let over = steps
+        .iter()
+        .rposition(|s| s.seen.aim == Aim::TopApps)
+        .unwrap_or_else(|| panic!("the descent starts over Top Apps\n{faces}"));
+    assert!(
+        steps[over].tile_face && !steps[over].row_face,
+        "over the seventh slot the ghost shows its Top App face\n{faces}"
+    );
+    let lit = steps
+        .iter()
+        .position(|s| matches!(s.seen.aim, Aim::Into(_)))
+        .unwrap_or_else(|| panic!("a folder lights on the way down\n{faces}"));
+    assert!(
+        !steps[lit].tile_face && steps[lit].row_face,
+        "the first lit frame paints the row face\n{faces}"
+    );
+    assert!(
+        steps
+            .iter()
+            .filter(|s| matches!(s.seen.aim, Aim::Into(_)))
+            .all(|s| !s.tile_face),
+        "no lit frame paints the Top App face\n{faces}"
+    );
+}
+
+#[gpui::test]
+fn a_fast_jump_from_the_seventh_slot_deep_into_the_list_drops_where_the_pointer_is(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 6, false);
+    let window = scene.browser.window.as_str().to_owned();
+    let deep = tab_row(&scene.browser, cx, &scene.today[3]).center();
+    let (mut lifted, slot) = hover_the_seventh_slot(&scene, cx);
+    let at = point(slot.x, deep.y);
+    move_to(&mut lifted.visual, at);
+    let spot = with_drag(&window, |s| s.spot.clone());
+    release_here(&mut lifted.visual, at);
+    let first = crate::sidebar::drag_motion::group_row_key(&scene.folders[0]);
+    let target = spot.as_ref().expect("a deep jump keeps a drop target");
+    assert_ne!(
+        target,
+        &crate::sidebar::drag::DropSpot::BeforeRow(first),
+        "a jump deep into the list keeps pointer targeting"
+    );
+    assert!(
+        matches!(
+            target,
+            crate::sidebar::drag::DropSpot::RowsEnd
+                | crate::sidebar::drag::DropSpot::BeforeRow(_)
+                | crate::sidebar::drag::DropSpot::AfterRow(_)
+        ),
+        "a deep jump targets the row list under the pointer, got {spot:?}"
+    );
+    let state = scene.browser.state();
+    assert_eq!(
+        state
+            .tab(scene.dragged.as_str())
+            .and_then(|t| t.pin.clone()),
+        None,
+        "the row stays in the list where it was dropped, aimed at {spot:?}"
+    );
+    assert_eq!(
+        state.group_of(scene.dragged.as_str()).map(|g| g.id.clone()),
+        None
+    );
+    let tabs = &state
+        .window(window.as_str())
+        .expect("the window exists")
+        .tab_ids;
+    let dragged_at = tabs
+        .iter()
+        .position(|id| *id == scene.dragged)
+        .expect("the dragged tab stays in the window");
+    let before_deep = tabs
+        .iter()
+        .position(|id| *id == scene.today[2])
+        .expect("today[2] stays in the window");
+    assert!(
+        dragged_at > before_deep,
+        "the dragged tab moved down to today[3]: {tabs:?}"
+    );
+}
+
+#[gpui::test]
+fn returning_to_top_apps_while_the_seam_gap_eases_reserves_the_row_once(cx: &mut TestAppContext) {
+    let scene = scene(cx, 6, false);
+    let (mut lifted, slot) = hover_the_seventh_slot(&scene, cx);
+    let resting = step_to(&scene, &mut lifted.visual, slot).seen;
+    let reserved = resting.kyrra_top - resting.grid_bottom;
+    let down = descend_until_lit(&scene, &mut lifted.visual, slot, 4.0);
+    let inside = point(slot.x, lifted.grid.bottom() - px(20.));
+    let back: Vec<Seen> = (0..8)
+        .map(|_| step_to(&scene, &mut lifted.visual, inside).seen)
+        .collect();
+    release_at_start(&mut lifted);
+    let traces = format!(
+        "over the slot Kyrra sits {reserved:.1} below the grid\ndown:\n{}\nback:\n{}",
+        trace(&down.into_iter().map(|s| s.seen).collect::<Vec<_>>()),
+        trace(&back)
+    );
+    assert!(
+        back.iter().all(|s| s.aim == Aim::TopApps),
+        "Top Apps takes the pointer back\n{traces}"
+    );
+    let doubled: Vec<String> = back
+        .iter()
+        .filter(|s| s.kyrra_top - s.grid_bottom > reserved + 1.0)
+        .map(|s| format!("{:.1}", s.kyrra_top - s.grid_bottom))
+        .collect();
+    assert!(
+        doubled.is_empty(),
+        "the grid and the gap above Kyrra both hold the row: {doubled:?}\n{traces}"
+    );
+}
+
+#[gpui::test]
+fn a_row_dropped_on_the_first_lit_frame_below_the_seventh_slot_goes_into_kyrra(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 6, false);
+    let (mut lifted, slot) = hover_the_seventh_slot(&scene, cx);
+    let down = descend_until_lit(&scene, &mut lifted.visual, slot, 4.0);
+    let at = point(slot.x, px(down.last().map_or(0.0, |s| s.seen.y)));
+    release_here(&mut lifted.visual, at);
+    assert_eq!(
+        scene
+            .browser
+            .state()
+            .group_of(scene.dragged.as_str())
+            .map(|g| g.id.clone()),
+        Some(scene.folders[0].clone()),
+        "{}",
+        trace(&down.into_iter().map(|s| s.seen).collect::<Vec<_>>())
+    );
+}
+
+#[gpui::test]
+fn a_top_app_dragged_down_out_of_a_full_third_row_drops_into_kyrra_on_the_first_lit_frame(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 7, false);
+    let selector: &'static str =
+        Box::leak(format!("tile:{}", scene.tiles[6].as_str()).into_boxed_str());
+    let from = scene
+        .browser
+        .bounds(cx, selector)
+        .expect("the seventh Top App")
+        .center();
+    let mut visual = VisualTestContext::from_window(scene.browser.handle.into(), cx);
+    crate::sidebar::motion_clock::step_by_hand();
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    let lifted_at = from + point(px(0.), px(12.));
+    move_to(&mut visual, lifted_at);
+    for _ in 0..12 {
+        move_to(&mut visual, lifted_at);
+    }
+    let down = descend_until_lit(&scene, &mut visual, lifted_at, 4.0);
+    let at = point(from.x, px(down.last().map_or(0.0, |s| s.seen.y)));
+    release_here(&mut visual, at);
+    let rows: Vec<Seen> = down.into_iter().map(|s| s.seen).collect();
+    let traces = trace(&rows);
+    let lit = &rows[rows.len() - 1];
+    assert_eq!(
+        lit.aim,
+        Aim::Into("Kyrra"),
+        "the descent ends on Kyrra lit\n{traces}"
+    );
+    assert!(
+        rows.iter()
+            .all(|s| (s.grid_bottom - rows[0].grid_bottom).abs() < 0.5),
+        "the grid keeps its rows the whole way down\n{traces}"
+    );
+    let snap = 24.0 * crate::scale::current();
+    assert!(
+        rows.windows(2).all(|w| {
+            let step = w[1].kyrra_top - w[0].kyrra_top;
+            (-0.5..=snap).contains(&step)
+        }),
+        "Kyrra eases down into the row gap without a collapse snap\n{traces}"
+    );
+    assert_eq!(
+        scene
+            .browser
+            .state()
+            .group_of(scene.tiles[6].as_str())
+            .map(|g| g.id.clone()),
+        Some(scene.folders[0].clone()),
+        "the Top App drops into Kyrra\n{traces}"
+    );
+}
+
+fn same_frame_move(visual: &mut VisualTestContext, at: Point<Pixels>) {
+    visual.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn leaving_kyrra_for_a_row_gap_right_after_it_lights_keeps_the_row_face(cx: &mut TestAppContext) {
+    let scene = scene(cx, 6, false);
+    let window = scene.browser.window.as_str().to_owned();
+    let (mut lifted, slot) = hover_the_seventh_slot(&scene, cx);
+    let over = step_to(&scene, &mut lifted.visual, slot);
+    let scale = crate::scale::current();
+    let lit_at = point(slot.x, px(over.seen.grid_bottom + 16.0 * scale));
+    let away = point(slot.x, lit_at.y + px(24.0 * scale));
+    same_frame_move(&mut lifted.visual, lit_at);
+    let lit = (
+        with_drag(&window, |s| s.into.clone()),
+        lifted.visual.debug_bounds("drag-ghost-tile-face").is_some(),
+    );
+    same_frame_move(&mut lifted.visual, away);
+    let left = (
+        with_drag(&window, |s| s.into.clone()),
+        lifted.visual.debug_bounds("drag-ghost-tile-face").is_some(),
+        lifted.visual.debug_bounds("drag-ghost-row-face").is_some(),
+    );
+    release_at_start(&mut lifted);
+    assert!(
+        over.tile_face,
+        "over the seventh slot the ghost shows its Top App face"
+    );
+    assert_eq!(
+        lit,
+        (Some(scene.folders[0].clone()), false),
+        "Kyrra lights with the row face"
+    );
+    assert_eq!(
+        left,
+        (None, false, true),
+        "leaving Kyrra within the same frame keeps the row face"
+    );
 }

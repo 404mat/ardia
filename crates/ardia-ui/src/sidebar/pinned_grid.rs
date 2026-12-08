@@ -155,6 +155,13 @@ pub struct GridFit {
     pub height: f32,
 }
 
+impl GridFit {
+    pub fn span(&self, count: usize) -> f32 {
+        let rows = count.div_ceil(self.columns.max(1)) as f32;
+        (rows * self.height + (rows - 1.0) * self.gap).max(0.0)
+    }
+}
+
 pub fn fitted_grid(count: usize, inner_width: f32, balanced: bool, scale: DeviceScale) -> GridFit {
     let (columns, width) = pin_grid(count, inner_width, balanced);
     let gap = sidebar::PINNED_TILE_GAP;
@@ -1269,7 +1276,7 @@ pub fn pinned_grid(
             !matches!(cell, TileCell::Folder { folder, .. } if Some(&folder.id) == dragged_folder.as_ref())
         })
         .collect();
-    let aimed = dragging.spot.is_some();
+    let aimed = dragging.spot.is_some() || dragging.into.is_some();
     let resting_gap = home
         .filter(|_| !aimed || !cells.is_empty())
         .map(|_| drag::resting_tile_gap(home, cells.len(), aimed));
