@@ -821,7 +821,7 @@ impl PlatformWindow for WindowsWindow {
                 unsafe {
                     let mut config = TASKDIALOGCONFIG::default();
                     config.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as _;
-                    config.hwndParent = handle;
+                    config.hwndParent = handle.unwrap_or_default();
                     config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
                     let title;
                     let main_icon;

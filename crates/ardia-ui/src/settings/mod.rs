@@ -944,10 +944,8 @@ impl SettingsWindowView {
         });
         let host = self.host.clone();
         cx.spawn_in(window, async move |_, _| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(folder) = paths.into_iter().next() else {
+            let Some(folder) = crate::file_prompt::chosen_path(paths, "downloads folder").await
+            else {
                 return;
             };
             host.set_download_settings(targets, Some(folder.to_string_lossy().into_owned()), None);

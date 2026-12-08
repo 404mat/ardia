@@ -330,12 +330,8 @@ impl Shell {
                     let coordinator = self.coordinator.clone();
                     self.coordinator
                         .spawn_under(crate::counted::token(), async move {
-                            let folder = paths
+                            let folder = ardia_ui::file_prompt::chosen_path(paths, "sync folder")
                                 .await
-                                .ok()
-                                .and_then(Result::ok)
-                                .flatten()
-                                .and_then(|mut paths| (paths.len() == 1).then(|| paths.remove(0)))
                                 .and_then(|path| path.into_os_string().into_string().ok());
                             coordinator.answer_sync_picker(id, folder);
                         });

@@ -577,10 +577,7 @@ impl ImportWindowView {
             prompt: None,
         });
         cx.spawn_in(window, async move |view, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+            let Some(path) = crate::file_prompt::chosen_path(paths, "Safari export").await else {
                 return;
             };
             let _ = view.update(cx, |view, cx| {
@@ -600,10 +597,7 @@ impl ImportWindowView {
         });
         let target = self.target.clone();
         cx.spawn_in(window, async move |view, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+            let Some(path) = crate::file_prompt::chosen_path(paths, "bookmarks file").await else {
                 return;
             };
             let name = path
