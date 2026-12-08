@@ -25,7 +25,7 @@ use crate::primitives::glass::{GlassState, grouped_control_glass, pinned_grid_gl
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::theme_bridge::hsla;
 use crate::primitives::unread::tile_unread;
-use crate::sidebar::drag::{self, DragKind, DropContext, Ghost, GridTarget};
+use crate::sidebar::drag::{self, DragKind, DropContext, Ghost, GridPlace, GridTarget};
 use crate::sidebar::drag_motion;
 use crate::sidebar::folders::{self, TileCell};
 use crate::sidebar::hover_card;
@@ -1239,7 +1239,7 @@ pub fn pinned_grid(
     profile: &ProfileId,
     tiles: &[Arc<Tab>],
     inner_width: f32,
-    floor: f32,
+    place: GridPlace,
 ) -> AnyElement {
     let glass_group = pinned_grid_glass_group(profile.as_str());
     let balanced = c.state.settings.balanced_top_apps;
@@ -1312,7 +1312,7 @@ pub fn pinned_grid(
         folders: c.state.settings.top_app_folders,
         can_folder,
         current: drops.current,
-        floor,
+        place,
     };
     let drop_ctx = drops.clone();
     if cells.is_empty() && gap_at.is_none() {

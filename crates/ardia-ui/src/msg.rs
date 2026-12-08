@@ -487,6 +487,16 @@ impl Emit {
         Emit(Rc::new(|_, _, _| {}))
     }
 
+    #[cfg(test)]
+    pub fn recording() -> (Self, Rc<std::cell::RefCell<Vec<Msg>>>) {
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = Rc::clone(&sent);
+        (
+            Emit(Rc::new(move |msg, _, _| sink.borrow_mut().push(msg))),
+            sent,
+        )
+    }
+
     pub fn send(&self, msg: Msg, window: &mut Window, cx: &mut App) {
         (self.0)(msg, window, cx);
     }
