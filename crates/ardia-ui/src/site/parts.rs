@@ -392,7 +392,7 @@ pub struct PanelRow {
     pub on_click: Option<Click>,
     pub disabled: bool,
     pub destructive: bool,
-    pub selected: bool,
+    pub selected: Option<bool>,
     pub tooltip: Option<SharedString>,
     pub double_click: Option<Click>,
     pub glass_backing: GlassBacking,
@@ -411,7 +411,7 @@ impl PanelRow {
             on_click: None,
             disabled: false,
             destructive: false,
-            selected: false,
+            selected: None,
             tooltip: None,
             double_click: None,
             glass_backing: GlassBacking::Native,
@@ -464,7 +464,7 @@ impl PanelRow {
     }
 
     pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
+        self.selected = Some(selected);
         self
     }
 
@@ -507,9 +507,12 @@ impl PanelRow {
         let click = self.on_click.filter(|_| pressable);
         div()
             .id(ElementId::Name(self.id))
-            .when(pressable, |this| {
+            .when(pressable && self.selected.is_none(), |this| {
                 this.a11y_button(self.title.clone())
-                    .aria_selected(self.selected)
+            })
+            .when_some(self.selected, |this, selected| {
+                this.a11y(Role::ListBoxOption, self.title.clone())
+                    .aria_selected(selected)
             })
             .debug_selector(move || selector)
             .min_h(px(panel::ROW_HEIGHT))
@@ -521,7 +524,7 @@ impl PanelRow {
             .items_center()
             .gap(px(panel::ICON_GAP))
             .when(self.disabled, |this| this.opacity(UNAVAILABLE_OPACITY))
-            .when(self.selected, |this| this.bg(p.row_selected))
+            .when(self.selected == Some(true), |this| this.bg(p.row_selected))
             .when(pressable && c.look.glass, |this| {
                 this.cursor_pointer()
                     .relative()

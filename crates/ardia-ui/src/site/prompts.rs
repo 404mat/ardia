@@ -11,6 +11,7 @@ use gpui::{
 
 use crate::icon_picker::symbols::SymbolWeight;
 use crate::msg::Msg;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{TextButton, TextLook, spinner};
 use crate::primitives::tokens::{line_height, type_size};
 use crate::scale::px;
@@ -912,6 +913,7 @@ pub fn device_chooser(
         vec![
             div()
                 .id("device-options")
+                .a11y(Role::ListBox, "Devices")
                 .max_h(px(200.))
                 .mx(px(-panel::INSET))
                 .overflow_y_scroll()
