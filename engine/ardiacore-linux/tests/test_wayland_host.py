@@ -353,5 +353,24 @@ class WaylandHostTests(unittest.TestCase):
             output = compile_and_run(self, 'wayland-fullscreen', [source])
             self.assertEqual(output, 'ok\n')
 
+    def test_hosted_subsurface_keyboard_and_text_input_focus_route_through_host(self):
+        text = PATCH.read_text()
+        hosted_cc = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc')
+        self.assertIn('g_keyboard_entered_surface = entered_surface;', hosted_cc)
+        self.assertIn('g_text_input_entered_surface = entered_surface;', hosted_cc)
+        self.assertIn('g_keyboard_entered_surface == entered_surface', hosted_cc)
+        self.assertIn('g_text_input_entered_surface == entered_surface', hosted_cc)
+        self.assertIn('void WaylandHostedWindow::OnHostedKeyboardFocus(', hosted_cc)
+        self.assertIn('void WaylandHostedWindow::OnHostedTextInputFocus(', hosted_cc)
+        self.assertEqual(hosted_cc.count('(!host && !entered_surface) ||'), 2)
+
+        keyboard = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_keyboard.cc')
+        self.assertEqual(keyboard.count('WaylandHostedWindow::OnHostedKeyboardFocus('), 3)
+        self.assertIn('.hosted_surface = is_hosted,', keyboard)
+
+        text_input = added_lines(text, 'ui/ozone/platform/wayland/host/zwp_text_input_v3.cc')
+        self.assertEqual(text_input.count('WaylandHostedWindow::OnHostedTextInputFocus('), 2)
+
+
 if __name__ == '__main__':
     unittest.main()

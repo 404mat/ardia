@@ -440,7 +440,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,596 @@
+@@ -0,0 +1,654 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -490,7 +490,9 @@ new file mode 100644
 +  return *decisions;
 +}
 +wl_surface* g_keyboard_host = nullptr;
++wl_surface* g_keyboard_entered_surface = nullptr;
 +wl_surface* g_text_input_host = nullptr;
++wl_surface* g_text_input_entered_surface = nullptr;
 +
 +WaylandHostedWindow* KeyboardTargetFor(WaylandConnection* connection,
 +                                       wl_surface* host) {
@@ -504,6 +506,76 @@ new file mode 100644
 +    }
 +  }
 +  return nullptr;
++}
++
++void SetHostKeyboardFocus(WaylandConnection* connection,
++                          wl_surface* host,
++                          wl_surface* entered_surface,
++                          bool focused) {
++  WaylandWindowManager* manager = connection->window_manager();
++  if (focused) {
++    if (!host) {
++      return;
++    }
++    g_keyboard_host = host;
++    g_keyboard_entered_surface = entered_surface;
++    if (WaylandHostedWindow* target = KeyboardTargetFor(connection, host)) {
++      manager->SetKeyboardFocusedWindow(target);
++    } else if (WaylandWindow* current =
++                   manager->GetCurrentKeyboardFocusedWindow();
++               current && current->AsWaylandHostedWindow()) {
++      manager->SetKeyboardFocusedWindow(nullptr);
++    }
++    return;
++  }
++  const bool matches =
++      (!host && !entered_surface) ||
++      (entered_surface && g_keyboard_entered_surface == entered_surface) ||
++      (host && g_keyboard_host == host);
++  if (!matches) {
++    return;
++  }
++  g_keyboard_host = nullptr;
++  g_keyboard_entered_surface = nullptr;
++  WaylandWindow* focused_window = manager->GetCurrentKeyboardFocusedWindow();
++  if (focused_window && focused_window->AsWaylandHostedWindow()) {
++    manager->SetKeyboardFocusedWindow(nullptr);
++  }
++}
++
++void SetHostTextInputFocus(WaylandConnection* connection,
++                           wl_surface* host,
++                           wl_surface* entered_surface,
++                           bool focused) {
++  WaylandWindowManager* manager = connection->window_manager();
++  if (focused) {
++    if (!host) {
++      return;
++    }
++    g_text_input_host = host;
++    g_text_input_entered_surface = entered_surface;
++    if (WaylandHostedWindow* target = KeyboardTargetFor(connection, host)) {
++      manager->SetTextInputFocusedWindow(target);
++    } else if (WaylandWindow* current =
++                   manager->GetCurrentTextInputFocusedWindow();
++               current && current->AsWaylandHostedWindow()) {
++      manager->SetTextInputFocusedWindow(nullptr);
++    }
++    return;
++  }
++  const bool matches =
++      (!host && !entered_surface) ||
++      (entered_surface && g_text_input_entered_surface == entered_surface) ||
++      (host && g_text_input_host == host);
++  if (!matches) {
++    return;
++  }
++  g_text_input_host = nullptr;
++  g_text_input_entered_surface = nullptr;
++  WaylandWindow* focused_window = manager->GetCurrentTextInputFocusedWindow();
++  if (focused_window && focused_window->AsWaylandHostedWindow()) {
++    manager->SetTextInputFocusedWindow(nullptr);
++  }
 +}
 +
 +bool IsPress(const Event& event) {
@@ -536,44 +608,30 @@ new file mode 100644
 +void WaylandHostedWindow::OnForeignKeyboardFocus(WaylandConnection* connection,
 +                                                 wl_surface* surface,
 +                                                 bool focused) {
-+  WaylandWindowManager* manager = connection->window_manager();
-+  if (focused) {
-+    g_keyboard_host = surface;
-+    if (WaylandHostedWindow* target = KeyboardTargetFor(connection, surface)) {
-+      manager->SetKeyboardFocusedWindow(target);
-+    }
-+    return;
-+  }
-+  if (g_keyboard_host != surface) {
-+    return;
-+  }
-+  g_keyboard_host = nullptr;
-+  WaylandWindow* focused_window = manager->GetCurrentKeyboardFocusedWindow();
-+  if (focused_window && focused_window->AsWaylandHostedWindow()) {
-+    manager->SetKeyboardFocusedWindow(nullptr);
-+  }
++  SetHostKeyboardFocus(connection, surface, surface, focused);
++}
++
++void WaylandHostedWindow::OnHostedKeyboardFocus(WaylandConnection* connection,
++                                                WaylandHostedWindow* hosted,
++                                                wl_surface* surface,
++                                                bool focused) {
++  SetHostKeyboardFocus(connection, hosted ? hosted->host_surface() : nullptr,
++                       surface, focused);
 +}
 +
 +void WaylandHostedWindow::OnForeignTextInputFocus(
 +    WaylandConnection* connection,
 +    wl_surface* surface,
 +    bool focused) {
-+  WaylandWindowManager* manager = connection->window_manager();
-+  if (focused) {
-+    g_text_input_host = surface;
-+    if (WaylandHostedWindow* target = KeyboardTargetFor(connection, surface)) {
-+      manager->SetTextInputFocusedWindow(target);
-+    }
-+    return;
-+  }
-+  if (g_text_input_host != surface) {
-+    return;
-+  }
-+  g_text_input_host = nullptr;
-+  WaylandWindow* focused_window = manager->GetCurrentTextInputFocusedWindow();
-+  if (focused_window && focused_window->AsWaylandHostedWindow()) {
-+    manager->SetTextInputFocusedWindow(nullptr);
-+  }
++  SetHostTextInputFocus(connection, surface, surface, focused);
++}
++
++void WaylandHostedWindow::OnHostedTextInputFocus(WaylandConnection* connection,
++                                                 WaylandHostedWindow* hosted,
++                                                 wl_surface* surface,
++                                                 bool focused) {
++  SetHostTextInputFocus(connection, hosted ? hosted->host_surface() : nullptr,
++                        surface, focused);
 +}
 +
 +void WaylandHostedWindow::AttachToHost(wl_surface* host_surface,
@@ -1039,7 +1097,7 @@ new file mode 100644
 +}
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.h
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,149 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1081,9 +1139,17 @@ new file mode 100644
 +  static void OnForeignKeyboardFocus(WaylandConnection* connection,
 +                                     wl_surface* surface,
 +                                     bool focused);
++  static void OnHostedKeyboardFocus(WaylandConnection* connection,
++                                    WaylandHostedWindow* hosted,
++                                    wl_surface* surface,
++                                    bool focused);
 +  static void OnForeignTextInputFocus(WaylandConnection* connection,
 +                                      wl_surface* surface,
 +                                      bool focused);
++  static void OnHostedTextInputFocus(WaylandConnection* connection,
++                                     WaylandHostedWindow* hosted,
++                                     wl_surface* surface,
++                                     bool focused);
 +
 +  void AttachToHost(wl_surface* host_surface,
 +                    xdg_surface* host_xdg_surface,
@@ -1213,7 +1279,7 @@ new file mode 100644
  #include "ui/ozone/public/platform_keyboard_hook.h"
  
  #if BUILDFLAG(USE_XKBCOMMON)
-@@ -43,6 +49,95 @@
+@@ -43,6 +49,96 @@
  namespace ui {
  
  namespace {
@@ -1226,6 +1292,7 @@ new file mode 100644
 +  base::WeakPtr<WaylandWindow> target;
 +  bool had_target = false;
 +  bool follows_focus = false;
++  bool hosted_surface = false;
 +  base::WeakPtr<WaylandWindow> focus_window;
 +  uintptr_t foreign_surface = 0;
 +  uint32_t serial = 0;
@@ -1309,7 +1376,7 @@ new file mode 100644
  
  bool IsModifierKey(int key) {
    auto dom_code = KeycodeConverter::EvdevCodeToDomCode(key);
-@@ -171,6 +266,7 @@
+@@ -171,6 +267,7 @@
  }
  
  WaylandKeyboard::~WaylandKeyboard() {
@@ -1317,7 +1384,7 @@ new file mode 100644
    // Reset keyboard modifiers on destruction.
    delegate_->OnKeyboardModifiersChanged(0);
  }
-@@ -274,9 +370,24 @@
+@@ -274,9 +371,31 @@
                                wl_surface* surface,
                                wl_array* keys) {
    // wl_surface might have been destroyed by this time.
@@ -1326,51 +1393,67 @@ new file mode 100644
 +  auto* self = static_cast<WaylandKeyboard*>(data);
 +  if (ArdiaHolds(self)) {
 +    WaylandWindow* window = wl::RootWindowFromWlSurface(surface);
++    const bool is_hosted = window && window->AsWaylandHostedWindow();
 +    ArdiaHeldEvents().push_back(ArdiaHeldEvent{
 +        .kind = ArdiaHeldKind::kEnter,
 +        .keyboard = self,
++        .hosted_surface = is_hosted,
 +        .focus_window =
 +            window ? window->AsWeakPtr() : base::WeakPtr<WaylandWindow>(),
 +        .foreign_surface =
-+            window ? 0u : reinterpret_cast<uintptr_t>(surface),
++            (window && !is_hosted) ? 0u : reinterpret_cast<uintptr_t>(surface),
 +        .serial = serial});
 +    return;
 +  }
 +  if (auto* window = wl::RootWindowFromWlSurface(surface)) {
-     self->delegate_->OnKeyboardFocusChanged(window, /*focused=*/true);
+-    self->delegate_->OnKeyboardFocusChanged(window, /*focused=*/true);
++    if (auto* hosted = window->AsWaylandHostedWindow()) {
++      WaylandHostedWindow::OnHostedKeyboardFocus(self->connection_, hosted,
++                                                 surface, true);
++    } else {
++      self->delegate_->OnKeyboardFocusChanged(window, /*focused=*/true);
++    }
 +  } else if (surface) {
 +    WaylandHostedWindow::OnForeignKeyboardFocus(self->connection_, surface,
 +                                                true);
    }
  }
  
-@@ -287,8 +398,24 @@
+@@ -287,8 +406,31 @@
                                wl_surface* surface) {
    // wl_surface might have been destroyed by this time.
    auto* self = static_cast<WaylandKeyboard*>(data);
 -  if (auto* window = wl::RootWindowFromWlSurface(surface))
 +  if (ArdiaHolds(self)) {
 +    WaylandWindow* window = wl::RootWindowFromWlSurface(surface);
++    const bool is_hosted = window && window->AsWaylandHostedWindow();
 +    ArdiaHeldEvents().push_back(ArdiaHeldEvent{
 +        .kind = ArdiaHeldKind::kLeave,
 +        .keyboard = self,
++        .hosted_surface = is_hosted,
 +        .focus_window =
 +            window ? window->AsWeakPtr() : base::WeakPtr<WaylandWindow>(),
 +        .foreign_surface =
-+            window ? 0u : reinterpret_cast<uintptr_t>(surface),
++            (window && !is_hosted) ? 0u : reinterpret_cast<uintptr_t>(surface),
 +        .serial = serial});
 +    return;
 +  }
 +  if (auto* window = wl::RootWindowFromWlSurface(surface)) {
-     self->delegate_->OnKeyboardFocusChanged(window, /*focused=*/false);
-+  } else if (surface) {
+-    self->delegate_->OnKeyboardFocusChanged(window, /*focused=*/false);
++    if (auto* hosted = window->AsWaylandHostedWindow()) {
++      WaylandHostedWindow::OnHostedKeyboardFocus(self->connection_, hosted,
++                                                 surface, false);
++    } else {
++      self->delegate_->OnKeyboardFocusChanged(window, /*focused=*/false);
++    }
++  } else {
 +    WaylandHostedWindow::OnForeignKeyboardFocus(self->connection_, surface,
 +                                                false);
 +  }
  
    // Upon window focus lose, reset modifier state.
    self->delegate_->OnKeyboardModifiersChanged(0);
-@@ -305,6 +432,97 @@
+@@ -305,6 +447,103 @@
                              uint32_t state) {
    auto* self = static_cast<WaylandKeyboard*>(data);
    DCHECK(self);
@@ -1397,9 +1480,15 @@ new file mode 100644
 +        case ArdiaHeldKind::kEnter:
 +        case ArdiaHeldKind::kLeave: {
 +          const bool focused = event.kind == ArdiaHeldKind::kEnter;
-+          if (WaylandWindow* window = event.focus_window.get()) {
++          if (event.hosted_surface) {
++            WaylandWindow* window = event.focus_window.get();
++            WaylandHostedWindow::OnHostedKeyboardFocus(
++                keyboard->connection_,
++                window ? window->AsWaylandHostedWindow() : nullptr,
++                reinterpret_cast<wl_surface*>(event.foreign_surface), focused);
++          } else if (WaylandWindow* window = event.focus_window.get()) {
 +            keyboard->delegate_->OnKeyboardFocusChanged(window, focused);
-+          } else if (event.foreign_surface) {
++          } else {
 +            WaylandHostedWindow::OnForeignKeyboardFocus(
 +                keyboard->connection_,
 +                reinterpret_cast<wl_surface*>(event.foreign_surface), focused);
@@ -1468,7 +1557,7 @@ new file mode 100644
    self->ProcessKey(serial, time, key, state, KeyEventKind::kKey);
  }
  
-@@ -319,6 +537,17 @@
+@@ -319,6 +558,17 @@
  #if BUILDFLAG(USE_XKBCOMMON)
    auto* self = static_cast<WaylandKeyboard*>(data);
    DCHECK(self);
@@ -1697,24 +1786,39 @@ new file mode 100644
  #include "ui/ozone/platform/wayland/host/wayland_seat.h"
  #include "ui/ozone/platform/wayland/host/wayland_window.h"
  
-@@ -402,6 +403,9 @@
+@@ -402,6 +403,14 @@
    auto* self = static_cast<ZwpTextInputV3Impl*>(data);
    if (auto* window = wl::RootWindowFromWlSurface(surface)) {
-     self->connection_->window_manager()->SetTextInputFocusedWindow(window);
+-    self->connection_->window_manager()->SetTextInputFocusedWindow(window);
++    if (auto* hosted = window->AsWaylandHostedWindow()) {
++      WaylandHostedWindow::OnHostedTextInputFocus(self->connection_, hosted,
++                                                  surface, true);
++    } else {
++      self->connection_->window_manager()->SetTextInputFocusedWindow(window);
++    }
 +  } else if (surface) {
 +    WaylandHostedWindow::OnForeignTextInputFocus(self->connection_, surface,
 +                                                 true);
    }
  }
  
-@@ -409,6 +413,11 @@
+@@ -409,6 +418,20 @@
                                   struct zwp_text_input_v3* text_input,
                                   struct wl_surface* surface) {
    auto* self = static_cast<ZwpTextInputV3Impl*>(data);
-+  if (surface && !wl::IsChromiumProxy(surface)) {
++  if (auto* window = wl::RootWindowFromWlSurface(surface)) {
++    if (auto* hosted = window->AsWaylandHostedWindow()) {
++      WaylandHostedWindow::OnHostedTextInputFocus(self->connection_, hosted,
++                                                  surface, false);
++      return;
++    }
++  } else if (surface) {
 +    WaylandHostedWindow::OnForeignTextInputFocus(self->connection_, surface,
 +                                                 false);
 +    return;
++  } else {
++    WaylandHostedWindow::OnForeignTextInputFocus(self->connection_, nullptr,
++                                                 false);
 +  }
    self->connection_->window_manager()->SetTextInputFocusedWindow(nullptr);
  }
