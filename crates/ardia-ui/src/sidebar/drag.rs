@@ -3513,7 +3513,7 @@ impl GridTarget {
         let (gap, held) = with_drag(&self.window, |s| {
             let gap = match (&s.spot, s.over_tiles) {
                 (Some(DropSpot::Tile(g) | DropSpot::Folder(_, g)), true) => *g,
-                _ => self.home.unwrap_or(self.cells).min(self.cells),
+                _ => resting_tile_gap(self.home, self.cells, s.spot.is_some()),
             };
             (
                 gap,
@@ -3574,6 +3574,10 @@ impl GridTarget {
         };
         set_spot(&self.window, Some(spot), true, win);
     }
+}
+
+pub fn resting_tile_gap(home: Option<usize>, cells: usize, aimed: bool) -> usize {
+    home.filter(|_| !aimed).unwrap_or(cells).min(cells)
 }
 
 pub fn tile_gap_index(c: &Chrome) -> Option<usize> {

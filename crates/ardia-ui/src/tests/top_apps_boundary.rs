@@ -7,8 +7,8 @@ use gpui::{
     Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
 };
 
-use super::support::{Browser, tab_row};
-use crate::sidebar::drag::with_drag;
+use super::support::{Browser, tab_row, tab_row_selector};
+use crate::sidebar::drag::{DropSpot, with_drag};
 
 const FRAME: Duration = Duration::from_millis(16);
 const FOLDERS: [&str; 3] = ["Kyrra", "Github", "trips"];
@@ -19,6 +19,7 @@ struct Scene {
     folders: Vec<GroupId>,
     names: HashMap<GroupId, &'static str>,
     dragged: TabId,
+    today: Vec<TabId>,
 }
 
 fn scene(cx: &mut TestAppContext, tiles: usize, balanced: bool) -> Scene {
@@ -95,6 +96,7 @@ fn scene(cx: &mut TestAppContext, tiles: usize, balanced: bool) -> Scene {
         folders,
         names,
         dragged: today[1].clone(),
+        today,
     }
 }
 
@@ -690,5 +692,214 @@ fn a_top_app_held_over_a_collapsed_pinned_folder_keeps_its_row_face(cx: &mut Tes
     assert!(
         faces.iter().all(|(.., tile_face)| !tile_face),
         "the pill keeps its row face while trips is lit: {faces:?}"
+    );
+}
+
+fn tile_bounds(scene: &Scene, cx: &mut TestAppContext, index: usize) -> Bounds<Pixels> {
+    let selector: &'static str =
+        Box::leak(format!("tile:{}", scene.tiles[index].as_str()).into_boxed_str());
+    scene.browser.bounds(cx, selector).expect("a Top App tile")
+}
+
+fn assert_solo_last_row(scene: &Scene, cx: &mut TestAppContext) {
+    let row_above = tile_bounds(scene, cx, 3).top();
+    assert_eq!(tile_bounds(scene, cx, 5).top(), row_above);
+    assert!(
+        tile_bounds(scene, cx, 6).top() > row_above,
+        "the seventh Top App sits alone in the last row"
+    );
+}
+
+struct TileDrag {
+    visual: VisualTestContext,
+    from: Point<Pixels>,
+}
+
+fn lift_tile(scene: &Scene, cx: &mut TestAppContext, index: usize) -> TileDrag {
+    let from = tile_bounds(scene, cx, index).center();
+    let mut visual = VisualTestContext::from_window(scene.browser.handle.into(), cx);
+    crate::sidebar::motion_clock::step_by_hand();
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    move_to(&mut visual, from + point(px(0.), px(12.)));
+    TileDrag { visual, from }
+}
+
+fn hold(visual: &mut VisualTestContext, at: Point<Pixels>) {
+    for _ in 0..30 {
+        move_to(visual, at);
+    }
+}
+
+fn drop_at(visual: &mut VisualTestContext, at: Point<Pixels>) {
+    visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_top_app_dragged_out_of_a_solo_last_row_opens_the_row_gap_under_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 7, false);
+    assert_solo_last_row(&scene, cx);
+    let window = scene.browser.window.as_str().to_owned();
+    let resting_grid = scene
+        .browser
+        .bounds(cx, "pinned-grid")
+        .expect("the Top Apps grid");
+    let row = tab_row(&scene.browser, cx, &scene.today[2]);
+    let mut drag = lift_tile(&scene, cx, 6);
+    let at = point(drag.from.x, row.top() + px(4.));
+    walk(&mut drag.visual, drag.from + point(px(0.), px(12.)), at);
+    hold(&mut drag.visual, at);
+    let spot = with_drag(&window, |s| s.spot.clone());
+    let grid = drag.visual.debug_bounds("pinned-grid");
+    let Some(DropSpot::BeforeRow(target)) = spot.clone() else {
+        panic!("the gap opens between list rows, not {spot:?}");
+    };
+    let drawn = drag
+        .visual
+        .debug_bounds(tab_row_selector(&target))
+        .expect("the row below the gap while dragging");
+    drop_at(&mut drag.visual, at);
+    let m = crate::sidebar::drag_motion::Metrics::now();
+    let seen = format!(
+        "pointer {at:?}, spot {spot:?}, row below the gap drawn at {drawn:?}, grid {grid:?} (resting {resting_grid:?})"
+    );
+    assert_eq!(
+        grid.map(|g| g.size.height),
+        Some(resting_grid.size.height),
+        "the grid keeps its rows while the Top App is out: {seen}"
+    );
+    assert!(
+        drawn.top() - px(m.pitch) <= at.y && at.y <= drawn.top() + px(m.height / 2.0),
+        "the gap is drawn at the pointer, not a Top App row away: {seen}"
+    );
+    let state = scene.browser.state();
+    let order = state
+        .window(window.as_str())
+        .map(|w| w.tab_ids.clone())
+        .unwrap_or_default();
+    let landed = order.iter().position(|id| *id == scene.tiles[6]);
+    let after = order.iter().position(|id| *id == target);
+    assert_eq!(
+        state
+            .tab(scene.tiles[6].as_str())
+            .and_then(|t| t.pin.clone()),
+        None,
+        "the Top App lands in the list"
+    );
+    assert_eq!(
+        landed.map(|i| i + 1),
+        after,
+        "the Top App lands right above the row below the gap: {order:?}"
+    );
+}
+
+#[gpui::test]
+fn a_top_app_dragged_out_of_a_solo_last_row_lights_the_folder_under_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 7, false);
+    assert_solo_last_row(&scene, cx);
+    let window = scene.browser.window.as_str().to_owned();
+    let github = header_top(&scene.browser, &scene.folders[1]);
+    let trips = header_top(&scene.browser, &scene.folders[2]);
+    let header = (ardia_theme::layout::sidebar::GROUP_BORDER
+        + ardia_theme::layout::sidebar::row_height())
+        * crate::scale::current();
+    let mut drag = lift_tile(&scene, cx, 6);
+    let x = drag.from.x;
+    let below = point(x, px(trips + 80.0));
+    let centre = point(x, px(github + header / 2.0));
+    walk(&mut drag.visual, drag.from + point(px(0.), px(12.)), below);
+    walk(&mut drag.visual, below, centre);
+    hold(&mut drag.visual, centre);
+    let into = crate::sidebar::drag::snapshot_into(&window);
+    let drawn = header_top(&scene.browser, &scene.folders[1]);
+    let grid = drag.visual.debug_bounds("pinned-grid");
+    drop_at(&mut drag.visual, centre);
+    let seen = format!(
+        "pointer {centre:?}, lit {:?}, Github drawn at {drawn:.1} (resting {github:.1}), grid {grid:?}",
+        into.as_ref().and_then(|g| scene.names.get(g))
+    );
+    assert_eq!(
+        into.as_ref(),
+        Some(&scene.folders[1]),
+        "Github lights: {seen}"
+    );
+    assert!(
+        drawn <= f32::from(centre.y) && f32::from(centre.y) <= drawn + header,
+        "the lit folder is drawn under the pointer: {seen}"
+    );
+    assert_eq!(
+        scene
+            .browser
+            .state()
+            .group_of(scene.tiles[6].as_str())
+            .map(|g| g.id.clone()),
+        Some(scene.folders[1].clone()),
+        "the Top App drops into Github: {seen}"
+    );
+}
+
+#[gpui::test]
+fn a_top_app_brought_back_onto_the_spare_slot_lands_there_not_in_the_folder_above(
+    cx: &mut TestAppContext,
+) {
+    let scene = scene(cx, 5, false);
+    scene.browser.act(
+        cx,
+        Action::AddToTileFolder {
+            tabs: vec![scene.tiles[4].clone()],
+            onto: scene.tiles[3].clone(),
+            before: None,
+        },
+    );
+    scene.browser.redraw(cx);
+    scene.browser.settle_rows(cx);
+    let window = scene.browser.window.as_str().to_owned();
+    let first = tile_bounds(&scene, cx, 0);
+    let third = tile_bounds(&scene, cx, 2);
+    let grid = scene
+        .browser
+        .bounds(cx, "pinned-grid")
+        .expect("the Top Apps grid");
+    assert!(
+        third.top() == first.top() && grid.bottom() > first.bottom() + first.size.height / 2.0,
+        "three Top Apps fill the first row and the folder sits alone below: grid {grid:?}"
+    );
+    let spare = point(first.center().x, grid.bottom() - first.size.height / 2.0);
+    let list = tab_row(&scene.browser, cx, &scene.today[2]).center();
+    let mut drag = lift_tile(&scene, cx, 0);
+    let below = point(spare.x, list.y);
+    walk(&mut drag.visual, drag.from + point(px(0.), px(12.)), below);
+    hold(&mut drag.visual, below);
+    walk(&mut drag.visual, below, spare);
+    hold(&mut drag.visual, spare);
+    let (spot, over) = with_drag(&window, |s| (s.spot.clone(), s.over_tiles));
+    let shown = drag.visual.debug_bounds("pinned-grid");
+    drop_at(&mut drag.visual, spare);
+    let seen = format!("pointer {spare:?}, spot {spot:?}, over {over}, grid {shown:?}");
+    assert!(over, "the spare slot targets Top Apps: {seen}");
+    assert_eq!(
+        spot,
+        Some(DropSpot::Tile(3)),
+        "the spare slot is the gap at the end of the grid: {seen}"
+    );
+    let state = scene.browser.state();
+    assert_eq!(
+        state
+            .tab(scene.tiles[0].as_str())
+            .and_then(|t| t.pin.clone()),
+        Some(TabPin::TILE),
+        "the Top App stays a Top App outside the folder: {seen}"
+    );
+    let order = tile_order(&scene);
+    assert_eq!(
+        order.iter().position(|id| *id == scene.tiles[0]),
+        Some(order.len() - 1),
+        "the Top App lands in the spare slot at the end: {order:?}"
     );
 }
