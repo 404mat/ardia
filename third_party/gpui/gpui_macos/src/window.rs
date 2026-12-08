@@ -3170,7 +3170,8 @@ impl PlatformWindow for MacWindow {
     }
 
     fn start_window_move(&self) {
-        crate::fast::composition::start_window_move(&self.0);
+        let press = self.0.lock().last_left_mouse_down_event.clone();
+        crate::fast::composition::start_window_move(&self.0, press);
     }
 
     fn can_start_external_drag(&self) -> bool {
