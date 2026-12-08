@@ -25,7 +25,6 @@ import {
   setBlockersOn,
   shareCurrentPage,
   shareOffersPrint,
-  shareOverPageMenu,
   showFind,
   showReader,
   resetZoom,
@@ -82,9 +81,9 @@ function MenuScroll({ scrollRef, showing, ...props }: ScrollViewProps & { scroll
 
 export type MenuEdges = { top: number; bottom: number };
 
-type PageMenuWordsProps = { tabId: string; model: MenuModel; onTranslate: () => void; systemSheet?: boolean; scrollRef?: RefObject<ScrollViewInstance | null>; onContentHeight?: (height: number) => void; showing?: number; edges?: MenuEdges };
+type PageMenuWordsProps = { tabId: string; model: MenuModel; onTranslate: () => void; scrollRef?: RefObject<ScrollViewInstance | null>; onContentHeight?: (height: number) => void; showing?: number; edges?: MenuEdges };
 
-export function PageMenuWords({ tabId, model, onTranslate, systemSheet = false, scrollRef, onContentHeight, showing, edges }: PageMenuWordsProps) {
+export function PageMenuWords({ tabId, model, onTranslate, scrollRef, onContentHeight, showing, edges }: PageMenuWordsProps) {
   const large = useAccessibilityText();
   const devices = useSendTargets(tabId);
   const offersSummary = usePageSummariesEnabled() && canSummarizePages();
@@ -94,7 +93,7 @@ export function PageMenuWords({ tabId, model, onTranslate, systemSheet = false, 
     { icon: "docPlaintext", label: "Reader", enabled: model.tiles, onPress: showReader },
     { icon: "textMagnifyingglass", label: "Find on Page", enabled: model.find, onPress: showFind },
     { icon: iconRoles.copyLink, label: actionWords.copyLink, enabled: model.tiles, onPress: copyCurrentLink },
-    { icon: iconRoles.share, label: actionWords.share, enabled: model.tiles, onPress: systemSheet ? shareOverPageMenu : shareCurrentPage },
+    { icon: iconRoles.share, label: actionWords.share, enabled: model.tiles, onPress: shareCurrentPage },
   ];
   const { columns, measure } = useActionColumns(actions.map((action) => action.label));
   const square = columns === actions.length;
