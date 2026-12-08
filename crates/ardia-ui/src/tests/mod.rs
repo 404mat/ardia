@@ -118,6 +118,7 @@ mod space_colour;
 mod split_cases;
 mod split_pane_handle;
 mod split_pane_replace;
+mod split_zero_frame;
 mod strip_groups;
 mod strip_modes;
 mod strip_reveal;
