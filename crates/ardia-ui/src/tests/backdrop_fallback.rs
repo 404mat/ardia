@@ -25,6 +25,10 @@ const GREEN: Rgba = Rgba {
 };
 
 fn green_space(host: &MockUiHost, appearance: &str) {
+    grainy_green_space(host, appearance, 0.0);
+}
+
+fn grainy_green_space(host: &MockUiHost, appearance: &str, grain: f32) {
     host.dispatch(Action::UpdateSettings {
         patch: SettingsPatch::new()
             .set("appearance", appearance)
@@ -34,7 +38,7 @@ fn green_space(host: &MockUiHost, appearance: &str) {
     let green = serde_json::json!({"a": 1, "r": GREEN.r, "g": GREEN.g, "b": GREEN.b});
     let theme: Arc<ardia_theme::ProfileTheme> = Arc::new(
         serde_json::from_value(serde_json::json!({
-            "angle": 135, "grain": 0, "intensity": 1, "mode": appearance, "texture": "grain", "translucency": 0,
+            "angle": 135, "grain": grain, "intensity": 1, "mode": appearance, "texture": "grain", "translucency": 0,
             "stops": [
                 {"color": green, "x": 0.3, "y": 0.3},
                 {"color": green, "x": 0.7, "y": 0.7}
@@ -78,6 +82,7 @@ struct Painted {
     image: Option<Arc<gpui::RenderImage>>,
     lowest: Option<(Bounds<gpui::ScaledPixels>, bool)>,
     images: Vec<Bounds<gpui::ScaledPixels>>,
+    grain: Option<crate::window::backdrop_fallback::GrainKey>,
     frame: Bounds<gpui::Pixels>,
     scale: f32,
 }
@@ -113,6 +118,7 @@ fn painted<V: 'static + gpui::Render>(
                     .iter()
                     .map(|sprite| sprite.bounds)
                     .collect(),
+                grain: driver.fallback_grain().map(|(key, _)| key),
                 frame: Bounds::new(point(px(0.0), px(0.0)), window.viewport_size()),
                 scale: window.scale_factor(),
             }
@@ -407,4 +413,76 @@ fn settings_with_native_materials_paints_no_fallback(cx: &mut TestAppContext) {
     VisualTestContext::from_window(handle.into(), cx).set_composites_visual_effects(true);
     let painted = painted(handle, cx, settings_driver);
     assert_no_fallback(&painted, "Settings on macOS");
+}
+
+fn grain_tiles_painted(painted: &Painted, side: f32) -> usize {
+    painted
+        .images
+        .iter()
+        .filter(|bounds| {
+            (bounds.size.width.0 - side).abs() < 0.5 && (bounds.size.height.0 - side).abs() < 0.5
+        })
+        .count()
+}
+
+#[gpui::test]
+fn a_grainy_theme_tiles_its_grain_over_the_fallback_backdrop(cx: &mut TestAppContext) {
+    for appearance in ["light", "dark"] {
+        let browser = Browser::open_with(cx, |host| grainy_green_space(host, appearance, 0.8));
+        let painted = painted(browser.handle, cx, browser_driver);
+        let backdrop = assert_fallback_under_everything(&painted, "a grainy browser window");
+        assert!(backdrop.spec.grain_intensity > 0.0, "{appearance}");
+        let key = painted
+            .grain
+            .unwrap_or_else(|| panic!("a {appearance} grainy window rasterizes its grain"));
+        assert_eq!(key.dark, appearance == "dark");
+        assert_eq!(key.texture, ardia_theme::GrainTexture::Grain);
+        let points = key.texture.points();
+        let side = points * painted.scale;
+        assert!(
+            (key.side as f32 - side).abs() <= 0.5,
+            "the {appearance} grain tile is {} device pixels for {side}",
+            key.side
+        );
+        let frame = painted.frame;
+        let whole = (f32::from(frame.size.width) / points).floor()
+            * (f32::from(frame.size.height) / points).floor();
+        let tiles = grain_tiles_painted(&painted, side);
+        assert!(
+            tiles as f32 >= whole,
+            "the {appearance} grain repeats at {points}pt across the window ({tiles} of {whole} whole tiles)"
+        );
+        let full = painted.frame.scale(painted.scale);
+        assert!(
+            painted
+                .images
+                .iter()
+                .filter(|bounds| !near(**bounds, full))
+                .all(|bounds| bounds.size.width.0 <= side + 0.5
+                    && bounds.size.height.0 <= side + 0.5),
+            "the {appearance} grain is never stretched past one tile"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_theme_without_grain_paints_no_grain(cx: &mut TestAppContext) {
+    for appearance in ["light", "dark"] {
+        let browser = Browser::open_with(cx, |host| green_space(host, appearance));
+        let painted = painted(browser.handle, cx, browser_driver);
+        let backdrop = assert_fallback_under_everything(&painted, "a smooth browser window");
+        assert_eq!(backdrop.spec.grain_intensity, 0.0);
+        assert!(painted.grain.is_none(), "{appearance}");
+        let side = ardia_theme::grain::THEME_TILE_POINTS * painted.scale;
+        assert_eq!(grain_tiles_painted(&painted, side), 0, "{appearance}");
+    }
+}
+
+#[gpui::test]
+fn a_grainy_window_with_native_materials_leaves_the_grain_to_them(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| grainy_green_space(host, "dark", 0.8));
+    VisualTestContext::from_window(browser.handle.into(), cx).set_composites_visual_effects(true);
+    let painted = painted(browser.handle, cx, browser_driver);
+    assert_no_fallback(&painted, "a grainy browser window on macOS");
+    assert!(painted.grain.is_none());
 }
