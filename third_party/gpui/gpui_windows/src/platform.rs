@@ -854,6 +854,14 @@ impl Platform for WindowsPlatform {
         system_appearance().log_err().unwrap_or_default()
     }
 
+    fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
+        crate::window_frame::choose_chrome_appearance(appearance);
+        let system = system_appearance().log_err().unwrap_or_default();
+        for window in self.raw_window_handles.read().iter() {
+            configure_dwm_dark_mode(window.handle.as_raw(), system);
+        }
+    }
+
     fn open_url(&self, url: &str) {
         if url.is_empty() {
             return;
