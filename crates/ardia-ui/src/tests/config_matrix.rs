@@ -2334,6 +2334,53 @@ fn a_motion_case_never_runs_beside_an_earlier_cases_window_with_its_id(cx: &mut 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 }
 
+#[gpui::test]
+fn two_windows_opened_in_one_test_never_share_an_id(cx: &mut TestAppContext) {
+    let first = Browser::open(cx);
+    let second = Browser::open(cx);
+    assert_ne!(first.window, second.window);
+    assert_ne!(first.active(), second.active());
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+}
+
+#[gpui::test]
+fn a_command_bar_at_rest_is_not_replayed_when_an_earlier_probes_window_draws(
+    cx: &mut TestAppContext,
+) {
+    let config = Config::of(&[0; 9]);
+    let keys = entry_points()
+        .into_iter()
+        .find(|(command, _)| *command == Command::FocusCommandBar)
+        .expect("focusCommandBar has a shortcut")
+        .1;
+    let earlier = build(&config, Active::Shown, cx);
+    let later = build(&config, Active::Shown, cx);
+    let (first, second) = (&earlier.stage.browser, &later.stage.browser);
+    second.keys(cx, &keys);
+    for _ in 0..SETTLE {
+        step(cx);
+    }
+    let at_rest = look(second, cx, true);
+    assert!(
+        at_rest.chips.len() == CHIPS.len(),
+        "the command bar is open at rest: {:?}",
+        at_rest.chips
+    );
+    assert!(
+        glass_bands(&at_rest).is_empty(),
+        "{:?}",
+        glass_bands(&at_rest)
+    );
+    first.redraw(cx);
+    step(cx);
+    let after = look(second, cx, true);
+    assert!(
+        glass_bands(&after).is_empty(),
+        "an earlier window's draw replayed the command bar's opening: {:?}",
+        glass_bands(&after)
+    );
+}
+
 fn part_index(part: MatrixPart) -> usize {
     FAST_PARTS
         .iter()

@@ -404,6 +404,18 @@ pub struct MockUiHost {
     unlock_refused: Mutex<bool>,
 }
 
+thread_local! {
+    static HOSTS_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn next_launch_ids() -> IdGen {
+    let made = HOSTS_MADE.with(|made| {
+        made.set(made.get() + 1);
+        made.get()
+    });
+    IdGen::with_launch(format!("mock{made}"))
+}
+
 pub fn fresh_state() -> BrowserState {
     BrowserState::from_session(
         SessionData::fresh(LoadOptions::default()),
@@ -727,7 +739,7 @@ impl MockUiHost {
     pub fn fresh() -> Arc<Self> {
         Self::new(Arc::new(BrowserStore::in_memory(
             fresh_state(),
-            IdGen::with_launch("mock"),
+            next_launch_ids(),
         )))
     }
 
