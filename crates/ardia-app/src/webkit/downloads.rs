@@ -342,8 +342,10 @@ mod mac {
     }
 
     pub fn answer_waiting_destinations() {
-        DESTINATIONS_CLOSED.with(|closed| closed.set(true));
-        let parked = DESTINATIONS.with(|parked| std::mem::take(&mut *parked.borrow_mut()));
+        let _ = DESTINATIONS_CLOSED.try_with(|closed| closed.set(true));
+        let parked = DESTINATIONS
+            .try_with(|parked| std::mem::take(&mut *parked.borrow_mut()))
+            .unwrap_or_default();
         for (_, waiting) in parked {
             (waiting.accept)(None, false);
         }

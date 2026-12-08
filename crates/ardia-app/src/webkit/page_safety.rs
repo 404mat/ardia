@@ -421,7 +421,14 @@ fn ensure_pump() -> bool {
     })
 }
 
+fn pump_closed() -> bool {
+    pump_slot().lock().is_ok_and(|slot| slot.closed)
+}
+
 pub fn close_main_pump() {
+    if !pump_closed() {
+        history_queue().begin_capture();
+    }
     let closed = pump_slot().lock().ok().and_then(|mut slot| slot.close());
     let waiting: Vec<QueuedJob> = main_jobs()
         .lock()
@@ -434,6 +441,7 @@ pub fn close_main_pump() {
     }
     answer_parked_challenges();
     crate::webkit::downloads::answer_waiting_destinations();
+    drain_on_exit();
     drop(closed);
 }
 
@@ -516,7 +524,9 @@ fn take_challenge(id: u64) -> Option<ChallengeAnswer> {
 }
 
 fn answer_parked_challenges() {
-    let parked = CHALLENGES.with(|parked| std::mem::take(&mut *parked.borrow_mut()));
+    let parked = CHALLENGES
+        .try_with(|parked| std::mem::take(&mut *parked.borrow_mut()))
+        .unwrap_or_default();
     for (_, answer) in parked {
         let _counting = answer.enter();
         drop(answer.into_inner());
@@ -2243,14 +2253,19 @@ fn response_policy(response: &AnyObject, main: bool, can_show: bool) -> isize {
 }
 
 pub fn capture_history() {
+    if pump_closed() {
+        return;
+    }
     history_queue().begin_capture();
-    let delegates: Vec<Retained<PageDelegate>> = PAGES.with(|pages| {
-        pages
-            .borrow()
-            .values()
-            .map(|page| page.delegate.clone())
-            .collect()
-    });
+    let delegates: Vec<Retained<PageDelegate>> = PAGES
+        .try_with(|pages| {
+            pages
+                .borrow()
+                .values()
+                .map(|page| page.delegate.clone())
+                .collect()
+        })
+        .unwrap_or_default();
     for delegate in delegates {
         save_history_sync(&delegate);
     }
@@ -4677,5 +4692,13 @@ mod challenge_tests {
         assert!(!pending("wk-external-test-unbound"));
         assert!(pending("wk-external-test-replacement"));
         PENDING_EXTERNAL.with(|p| p.borrow_mut().remove("wk-external-test-replacement"));
+    }
+
+    #[test]
+    fn draining_webkit_state_off_the_main_thread_is_a_safe_noop() {
+        std::thread::spawn(drain_on_exit).join().unwrap();
+        assert_eq!(count(), 0);
+        assert_eq!(held_count(), 0);
+        assert_eq!(popup_decisions_waiting(), 0);
     }
 }

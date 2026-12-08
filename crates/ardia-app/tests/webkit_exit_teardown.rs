@@ -42,6 +42,7 @@ mod macos {
     const NOTHING_WAS_OBSERVED: i32 = 42;
     const NO_PAGE_VIEW: i32 = 43;
     const DOWNLOAD_NEVER_STREAMED: i32 = 44;
+    const PAGES_LEFT_AFTER_CLOSE: i32 = 45;
     const CHILD_DEADLINE: Duration = Duration::from_secs(120);
 
     struct Survivor {
@@ -62,15 +63,21 @@ mod macos {
     #[derive(Clone, Copy)]
     enum Scenario {
         Pages,
+        CloseMainPump,
         InFlightDownload,
     }
 
     impl Scenario {
-        const ALL: [Scenario; 2] = [Scenario::Pages, Scenario::InFlightDownload];
+        const ALL: [Scenario; 3] = [
+            Scenario::Pages,
+            Scenario::CloseMainPump,
+            Scenario::InFlightDownload,
+        ];
 
         fn name(self) -> &'static str {
             match self {
                 Scenario::Pages => "pages",
+                Scenario::CloseMainPump => "close-main-pump",
                 Scenario::InFlightDownload => "in-flight-download",
             }
         }
@@ -86,6 +93,9 @@ mod macos {
                 Scenario::Pages => {
                     "exit with open and retiring WebKit pages tears them down without live KVO observers"
                 }
+                Scenario::CloseMainPump => {
+                    "close_main_pump drains open, held, and retiring WebKit pages before exit"
+                }
                 Scenario::InFlightDownload => {
                     "exit with a WebKit download in flight drops its NSProgress KVO observer"
                 }
@@ -96,6 +106,9 @@ mod macos {
             match self {
                 Scenario::Pages => {
                     "exit with WebKit pages still open crashed (NSKVODeallocate during TLS teardown)"
+                }
+                Scenario::CloseMainPump => {
+                    "close_main_pump with open WebKit pages crashed during exit"
                 }
                 Scenario::InFlightDownload => {
                     "exit with a WebKit download in flight crashed (NSKVODeallocate during TLS teardown)"
@@ -281,6 +294,37 @@ mod macos {
         page::set_history_dir(Some(scratch.join("Chromium")));
         let survivors = match scenario {
             Scenario::Pages => page_survivors(),
+            Scenario::CloseMainPump => {
+                let mut survivors = match page_survivors() {
+                    Ok(survivors) => survivors,
+                    Err(status) => return status,
+                };
+                if let Some((_, web)) = page::hold_worker_window(PROFILE, "about:blank")
+                    && let Some(object) =
+                        weak_web(NativeViewHandle(Retained::as_ptr(&web).cast_mut().cast()))
+                {
+                    survivors.push(Survivor {
+                        object,
+                        key_path: PAGE_KEY_PATH,
+                    });
+                } else {
+                    return NO_PAGE_VIEW;
+                }
+                if !survivors.iter().all(Survivor::still_observed) {
+                    return NOTHING_WAS_OBSERVED;
+                }
+                page::close_main_pump();
+                if page::count() != 0
+                    || !page::retiring_tabs().is_empty()
+                    || page::held_count() != 0
+                    || page::popup_decisions_waiting() != 0
+                {
+                    return PAGES_LEFT_AFTER_CLOSE;
+                }
+                SURVIVORS.store(Box::into_raw(Box::new(survivors)), Ordering::Release);
+                unsafe { atexit(check_after_thread_locals_are_gone) };
+                return 0;
+            }
             Scenario::InFlightDownload => download_survivors(&scratch),
         };
         let survivors = match survivors {
@@ -302,6 +346,7 @@ mod macos {
         let mut child = Command::new(std::env::current_exe()?)
             .env(CHILD_SCRATCH, scratch)
             .env(CHILD_SCENARIO, scenario.name())
+            .env("ARDIA_DATA_DIR", scratch)
             .env("ARDIA_BACKGROUND", "1")
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -371,6 +416,9 @@ mod macos {
             Some(NO_PAGE_VIEW) => Some("page::open or page::hold_retiring gave no page view"),
             Some(DOWNLOAD_NEVER_STREAMED) => {
                 Some("the WebKit download never started streaming from the local server")
+            }
+            Some(PAGES_LEFT_AFTER_CLOSE) => {
+                Some("close_main_pump left live, held, or retiring WebKit pages in TLS")
             }
             _ => Some(scenario.crashed()),
         };

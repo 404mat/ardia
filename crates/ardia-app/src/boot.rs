@@ -770,6 +770,7 @@ fn run_standalone(
     let shell_coordinator = coordinator.clone();
     app.run(move |cx| shell::install(cx, shell_coordinator, wakes, ShellMode::Standalone));
     coordinator.begin_shutdown();
+    crate::webkit::page::close_main_pump();
     crate::telemetry::quit();
     crate::profiling::stop();
     coordinator.flush();
