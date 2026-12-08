@@ -822,17 +822,16 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             loginChip?.visibility = View.GONE
             return
         }
-        offerLoginChip {
+        val label = context.getString(if (offer.usernameOnly) com.ardia.browser.R.string.ardia_logins_fill_username else com.ardia.browser.R.string.ardia_logins_fill)
+        offerLoginChip(label) {
             val activity = appContext.currentActivity ?: return@offerLoginChip
             logins.fill(activity, (page as? com.ardia.browser.WebViewPage)?.webViewOrNull)
         }
     }
 
-    internal fun offerLoginChip(onTap: () -> Unit) {
+    internal fun offerLoginChip(label: String = context.getString(com.ardia.browser.R.string.ardia_logins_fill), onTap: () -> Unit) {
         val chip = loginChip ?: android.widget.TextView(context).also { made ->
             val density = resources.displayMetrics.density
-            made.text = context.getString(com.ardia.browser.R.string.ardia_logins_fill)
-            made.contentDescription = made.text
             made.isClickable = true
             made.isFocusable = true
             made.isFocusableInTouchMode = false
@@ -857,6 +856,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             addView(made, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             loginChip = made
         }
+        chip.text = label
+        chip.contentDescription = label
         chip.setOnClickListener { onTap() }
         chip.visibility = View.VISIBLE
         chip.bringToFront()
