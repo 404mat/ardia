@@ -387,6 +387,7 @@ pub struct PanelRow {
     pub leading: Option<AnyElement>,
     pub icon_color: Option<Hsla>,
     pub title: SharedString,
+    pub accessible_name: Option<SharedString>,
     pub detail: Option<SharedString>,
     pub accessory: Vec<AnyElement>,
     pub on_click: Option<Click>,
@@ -406,6 +407,7 @@ impl PanelRow {
             leading: None,
             icon_color: None,
             title: title.into(),
+            accessible_name: None,
             detail: None,
             accessory: Vec::new(),
             on_click: None,
@@ -440,6 +442,11 @@ impl PanelRow {
 
     pub fn detail(mut self, detail: Option<impl Into<SharedString>>) -> Self {
         self.detail = detail.map(Into::into);
+        self
+    }
+
+    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.accessible_name = Some(name.into());
         self
     }
 
@@ -511,8 +518,11 @@ impl PanelRow {
                 this.a11y_button(self.title.clone())
             })
             .when_some(self.selected, |this, selected| {
-                this.a11y(Role::ListBoxOption, self.title.clone())
-                    .aria_selected(selected)
+                this.a11y(
+                    Role::ListBoxOption,
+                    self.accessible_name.unwrap_or_else(|| self.title.clone()),
+                )
+                .aria_selected(selected)
             })
             .debug_selector(move || selector)
             .min_h(px(panel::ROW_HEIGHT))
