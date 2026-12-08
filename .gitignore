@@ -65,3 +65,4 @@ apps/browser/sim-out/
 
 *.db
 report.*.json
+apps/site/public/demo/*.wasm
