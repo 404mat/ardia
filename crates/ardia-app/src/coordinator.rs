@@ -300,6 +300,7 @@ pub struct Bridge {
     pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
     pub(crate) page_holes: HashMap<WindowId, Vec<(TabId, ardia_engine::PageHole)>>,
     pub(crate) mounted_viewports: HashMap<WindowId, Vec<TabId>>,
+    pub resize_acks: crate::resize_acks::ResizeAcks,
     pub(crate) chrome_recoverable: HashSet<WindowId>,
     pub(crate) page_presses: HashSet<WindowId>,
     #[cfg(windows)]
@@ -4653,6 +4654,11 @@ impl UiHost for AppCoordinator {
 
     fn retiring_page(&self, tab_id: TabId) -> Option<ardia_ui::host::RetiringPage> {
         self.retiring_page_of(&tab_id)
+    }
+
+    fn resize_ack_latency(&self, tab_id: &TabId) -> Option<std::time::Duration> {
+        let bridge = self.bridge.lock();
+        bridge.resize_acks.latest(*bridge.tabs.by_left(tab_id)?)
     }
 
     fn engine_mode_switching(&self) -> bool {

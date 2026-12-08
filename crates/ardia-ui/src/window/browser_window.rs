@@ -77,6 +77,13 @@ impl Destination {
 }
 pub const PROFILE_SLIDE: f32 = 24.0;
 pub const REMOVED_PIN_TITLE: &str = "Removed Pinned Tab";
+#[derive(Clone, Debug)]
+struct DockSlide {
+    duration: Duration,
+    held_counted: bool,
+    decided: Option<(Vec<TabId>, bool)>,
+}
+
 pub const PAGE_FOCUS_RESTORE_WINDOW: Duration = Duration::from_secs(1);
 pub const PAGE_FOCUS_RETRY: Duration = Duration::from_millis(50);
 const GLOW_END_SLACK: Duration = Duration::from_millis(50);
@@ -128,6 +135,7 @@ pub struct BrowserWindowView {
     pub(crate) backdrop: BackdropDriver,
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
+    dock_slide: Option<DockSlide>,
     slide_frames: Option<crate::window::slide_frames::SlideFrames>,
     pub(crate) peek: Motion,
     pub(crate) peek_motion: crate::content::peek_motion::PeekDriver,
@@ -522,6 +530,7 @@ impl BrowserWindowView {
                 ..ChromeUi::default()
             },
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
+            dock_slide: None,
             slide_frames: None,
             peek: Motion::rest(0.0),
             peek_motion: Default::default(),
@@ -1071,9 +1080,23 @@ impl BrowserWindowView {
                 DockMove::ArcHide => (Duration::from_millis(ARC_HIDE_MS), Curve::EaseOut),
                 DockMove::Slide => (Duration::from_millis(DOCK_SLIDE_MS), Curve::DockSlide),
             };
+            let slowest_ack = (!duration.is_zero())
+                .then(|| self.slowest_resize_ack())
+                .flatten();
+            self.dock_slide = (!duration.is_zero()).then_some(DockSlide {
+                duration,
+                held_counted: false,
+                decided: None,
+            });
             if !duration.is_zero() {
                 window.hold_interactive_motion();
                 ardia_telemetry::counts::count("sidebar_slides");
+                if let Some(ack) = slowest_ack {
+                    ardia_telemetry::perf::sample(
+                        "sidebar_slide_page_resize_ack",
+                        ack.as_secs_f64() * 1000.0,
+                    );
+                }
                 if cx.power_mode() == gpui::PowerMode::LowPower {
                     ardia_telemetry::counts::count("sidebar_slides_low_power");
                 }
@@ -4373,6 +4396,44 @@ impl BrowserWindowView {
         shown_page_ids_in(&self.state, &self.window_id)
     }
 
+    fn dock_holds_page(&mut self, now: Instant) -> bool {
+        if !self.dock.running(now) {
+            return false;
+        }
+        let Some(slide) = self.dock_slide.as_ref() else {
+            return false;
+        };
+        let panes: Vec<TabId> = self
+            .visible_tabs()
+            .iter()
+            .map(|tab| tab.id.clone())
+            .collect();
+        if let Some((decided_for, held)) = &slide.decided
+            && *decided_for == panes
+        {
+            return *held;
+        }
+        let held = self
+            .slowest_resize_ack()
+            .is_some_and(|ack| ack > slide.duration);
+        let Some(slide) = self.dock_slide.as_mut() else {
+            return false;
+        };
+        slide.decided = Some((panes, held));
+        if held && !slide.held_counted {
+            slide.held_counted = true;
+            ardia_telemetry::counts::count("sidebar_slides_held_page_width");
+        }
+        held
+    }
+
+    fn slowest_resize_ack(&self) -> Option<Duration> {
+        self.visible_tabs()
+            .iter()
+            .filter_map(|tab| self.host.resize_ack_latency(&tab.id))
+            .max()
+    }
+
     pub(crate) fn visible_tabs(&self) -> Vec<Arc<Tab>> {
         if let Some(full) = self.full_screen_page() {
             return vec![Arc::clone(full)];
@@ -5419,7 +5480,7 @@ impl BrowserWindowView {
         }
         self.drive_peek(&layout, peek_page_of(layout.page(), peek_lift), window, cx);
         let sidebar_edge = self.sync_sidebar_edge(&layout, window, cx);
-        let native_page = layout.page();
+        let native_page = layout.native_page(self.dock_holds_page(now));
         let natives = self.attach_natives(
             &layout,
             native_page,

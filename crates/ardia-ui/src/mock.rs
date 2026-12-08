@@ -334,6 +334,7 @@ struct Recorded {
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
     retiring_pages: HashMap<TabId, (usize, bool)>,
+    resize_acks: HashMap<TabId, std::time::Duration>,
     devtools_layouts: HashMap<TabId, ardia_engine::DevToolsLayout>,
     page_focus_refused: std::collections::HashSet<TabId>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
@@ -834,6 +835,14 @@ impl MockUiHost {
             .lock()
             .retiring_pages
             .insert(tab, (view.as_ptr() as usize, above));
+    }
+
+    pub fn set_resize_ack_latency(&self, tab: TabId, latency: Option<std::time::Duration>) {
+        let mut recorded = self.recorded.lock();
+        match latency {
+            Some(latency) => recorded.resize_acks.insert(tab, latency),
+            None => recorded.resize_acks.remove(&tab),
+        };
     }
 
     pub fn set_devtools_layout(&self, tab: TabId, layout: Option<ardia_engine::DevToolsLayout>) {
@@ -1685,6 +1694,10 @@ impl UiHost for MockUiHost {
             view: NativeViewHandle(view as *mut c_void),
             above,
         })
+    }
+
+    fn resize_ack_latency(&self, tab_id: &TabId) -> Option<std::time::Duration> {
+        self.recorded.lock().resize_acks.get(tab_id).copied()
     }
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {

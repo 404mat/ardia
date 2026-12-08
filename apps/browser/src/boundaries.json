@@ -3298,6 +3298,18 @@
         "crates/ardia-app/src/plugins/v3/suspension.rs#pub fn suspend("
       ],
       "detected": false
+    },
+    {
+      "id": "engine-bridge:resizeAck",
+      "source": "page",
+      "guard": "A page decides how long its own resizes take to acknowledge, so the resizeAck timing is page-influenced. ArdiaCore measures it itself (ResizeAckWatch, from Chromium sending a width change to that same widget's next visual-properties ack, dropped on navigation, renderer exit, hiding or a new main frame, and the first ack after a hide that interrupted a resize is discarded rather than reported); the page never supplies the number. decode_bridge_value drops a resizeAck whose ms is missing, not a number, negative or not finite, and ResizeAcks caps a sample at 60 s and forgets it when the tab navigates to a new document, its renderer exits, it closes or is unbound, and an event overflow forgets every sample (resync) or those of unbound tabs. The only effect is choosing which of two layouts a dock slide uses for that page (held at one width or resized every frame); it never reaches the page, the network or telemetry beyond a bucketed timing",
+      "checks": [
+        "engine/ardiacore/src/ardia/core/ac_resize_acks.cc#DropPending",
+        "crates/ardia-engine/src/bridge_event.rs#\"resizeAck\" => EngineEvent::ResizeAcked",
+        "crates/ardia-app/src/resize_acks.rs#LONGEST_ACK",
+        "crates/ardia-ui/src/window/browser_window.rs#fn slowest_resize_ack("
+      ],
+      "detected": false
     }
   ]
 }

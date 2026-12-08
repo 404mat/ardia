@@ -216,6 +216,9 @@ pub trait UiHost: Send + Sync + 'static {
     fn share_tab(&self, tab_id: TabId);
     fn copy_screenshot(&self, tab_id: TabId);
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView>;
+    fn resize_ack_latency(&self, _tab_id: &TabId) -> Option<std::time::Duration> {
+        None
+    }
     fn tracks_page_slots(&self) -> bool {
         false
     }
