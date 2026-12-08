@@ -87,11 +87,12 @@ use super::{
     window::{ImeInput, WaylandWindowStatePtr},
 };
 
+use crate::fast::click_count::ClickCount;
 use crate::linux::{
-    DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,
-    capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
-    keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
-    open_uri_internal, read_fd_with_timeout, reveal_path_internal,
+    LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES, capslock_from_xkb,
+    cursor_style_to_icon_names, get_xkb_compose_state, keystroke_from_xkb,
+    keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context, open_uri_internal,
+    read_fd_with_timeout, reveal_path_internal,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
@@ -398,7 +399,7 @@ pub(crate) struct WaylandClientState {
     compose_state: Option<xkb::compose::State>,
     drag: DragState,
     external_drag: Option<ExternalDrag>,
-    click: ClickState,
+    click: ClickCount,
     repeat: KeyRepeat,
     pub modifiers: Modifiers,
     pub capslock: Capslock,
@@ -741,34 +742,9 @@ fn file_uri_list(paths: &FileDragPaths) -> String {
         })
 }
 
-pub struct ClickState {
-    last_mouse_button: Option<MouseButton>,
-    last_click: Instant,
-    last_location: Point<Pixels>,
-    current_count: usize,
-}
-
-impl ClickState {
-    fn press(&mut self, button: MouseButton, location: Point<Pixels>, now: Instant) -> usize {
-        let continues = now.saturating_duration_since(self.last_click) < DOUBLE_CLICK_INTERVAL
-            && self.last_mouse_button == Some(button)
-            && is_within_click_distance(self.last_location, location);
-        self.current_count = if continues { self.current_count + 1 } else { 1 };
-        self.last_click = now;
-        self.last_mouse_button = Some(button);
-        self.last_location = location;
-        self.current_count
-    }
-
-    fn interrupt(&mut self) {
-        self.last_mouse_button = None;
-        self.current_count = 0;
-    }
-
-    fn note_raw_press(&mut self, over_gpui: bool, button_state: wl_pointer::ButtonState) {
-        if !over_gpui && button_state == wl_pointer::ButtonState::Pressed {
-            self.interrupt();
-        }
+fn note_raw_press(clicks: &mut ClickCount, over_gpui: bool, button_state: wl_pointer::ButtonState) {
+    if !over_gpui && button_state == wl_pointer::ButtonState::Pressed {
+        clicks.interrupt();
     }
 }
 
@@ -1729,12 +1705,7 @@ impl WaylandConnection {
                 uri_read_generation: 0,
             },
             external_drag: None,
-            click: ClickState {
-                last_click: Instant::now(),
-                last_mouse_button: None,
-                last_location: Point::default(),
-                current_count: 0,
-            },
+            click: ClickCount::new(Instant::now()),
             repeat: KeyRepeat {
                 characters_per_second: 16,
                 delay: Duration::from_millis(500),
@@ -3310,7 +3281,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     );
                 }
                 let over_gpui = state.mouse_focused_window.is_some();
-                state.click.note_raw_press(over_gpui, button_state);
+                note_raw_press(&mut state.click, over_gpui, button_state);
                 let button = linux_button_to_gpui(button);
                 let Some(button) = button else { return };
                 if state.mouse_focused_window.is_none() {
@@ -3383,7 +3354,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                 button,
                                 position: state.mouse_location.unwrap(),
                                 modifiers: state.modifiers,
-                                click_count: state.click.current_count,
+                                click_count: state.click.current(),
                                 first_mouse: state.enter_token.take().is_some(),
                             });
                             drop(state);
@@ -3398,7 +3369,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                 button,
                                 position: state.mouse_location.unwrap(),
                                 modifiers: state.modifiers,
-                                click_count: state.click.current_count,
+                                click_count: state.click.current(),
                             });
                             drop(state);
                             window.handle_input(input);
@@ -4020,29 +3991,6 @@ mod tests {
 
     use super::*;
 
-    fn fresh_clicks(now: Instant) -> ClickState {
-        ClickState {
-            last_click: now,
-            last_mouse_button: None,
-            last_location: Point::default(),
-            current_count: 0,
-        }
-    }
-
-    #[test]
-    fn a_press_on_a_native_page_breaks_the_click_sequence() {
-        let start = Instant::now();
-        let at = point(px(40.0), px(10.0));
-        let soon = start + Duration::from_millis(100);
-        let mut clicks = fresh_clicks(start);
-        assert_eq!(clicks.press(MouseButton::Left, at, start), 1);
-        assert_eq!(clicks.press(MouseButton::Left, at, soon), 2);
-        let mut clicks = fresh_clicks(start);
-        assert_eq!(clicks.press(MouseButton::Left, at, start), 1);
-        clicks.interrupt();
-        assert_eq!(clicks.press(MouseButton::Left, at, soon), 1);
-    }
-
     #[test]
     fn any_raw_press_outside_gpui_breaks_the_click_sequence_even_with_an_unmapped_button() {
         const BTN_TASK: u32 = 0x117;
@@ -4050,14 +3998,14 @@ mod tests {
         let start = Instant::now();
         let at = point(px(40.0), px(10.0));
         let soon = start + Duration::from_millis(100);
-        let mut clicks = fresh_clicks(start);
+        let mut clicks = ClickCount::new(start);
         assert_eq!(clicks.press(MouseButton::Left, at, start), 1);
-        clicks.note_raw_press(false, wl_pointer::ButtonState::Released);
-        clicks.note_raw_press(true, wl_pointer::ButtonState::Pressed);
+        note_raw_press(&mut clicks, false, wl_pointer::ButtonState::Released);
+        note_raw_press(&mut clicks, true, wl_pointer::ButtonState::Pressed);
         assert_eq!(clicks.press(MouseButton::Left, at, soon), 2);
-        let mut clicks = fresh_clicks(start);
+        let mut clicks = ClickCount::new(start);
         assert_eq!(clicks.press(MouseButton::Left, at, start), 1);
-        clicks.note_raw_press(false, wl_pointer::ButtonState::Pressed);
+        note_raw_press(&mut clicks, false, wl_pointer::ButtonState::Pressed);
         assert_eq!(clicks.press(MouseButton::Left, at, soon), 1);
     }
 

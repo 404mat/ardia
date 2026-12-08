@@ -6,7 +6,7 @@ use ardia_state::{Action, PageUpdate};
 use gpui::{MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px};
 
 use super::sharing::on as sharing_on;
-use super::support::Browser;
+use super::support::{Browser, CLICK_REACH};
 use crate::little_ardia::LittleArdiaWindowView;
 use crate::mock::MockUiHost;
 use crate::{OpenWindowTarget, UiHost, open_little_ardia_window};
@@ -135,6 +135,76 @@ fn docked_sidebar_header_outer_edge_drags_while_buttons_and_resize_handle_do_not
         0,
         "pressing a header button must not start a window drag"
     );
+}
+
+fn double_click(browser: &Browser, cx: &mut TestAppContext, at: gpui::Point<gpui::Pixels>) {
+    cx.executor().advance_clock(CLICK_REACH);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    for click_count in [1, 2] {
+        visual.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        visual.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+        });
+    }
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn double_clicking_any_frame_edge_moves_the_window_and_never_zooms(cx: &mut TestAppContext) {
+    let sharing = sharing_on("frame-drag-double-click");
+    let browser = Browser::open_with(cx, |host| {
+        host.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("pageFrame", 8)
+                .set("addressBar", "sidebar")
+                .set("autoHideTabs", true),
+            from_sync: false,
+        });
+    });
+    let _tab = browser.new_tab(cx, "https://example.com");
+    browser.redraw(cx);
+    let _ = sharing.taken("window_drags_native");
+    let zooms =
+        VisualTestContext::from_window(browser.handle.into(), cx).titlebar_double_click_counter();
+
+    for selector in [
+        "window-frame-drag-top",
+        "window-frame-drag-bottom",
+        "window-frame-drag-left",
+        "window-frame-drag-right",
+    ] {
+        let bounds = browser
+            .bounds(cx, selector)
+            .unwrap_or_else(|| panic!("{selector} should be present with an 8px frame"));
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+        assert_eq!(
+            visual.window_control_under_mouse(),
+            None,
+            "{selector} must not be a native caption, whose double-click Windows turns into a zoom"
+        );
+        let before = zooms();
+        double_click(&browser, cx, bounds.center());
+        assert_eq!(
+            zooms() - before,
+            0,
+            "double-clicking {selector} must not zoom the window"
+        );
+        assert_eq!(
+            sharing.taken("window_drags_native"),
+            2,
+            "each press on {selector} hands the move to the system"
+        );
+    }
 }
 
 #[gpui::test]
