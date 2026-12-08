@@ -83,7 +83,9 @@ extension PageView {
     pinWatchTask = nil
     let wasPinned = isActivelyPinned
     isActivelyPinned = false
-    guard wasPinned, let webView else { return }
+    guard let webView else { return }
+    let keepsSides = webView.obscuredContentInsets.left != 0 || webView.obscuredContentInsets.right != 0
+    guard wasPinned || keepsSides else { return }
     let restingObscured = UIEdgeInsets(
       top: (obscuresSafeTop ? safeAreaInsets.top : obscuredInsets.top) + topClearance,
       left: 0,
