@@ -21,6 +21,13 @@ pub struct Grants {
     pub window_root: bool,
     pub tab_viewport: bool,
     pub webview_origins: bool,
+    pub extensions: bool,
+    #[serde(default = "legacy_script_access")]
+    pub scripts: bool,
+}
+
+fn legacy_script_access() -> bool {
+    true
 }
 
 impl Grants {
@@ -33,6 +40,8 @@ impl Grants {
             AccessToggle::WindowRoot => self.window_root,
             AccessToggle::TabViewport => self.tab_viewport,
             AccessToggle::WebViewOrigins => self.webview_origins,
+            AccessToggle::Extensions => self.extensions,
+            AccessToggle::Scripts => self.scripts,
         }
     }
 
@@ -45,6 +54,8 @@ impl Grants {
             AccessToggle::WindowRoot => self.window_root = on,
             AccessToggle::TabViewport => self.tab_viewport = on,
             AccessToggle::WebViewOrigins => self.webview_origins = on,
+            AccessToggle::Extensions => self.extensions = on,
+            AccessToggle::Scripts => self.scripts = on,
         }
     }
 }
@@ -58,6 +69,8 @@ pub struct Effective {
     pub window_root: bool,
     pub tab_viewport: bool,
     pub webview_origins: bool,
+    pub extensions: bool,
+    pub scripts: bool,
 }
 
 pub fn available(manifest: &ManifestV3, toggle: AccessToggle) -> bool {
@@ -70,6 +83,8 @@ pub fn available(manifest: &ManifestV3, toggle: AccessToggle) -> bool {
         AccessToggle::WindowRoot => caps.window_root,
         AccessToggle::TabViewport => caps.tab_viewport,
         AccessToggle::WebViewOrigins => !caps.webview.is_empty(),
+        AccessToggle::Extensions => caps.extensions,
+        AccessToggle::Scripts => caps.scripts.is_some(),
     }
 }
 
@@ -84,6 +99,8 @@ pub fn effective(manifest: &ManifestV3, grants: &Grants) -> Effective {
         window_root: on(AccessToggle::WindowRoot),
         tab_viewport: on(AccessToggle::TabViewport),
         webview_origins: on(AccessToggle::WebViewOrigins),
+        extensions: on(AccessToggle::Extensions),
+        scripts: on(AccessToggle::Scripts),
     }
 }
 
@@ -152,6 +169,10 @@ impl GrantBook {
                 let previous = std::mem::take(&mut grants);
                 grants.approved = hash;
                 let first = previous.approved.is_empty();
+                grants.extensions =
+                    available(manifest, AccessToggle::Extensions) && (first || previous.extensions);
+                grants.scripts =
+                    available(manifest, AccessToggle::Scripts) && (first || previous.scripts);
                 grants.ui_overrides = available(manifest, AccessToggle::UiOverrides)
                     && (first || previous.ui_overrides);
             }
@@ -354,6 +375,14 @@ pub fn page_items(manifest: &ManifestV3) -> Vec<AccessItem> {
                 )
             },
         });
+    }
+    for extension in &contributions.extensions {
+        for permission in &extension.permissions {
+            items.push(AccessItem {
+                blast: Blast::PageScripts,
+                detail: format!("{}: {permission}", extension.name),
+            });
+        }
     }
     if let Some(declared) = manifest.capabilities.scripts.as_ref() {
         let mut sites = contributions.page_matches();

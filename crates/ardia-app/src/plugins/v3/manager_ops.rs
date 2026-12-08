@@ -150,8 +150,9 @@ impl Manager {
     pub fn install_from(self: &Arc<Self>, source: &Path) -> Result<String, String> {
         let text = discovery::read_manifest_text(source)
             .ok_or_else(|| format!("{} has no readable {MANIFEST_FILE}", source.display()))?;
-        let manifest =
+        let mut manifest =
             super::super::manifest::parse(&text).map_err(|problems| problems.join("; "))?;
+        super::super::extension_access::load(source, &mut manifest)?;
         let target = self.roots()[0].0.join(&manifest.id);
         let _serial = self.lifecycle.lock();
         self.stop_locked(&manifest.id, false);
