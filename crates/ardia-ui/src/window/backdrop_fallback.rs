@@ -306,6 +306,98 @@ pub fn element(image: Arc<RenderImage>, grain: Option<GrainPaint>) -> impl IntoE
     .size_full()
 }
 
+#[derive(Clone)]
+pub struct PanelFallback {
+    pub image: Arc<RenderImage>,
+    pub grain: Option<GrainPaint>,
+}
+
+pub fn centered_grain_tiles(frame: Bounds<Pixels>, points: f32) -> Vec<Bounds<Pixels>> {
+    if !points.is_finite() || points <= 0.0 {
+        return Vec::new();
+    }
+    let lead = |side: Pixels| {
+        let side = f32::from(side).max(0.0);
+        let leftover = side - (side / points).floor() * points;
+        (points - leftover) / 2.0
+    };
+    let (lead_x, lead_y) = (lead(frame.size.width), lead(frame.size.height));
+    let start = point(frame.origin.x - px(lead_x), frame.origin.y - px(lead_y));
+    grain_tiles(
+        Bounds::new(
+            start,
+            size(
+                frame.size.width + px(lead_x),
+                frame.size.height + px(lead_y),
+            ),
+        ),
+        points,
+    )
+}
+
+pub fn tile_corners(
+    frame: Bounds<Pixels>,
+    tile: Bounds<Pixels>,
+    radius: Pixels,
+) -> Corners<Pixels> {
+    let left = tile.origin.x <= frame.origin.x;
+    let top = tile.origin.y <= frame.origin.y;
+    let right = tile.right() >= frame.right();
+    let bottom = tile.bottom() >= frame.bottom();
+    let at = |touches: bool| if touches { radius } else { Pixels::ZERO };
+    Corners {
+        top_left: at(top && left),
+        top_right: at(top && right),
+        bottom_right: at(bottom && right),
+        bottom_left: at(bottom && left),
+    }
+}
+
+pub fn panel_element(fallback: PanelFallback, radius: f32) -> impl IntoElement {
+    let radius = crate::scale::px(radius.max(0.0));
+    canvas(
+        |_, _, _| {},
+        move |frame, (), window, _| {
+            let viewport = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size());
+            let raster = fallback.image.size(0);
+            let interior = [raster.width.0, raster.height.0]
+                .map(|side| (side.max(0) as u32).saturating_sub(2 * RASTER_BORDER));
+            if let Err(error) = window.paint_image(
+                frame,
+                image_bounds(viewport, interior),
+                Corners::all(radius),
+                Arc::clone(&fallback.image),
+                0,
+                false,
+            ) {
+                log::warn!("the floating sidebar backdrop could not paint: {error:#}");
+            }
+            let Some(grain) = fallback.grain.as_ref() else {
+                return;
+            };
+            window.with_opacity(Some(grain.opacity), false, |window| {
+                for tile in centered_grain_tiles(frame, grain.points) {
+                    if let Err(error) = window.paint_image(
+                        frame,
+                        tile,
+                        tile_corners(frame, tile, radius),
+                        Arc::clone(&grain.image),
+                        0,
+                        false,
+                    ) {
+                        log::warn!("the floating sidebar grain could not paint: {error:#}");
+                        return;
+                    }
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 pub fn spec_gradient_points(angle: f32, width: f32, height: f32) -> ([f32; 2], [f32; 2]) {
     let radians = angle.to_radians();
     let (dx, dy) = (radians.sin(), radians.cos());

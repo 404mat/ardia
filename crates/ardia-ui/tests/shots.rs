@@ -1517,6 +1517,59 @@ mod mac {
         }
     }
 
+    fn grainy_space(host: &MockUiHost, dark: bool) {
+        let mode = if dark { "dark" } else { "light" };
+        host.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("appearance", mode)
+                .set("spacesFollowAppearance", false),
+            from_sync: false,
+        });
+        let theme: Arc<ardia_theme::ProfileTheme> = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "angle": 135, "grain": 1, "intensity": 1, "mode": mode, "texture": "grain", "translucency": 0,
+                "stops": [
+                    {"color": {"a": 1, "r": 0.48, "g": 0.25, "b": 0.86}, "x": 0.2, "y": 0.2},
+                    {"color": {"a": 1, "r": 0.96, "g": 0.55, "b": 0.24}, "x": 0.8, "y": 0.8}
+                ]
+            }))
+            .expect("a profile theme"),
+        );
+        let profiles: Vec<_> = host.store().snapshot().profile_order.to_vec();
+        for profile in profiles {
+            host.dispatch(Action::UpdateProfile {
+                profile,
+                patch: ardia_state::ProfilePatch {
+                    theme: Some(Some(Arc::clone(&theme))),
+                    ..Default::default()
+                },
+            });
+        }
+    }
+
+    fn shoot_the_sidebar_grain_without_native_materials() {
+        for dark in [false, true] {
+            let mode = if dark { "dark" } else { "light" };
+            let mut shot = Shot::open(|host, window| {
+                grainy_space(host, dark);
+                titled_tabs(host, window, 5);
+            });
+            shot.film_frame(&format!("docked-sidebar-grain-{mode}"), 0, 360, 460);
+            let window = shot.window.clone();
+            shot.act(Action::ToggleSidebar { window });
+            shot.pointer(Point {
+                x: Pixels::from(300.0),
+                y: Pixels::from(300.0),
+            });
+            shot.pointer(Point {
+                x: Pixels::from(1.0),
+                y: Pixels::from(300.0),
+            });
+            shot.settle();
+            shot.film_frame(&format!("peek-sidebar-grain-{mode}"), 0, 360, 460);
+        }
+    }
+
     pub fn main() {
         if std::env::var_os("ARDIA_SHOTS").is_none() {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
@@ -1527,6 +1580,10 @@ mod mac {
             (
                 "browser-languages",
                 shoot_the_browser_window_in_each_language,
+            ),
+            (
+                "sidebar-grain",
+                shoot_the_sidebar_grain_without_native_materials,
             ),
             ("plugin-chrome", shoot_plugin_chrome_slots_and_docks),
             (

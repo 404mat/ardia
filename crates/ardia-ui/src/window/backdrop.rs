@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::primitives::theme_bridge::blend_backdrops;
-use crate::window::backdrop_fallback::{FallbackBackdrop, GrainKey, GrainPaint};
+use crate::window::backdrop_fallback::{FallbackBackdrop, GrainKey, GrainPaint, PanelFallback};
 use crate::window::motion::Curve;
 
 pub const CROSS_FADE: Duration = Duration::from_millis(ardia_theme::motion::PROFILE_SETTLE_MS);
@@ -303,6 +303,22 @@ impl BackdropDriver {
 
     pub fn fallback_grain(&self) -> Option<(GrainKey, &Arc<RenderImage>)> {
         self.grain.as_ref().map(|(key, image)| (*key, image))
+    }
+
+    pub fn panel_fallback(&self, window: &Window) -> Option<PanelFallback> {
+        let backdrop = self.fallback_backdrop(window)?;
+        let image = Arc::clone(self.fallback_image()?);
+        let wanted = backdrop.grain_key(window.scale_factor());
+        let grain = self
+            .grain
+            .as_ref()
+            .filter(|(key, _)| Some(*key) == wanted)
+            .map(|(key, image)| GrainPaint {
+                image: Arc::clone(image),
+                points: key.texture.points(),
+                opacity: backdrop.grain_opacity(),
+            });
+        Some(PanelFallback { image, grain })
     }
 
     pub fn fallback(&mut self, window: &mut Window) -> Option<impl IntoElement + use<>> {
