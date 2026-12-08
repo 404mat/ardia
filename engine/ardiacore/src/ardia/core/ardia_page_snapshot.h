@@ -133,7 +133,7 @@ inline String ArdiaRoleName(ax::mojom::Role raw_role) {
   std::ostringstream stream;
   stream << role;
   std::string text = stream.str();
-  return text.size() > 1 ? ArdiaNonNull(String::FromUTF8(text.substr(1)))
+  return text.size() > 1 ? ArdiaNonNull(String::FromUtf8(text.substr(1)))
                          : g_empty_string;
 }
 
@@ -327,7 +327,7 @@ inline void ArdiaCapturePageSnapshot(
       }
       const int32_t focus_id = tree_update.tree_data.focus_id;
       const String tree_url =
-          ArdiaNonNull(String::FromUTF8(tree_update.tree_data.url));
+          ArdiaNonNull(String::FromUtf8(tree_update.tree_data.url));
       for (const ui::AXNodeData& ax : tree_update.nodes) {
         auto out_ax = mojom::blink::ArdiaSnapshotAxNode::New();
         out_ax->node_id = ax.id;
@@ -342,7 +342,7 @@ inline void ArdiaCapturePageSnapshot(
                 : 0;
         out_ax->ignored = ax.IsIgnored();
         out_ax->role = ArdiaRoleName(ax.role);
-        out_ax->name = ArdiaNonNull(String::FromUTF8(
+        out_ax->name = ArdiaNonNull(String::FromUtf8(
             ax.GetStringAttribute(ax::mojom::StringAttribute::kName)));
         std::string value_str =
             ax.GetStringAttribute(ax::mojom::StringAttribute::kValue);
@@ -352,12 +352,12 @@ inline void ArdiaCapturePageSnapshot(
           vs << ax.GetFloatAttribute(ax::mojom::FloatAttribute::kValueForRange);
           value_str = vs.str();
         }
-        out_ax->value = ArdiaNonNull(String::FromUTF8(value_str));
+        out_ax->value = ArdiaNonNull(String::FromUtf8(value_str));
         out_ax->url = g_empty_string;
         std::string url_str =
             ax.GetStringAttribute(ax::mojom::StringAttribute::kUrl);
         if (!url_str.empty()) {
-          out_ax->url = ArdiaNonNull(String::FromUTF8(url_str));
+          out_ax->url = ArdiaNonNull(String::FromUtf8(url_str));
         } else if (ax.id == tree_update.root_id) {
           out_ax->url =
               !tree_url.empty() ? tree_url : frame_snap->document_url;
