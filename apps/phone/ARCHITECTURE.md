@@ -2054,7 +2054,10 @@ Metal.
     spaces and mark.
   - Views are drawn off the main thread (`GlassLayerCopy`, `GlassSteps`): on the main thread the walk copies the
     layer tree it would draw from the presentation tree, so it matches what is on screen mid-animation (at most
-    2,000 layers), and a capture queue renders the copy with `layer.render(in:)`. The copy carries only immutable
+    2,000 layers), and a capture queue renders the copy with `layer.render(in:)`. That queue opens no
+    `CATransaction`: a commit on a worker thread is the outermost one, so Core Animation would commit every live window
+    there and run `layoutSubviews` off the main thread, which aborts in Auto Layout (the crash while a video played, #7722).
+    `scripts/glass-capture-queue.test.mjs` fails if one comes back. The copy carries only immutable
     things across: geometry, colours, corners, borders, shapes, gradients and `CGImage` contents, so a new picture
     is decoded off the main thread. Anything else a layer draws itself (a drawn backing store, text) is rasterized on
     the main thread at the capture's scale, a cheap blit of pixels that already exist, and carried as a picture.
