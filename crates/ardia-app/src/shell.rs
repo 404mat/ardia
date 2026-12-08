@@ -152,6 +152,8 @@ pub struct Shell {
     menu_sync_key: Option<MenuSyncKey>,
     #[cfg(target_os = "macos")]
     menu_rebuilds: u64,
+    #[cfg(target_os = "macos")]
+    menu_sync_deferred: bool,
     presented_browser: bool,
     opened_browser: bool,
     onboarding_waits: Option<UtilityWindowKind>,
@@ -182,6 +184,8 @@ impl Shell {
             menu_sync_key: None,
             #[cfg(target_os = "macos")]
             menu_rebuilds: 0,
+            #[cfg(target_os = "macos")]
+            menu_sync_deferred: false,
             presented_browser: false,
             opened_browser: false,
             onboarding_waits: None,
@@ -1004,6 +1008,11 @@ impl Shell {
     }
 
     #[cfg(target_os = "macos")]
+    pub fn menu_sync_deferred(&self) -> bool {
+        self.menu_sync_deferred
+    }
+
+    #[cfg(target_os = "macos")]
     fn menu_sync_key(
         &self,
         menu_revision: u64,
@@ -1069,8 +1078,16 @@ impl Shell {
         let state = self.coordinator.store().snapshot();
         let (key, window, on_top) = self.menu_sync_key(menu_revision, &state, cx);
         if self.menu_signature.is_some() && self.menu_sync_key.as_ref() == Some(&key) {
+            if !crate::menu_tracking::is_tracking() {
+                self.menu_sync_deferred = false;
+            }
             return;
         }
+        if crate::menu_tracking::is_tracking() {
+            self.menu_sync_deferred = true;
+            return;
+        }
+        self.menu_sync_deferred = false;
         self.menu_rebuilds = self.menu_rebuilds.wrapping_add(1);
         let mut context = native::menu_context(&state, &self.coordinator.recently_closed());
         context.extensions = self.coordinator.menu_extensions(&state);
@@ -2706,5 +2723,166 @@ mod tests {
                 Some("新建窗口")
             );
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn sync_menu_defers_while_native_menu_tracks_and_flushes_after_end(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use ardia_engine::{
+            BrowserEngine, EngineEvent, MockBrowserEngine, PageScrollAck, ViewToken,
+        };
+        use ardia_state::actions::Action;
+        use ardia_state::settings::SettingsPatch;
+
+        fn menus_contain_title(menus: &[gpui::OwnedMenu], needle: &str) -> bool {
+            fn item_contains(item: &gpui::OwnedMenuItem, needle: &str) -> bool {
+                match item {
+                    gpui::OwnedMenuItem::Action { name, .. } => name.as_str() == needle,
+                    gpui::OwnedMenuItem::Submenu(sub) => {
+                        sub.name.as_str() == needle
+                            || sub.items.iter().any(|child| item_contains(child, needle))
+                    }
+                    gpui::OwnedMenuItem::Separator | gpui::OwnedMenuItem::SystemMenu(_) => false,
+                }
+            }
+            menus.iter().any(|menu| {
+                menu.name.as_str() == needle
+                    || menu.items.iter().any(|item| item_contains(item, needle))
+            })
+        }
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("menu-tracking-defer"),
+        ));
+        let mock = Arc::new(MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        let wakes = Arc::new(AtomicUsize::new(0));
+        {
+            let wakes = Arc::clone(&wakes);
+            app.set_waker(move || {
+                wakes.fetch_add(1, Ordering::AcqRel);
+            });
+        }
+        crate::menu_tracking::install(&app);
+        app.start();
+        let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+        cx.update(|cx| {
+            let _ = shell.run_pump(cx);
+            let _ = shell.run_pump(cx);
+        });
+        let initial_rebuilds = shell.menu_rebuilds();
+        assert!(initial_rebuilds >= 1);
+        assert!(!shell.menu_sync_deferred());
+
+        let tab = app.active_tab().expect("active tab");
+        let engine_tab = app.engine_tab(&tab).expect("bound tab");
+        let profile = app.store().snapshot().profile_order[0].clone();
+        let bar = app
+            .store()
+            .snapshot()
+            .bookmarks_of(&profile)
+            .expect("bookmark tree")
+            .bar();
+
+        crate::menu_tracking::note_begin();
+        let view = ViewToken::from_raw(1).expect("view token");
+        mock.emit(EngineEvent::PageScroll {
+            view,
+            ack: PageScrollAck::Update,
+            consumed: true,
+        });
+        mock.emit(EngineEvent::ProgressChanged {
+            tab: engine_tab,
+            progress: 0.5,
+        });
+        cx.update(|cx| {
+            let _ = shell.run_pump(cx);
+        });
+        assert_eq!(shell.menu_rebuilds(), initial_rebuilds);
+        assert!(
+            !shell.menu_sync_deferred(),
+            "unchanged menu state during tracking must not mark a deferred sync"
+        );
+
+        crate::menu_tracking::note_begin();
+        app.dispatch_action(Action::AddBookmark {
+            profile,
+            parent: Some(bar),
+            title: "Deferred Menu Bookmark".into(),
+            url: "https://deferred.example/".into(),
+        })
+        .expect("bookmark added");
+        app.dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("showBookmarks", true),
+            from_sync: false,
+        })
+        .expect("settings updated");
+        app.effect(crate::ShellEffect::InstallMenu);
+        cx.update(|cx| {
+            let _ = shell.run_pump(cx);
+            shell.sync_menu(cx);
+            let installed = cx.get_menus().unwrap_or_default();
+            assert!(
+                !menus_contain_title(&installed, "Deferred Menu Bookmark"),
+                "open native menu must not be replaced while tracking"
+            );
+        });
+        assert_eq!(
+            shell.menu_rebuilds(),
+            initial_rebuilds,
+            "sync_menu must not rebuild or install while a native menu is tracking"
+        );
+        assert!(shell.menu_sync_deferred());
+
+        wakes.store(0, Ordering::Release);
+        assert!(!crate::menu_tracking::note_end());
+        assert_eq!(
+            wakes.load(Ordering::Acquire),
+            0,
+            "closing a nested submenu must not wake a menu flush"
+        );
+        cx.update(|cx| {
+            let _ = shell.run_pump(cx);
+        });
+        assert_eq!(shell.menu_rebuilds(), initial_rebuilds);
+        assert!(shell.menu_sync_deferred());
+
+        assert!(crate::menu_tracking::note_end());
+        assert!(
+            wakes.load(Ordering::Acquire) >= 1,
+            "ending outermost menu tracking must wake the shell to flush deferred sync"
+        );
+        cx.update(|cx| {
+            let _ = shell.run_pump(cx);
+            let installed = cx.get_menus().unwrap_or_default();
+            assert!(
+                menus_contain_title(&installed, "Deferred Menu Bookmark"),
+                "deferred menu changes must install once tracking ends"
+            );
+        });
+        assert_eq!(shell.menu_rebuilds(), initial_rebuilds + 1);
+        assert!(!shell.menu_sync_deferred());
+
+        cx.update(|cx| {
+            let _ = shell.run_pump(cx);
+        });
+        assert_eq!(
+            shell.menu_rebuilds(),
+            initial_rebuilds + 1,
+            "flushed sync must not trigger another rebuild on the next pump"
+        );
     }
 }
