@@ -319,6 +319,7 @@ struct Recorded {
     calls: Vec<HostCall>,
     report: Option<Arc<crate::report::state::ReportView>>,
     official_plugins: Option<Vec<crate::host::OfficialPlugin>>,
+    official_plugins_calls: usize,
     updater: Option<crate::host::UpdaterState>,
     pending_update: Option<crate::host::PendingUpdate>,
     staged: Staged,
@@ -726,9 +727,20 @@ impl MockUiHost {
         plugins: Option<Vec<crate::host::OfficialPlugin>>,
         failure: Option<String>,
     ) {
-        let mut recorded = self.recorded.lock();
-        recorded.official_plugins = plugins;
-        recorded.official_failure = failure;
+        {
+            let mut recorded = self.recorded.lock();
+            recorded.official_plugins = plugins;
+            recorded.official_failure = failure;
+        }
+        self.signal.emit(crate::host_data::HostTopics::PLUGINS);
+    }
+
+    pub fn official_plugins_calls(&self) -> usize {
+        self.recorded.lock().official_plugins_calls
+    }
+
+    pub fn reset_official_plugins_calls(&self) {
+        self.recorded.lock().official_plugins_calls = 0;
     }
 
     pub fn fresh() -> Arc<Self> {
@@ -1375,7 +1387,9 @@ impl UiHost for MockUiHost {
     }
 
     fn official_plugins(&self) -> Option<Vec<crate::host::OfficialPlugin>> {
-        self.recorded.lock().official_plugins.clone()
+        let mut recorded = self.recorded.lock();
+        recorded.official_plugins_calls += 1;
+        recorded.official_plugins.clone()
     }
 
     fn install_official_plugin(
@@ -1383,21 +1397,26 @@ impl UiHost for MockUiHost {
         name: String,
     ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
         let (answer, reply) = futures::channel::oneshot::channel();
-        let mut recorded = self.recorded.lock();
-        let result = match recorded.official_failure.clone() {
-            Some(reason) => Err(reason),
-            None => {
-                if let Some(plugin) = recorded
-                    .official_plugins
-                    .iter_mut()
-                    .flatten()
-                    .find(|p| p.name == name)
-                {
-                    plugin.state = crate::host::OfficialPluginState::Installed;
+        let result = {
+            let mut recorded = self.recorded.lock();
+            match recorded.official_failure.clone() {
+                Some(reason) => Err(reason),
+                None => {
+                    if let Some(plugin) = recorded
+                        .official_plugins
+                        .iter_mut()
+                        .flatten()
+                        .find(|p| p.name == name)
+                    {
+                        plugin.state = crate::host::OfficialPluginState::Installed;
+                    }
+                    Ok(())
                 }
-                Ok(())
             }
         };
+        if result.is_ok() {
+            self.signal.emit(crate::host_data::HostTopics::PLUGINS);
+        }
         let _ = answer.send(result);
         Some(reply)
     }

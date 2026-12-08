@@ -13,6 +13,7 @@ use crate::plugins::official::{
     self as legacy, CANCELLED, Download, Limits, Pinned, discard, snapshot, tree_pinned,
     unpack_pinned,
 };
+pub use crate::plugins::official::{TreeStamp, tree_stamp};
 
 pub const RECEIPTS_FILE: &str = "official.json";
 pub const MAX_RECEIPTS_BYTES: u64 = 64 * 1024;
@@ -120,11 +121,15 @@ pub fn trusted_copy(
     (pinned.payload() == receipt.digest).then(|| Arc::new(pinned))
 }
 
+pub fn intact_receipt(receipt: &Receipt, id: &str, dir: &Path) -> bool {
+    dir.file_name().is_some_and(|name| name == id)
+        && tree_pinned(dir).is_some_and(|pinned| pinned.payload() == receipt.digest)
+}
+
 pub fn intact_copy(receipts: &BTreeMap<String, Receipt>, id: &str, dir: &Path) -> bool {
-    receipts.get(id).is_some_and(|receipt| {
-        dir.file_name().is_some_and(|name| name == id)
-            && tree_pinned(dir).is_some_and(|pinned| pinned.payload() == receipt.digest)
-    })
+    receipts
+        .get(id)
+        .is_some_and(|receipt| intact_receipt(receipt, id, dir))
 }
 
 pub fn verified_manifest(

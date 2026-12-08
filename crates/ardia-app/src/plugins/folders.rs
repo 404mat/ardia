@@ -103,8 +103,9 @@ pub fn parse_coming_soon(text: &str) -> Vec<ComingSoonEntry> {
         .collect()
 }
 
-pub fn bundled_coming_soon() -> Vec<ComingSoonEntry> {
-    parse_coming_soon(PIN_TEXT)
+pub fn bundled_coming_soon() -> &'static [ComingSoonEntry] {
+    static ENTRIES: std::sync::OnceLock<Vec<ComingSoonEntry>> = std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| parse_coming_soon(PIN_TEXT))
 }
 
 impl PinEntry {

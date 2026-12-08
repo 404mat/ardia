@@ -467,7 +467,8 @@ fn official_row(view: &SettingsWindowView, plugin: &OfficialPlugin) -> AnyElemen
     let name = plugin.name.clone();
     let programs = programs_of(view, &name);
     let busy = view.extras.official_busy.contains(&name);
-    let unsaved = view.host.plugin_detail(&name).is_some_and(|d| d.unsaved);
+    let detail = view.host.plugin_detail(&name);
+    let unsaved = detail.as_ref().is_some_and(|d| d.unsaved);
     let failure = view
         .extras
         .official_failures
@@ -476,10 +477,7 @@ fn official_row(view: &SettingsWindowView, plugin: &OfficialPlugin) -> AnyElemen
         .or(unsaved.then_some(UNSAVED));
     let progress = view.host.official_install_progress(name.clone());
     let shown = official_view(plugin, programs.as_ref(), busy, failure, progress);
-    let full_control = view
-        .host
-        .plugin_detail(&name)
-        .is_some_and(|d| d.full_control);
+    let full_control = detail.as_ref().is_some_and(|d| d.full_control);
     let line: Vec<String> = full_control
         .then(|| FULL_CONTROL_SUMMARY.to_owned())
         .into_iter()

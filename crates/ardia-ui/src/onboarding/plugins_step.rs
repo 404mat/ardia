@@ -217,7 +217,7 @@ impl PluginsStep {
 
 impl OnboardingWindowView {
     pub(crate) fn official_plugins(&self) -> Vec<OfficialPlugin> {
-        offered(&self.host.official_plugins().unwrap_or_default())
+        offered(self.official_plugins.as_deref().unwrap_or_default())
     }
 
     fn install_queue(
@@ -246,6 +246,7 @@ impl OnboardingWindowView {
                 if this.plugins_step.run != run {
                     return;
                 }
+                this.official_plugins = this.host.official_plugins();
                 this.plugins_step.finished_one(&name, result);
                 this.install_queue(names, window, cx);
             });

@@ -1129,6 +1129,113 @@ fn archive_payload_as(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeStamp {
+    entries: Vec<TreeEntryStamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TreeEntryStamp {
+    name: String,
+    kind: TreeEntryKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TreeEntryKind {
+    Dir,
+    File {
+        len: u64,
+        modified: Option<std::time::SystemTime>,
+        executable: bool,
+        #[cfg(unix)]
+        unix: (u64, u64, i64, i64, i64, i64),
+        #[cfg(windows)]
+        windows: (u64, u64, u32),
+    },
+}
+
+fn file_stamp_kind(meta: &std::fs::Metadata, executable: bool) -> TreeEntryKind {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        TreeEntryKind::File {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            executable,
+            unix: (
+                meta.dev(),
+                meta.ino(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+            ),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        TreeEntryKind::File {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            executable,
+            windows: (
+                meta.creation_time(),
+                meta.last_write_time(),
+                meta.file_attributes(),
+            ),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        TreeEntryKind::File {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            executable,
+        }
+    }
+}
+
+pub fn tree_stamp(root: &Path) -> Option<TreeStamp> {
+    let root_meta = std::fs::symlink_metadata(root).ok()?;
+    if !root_meta.is_dir() || is_reparse(&root_meta) {
+        return None;
+    }
+    let mut entries = Vec::new();
+    let mut pending = vec![String::new()];
+    while let Some(relative) = pending.pop() {
+        for entry in std::fs::read_dir(root.join(&relative)).ok()? {
+            let entry = entry.ok()?;
+            let file_name = entry.file_name();
+            let leaf = file_name.to_str()?;
+            let name = if relative.is_empty() {
+                leaf.to_owned()
+            } else {
+                format!("{relative}/{leaf}")
+            };
+            let path = root.join(&name);
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            if meta.is_dir() && !is_reparse(&meta) {
+                entries.push(TreeEntryStamp {
+                    name: name.clone(),
+                    kind: TreeEntryKind::Dir,
+                });
+                pending.push(name);
+            } else if meta.is_file() && !is_reparse(&meta) {
+                let executable = pinned_executable(u64::from(mode_of(&meta)), KEEPS_EXECUTE_BITS);
+                entries.push(TreeEntryStamp {
+                    name,
+                    kind: file_stamp_kind(&meta, executable),
+                });
+            } else {
+                return None;
+            }
+        }
+    }
+    entries.sort_by(|left, right| left.name.cmp(&right.name));
+    Some(TreeStamp { entries })
+}
+
 pub fn tree_pinned(root: &Path) -> Option<Pinned> {
     tree_pinned_as(root, KEEPS_EXECUTE_BITS)
 }

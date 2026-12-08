@@ -90,6 +90,7 @@ impl Manager {
             return Err(official::FOLDER_TAKEN.to_owned());
         }
         self.stop_locked(name, false);
+        self.invalidate_intact(name);
         let installed = official::install_archive(&self.package(entry, &root, cancel), archive);
         if installed.as_ref().err().map(String::as_str) == Some(CANCELLED) {
             ardia_telemetry::counts::count("plugin_v3_official_cancelled");
@@ -161,7 +162,11 @@ impl Manager {
             return Err(CANCELLED.to_owned());
         }
         let receipts = official::read_receipts(&self.config.data_dir);
-        if official::up_to_date(&self.official_catalog(), &receipts, name) && self.intact(name) {
+        if official::up_to_date(&self.official_catalog(), &receipts, name)
+            && receipts
+                .get(name)
+                .is_some_and(|receipt| self.intact_verified(name, receipt))
+        {
             return Ok(None);
         }
         self.download_and_install(name, transport, cancel).map(Some)
@@ -284,6 +289,7 @@ impl Manager {
             return Err(format!("{name} {NOT_OURS}"));
         }
         self.disable_locked(name);
+        self.invalidate_intact(name);
         let folder = self.official_root().join(name);
         if let Err(problem) = std::fs::remove_dir_all(&folder)
             && problem.kind() != std::io::ErrorKind::NotFound

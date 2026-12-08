@@ -244,3 +244,78 @@ fn removing_a_migrated_official_plugin_clears_its_legacy_copy_and_secrets_so_it_
     assert!(!bench.manager.is_running("cli"));
     bench.manager.shutdown();
 }
+
+#[test]
+fn repeated_official_queries_reuse_cached_verification_and_still_detect_tampering() {
+    let bench = bench();
+    let good = archive("1.0.0", "");
+    bench.manager.set_official_catalog(vec![entry(&good, None)]);
+    bench
+        .manager
+        .install_official_archive("cli", &super::official::tests::saved(&bench, &good))
+        .unwrap();
+    let catalog = bench.manager.official_catalog();
+    bench.manager.shutdown();
+
+    let fresh = Manager::new(
+        super::manager::ManagerConfig {
+            data_dir: bench.data.clone(),
+            config_dir: bench.config,
+            isolated: true,
+            persist_grants: true,
+        },
+        Arc::new(super::programs_tests::NoBrowser),
+        Arc::new(super::programs_tests::Quiet),
+    );
+    fresh.set_official_catalog(catalog);
+    fresh.discover();
+
+    let first = fresh.official_plugins();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].state, OfficialPluginState::Installed);
+    assert_eq!(fresh.intact_hash_passes(), 1);
+
+    for _ in 0..10 {
+        let listed = fresh.official_plugins();
+        assert_eq!(listed[0].state, OfficialPluginState::Installed);
+    }
+    for _ in 0..5 {
+        let detail = fresh.official_detail("cli").expect("v3 detail");
+        assert!(
+            !detail
+                .problems
+                .iter()
+                .any(|p| p == super::official::TAMPERED_OFFICIAL)
+        );
+    }
+    assert_eq!(
+        fresh.intact_hash_passes(),
+        1,
+        "steady-state UI queries must reuse the cached verification"
+    );
+
+    let binary = fresh.official_root().join("cli/bin/ardia");
+    std::fs::write(&binary, "#!/bin/sh\necho tampered\n").unwrap();
+
+    let after_tamper = fresh.official_plugins();
+    assert_eq!(after_tamper[0].state, OfficialPluginState::Available);
+    assert_eq!(fresh.intact_hash_passes(), 2);
+
+    let detail = fresh.official_detail("cli").expect("v3 detail");
+    assert!(
+        detail
+            .problems
+            .iter()
+            .any(|p| p == super::official::TAMPERED_OFFICIAL)
+    );
+    for _ in 0..5 {
+        let listed = fresh.official_plugins();
+        assert_eq!(listed[0].state, OfficialPluginState::Available);
+    }
+    assert_eq!(fresh.intact_hash_passes(), 2);
+
+    std::fs::remove_dir_all(fresh.official_root().join("cli")).unwrap();
+    let after_remove = fresh.official_plugins();
+    assert_eq!(after_remove[0].state, OfficialPluginState::Available);
+    assert_eq!(fresh.intact_hash_passes(), 2);
+}
