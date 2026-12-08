@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,13 @@ packaging = module('packaging', REPO / 'scripts/linux/package.py')
 elf_fixture = module('elf_fixture', REPO / 'scripts/linux/elf_fixture.py')
 formats = packaging.linux_formats
 
+
+def bash_shells():
+    found = {}
+    for candidate in (shutil.which('bash'), '/bin/bash'):
+        if candidate and os.path.exists(candidate):
+            found.setdefault(os.path.realpath(candidate), candidate)
+    return list(found.values())
 
 
 class RetireSeriesBaseTests(unittest.TestCase):
@@ -210,6 +218,60 @@ class TargetTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 result = apply('--check')
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class BuildStepTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = pathlib.Path(scratch.name)
+        self.repo = root / 'repo'
+        self.build = self.repo / 'engine/patches/build'
+        self.build.mkdir(parents=True)
+        (self.repo / 'engine/patches/series').write_text('')
+        for name in ('05-build.sh', 'env.sh', 'target_config.py'):
+            shutil.copy2(BUILD / name, self.build / name)
+        (self.build / 'step-guard.sh').write_text('')
+        (self.build / 'pathguard.py').write_text('')
+        game = self.build / 'game-resource.sh'
+        game.write_text('#!/usr/bin/env bash\nexit 0\n')
+        game.chmod(0o755)
+        self.cb = root / 'chromium-build'
+        (self.cb / 'chromium_git/chromium/src').mkdir(parents=True)
+        (self.cb / 'depot_tools').mkdir()
+        autoninja = self.cb / 'depot_tools/autoninja'
+        autoninja.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n')
+        autoninja.chmod(0o755)
+        self.platform = 'mac' if sys.platform == 'darwin' else 'linux'
+        self.config = target.configuration(self.platform, 'arm64', {})
+
+    def autoninja_args(self, shell, **extra):
+        env = {key: value for key, value in os.environ.items() if key not in ('JOBS', 'TARGETS', 'KEEP_GOING', 'GN_OUT_CONFIGS')}
+        env.update(AC_CHROMIUM_BUILD=str(self.cb), AC_REPO=str(self.repo), AC_TARGET_OS=self.platform, AC_TARGET_CPU='arm64', **extra)
+        result = subprocess.run([shell, str(self.build / '05-build.sh'), '--apply'], env=env, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, f'{shell}: {result.stderr}')
+        return result.stdout.split()
+
+    def autoninja_tail(self):
+        return ['-k', '0', '-C', f'out/{self.config["GN_OUT_CONFIGS"]}', *self.config['AC_CHROMIUM_TARGET'].split()]
+
+    def test_autoninja_takes_no_job_flag_when_jobs_is_unset(self):
+        for shell in bash_shells():
+            with self.subTest(shell=shell):
+                self.assertEqual(self.autoninja_args(shell), self.autoninja_tail())
+
+    def test_jobs_becomes_the_job_flag(self):
+        for shell in bash_shells():
+            with self.subTest(shell=shell):
+                self.assertEqual(self.autoninja_args(shell, JOBS='8'), ['-j', '8', *self.autoninja_tail()])
+
+    def test_a_step_never_expands_an_array_that_can_stay_empty_without_the_guard(self):
+        for script in sorted(BUILD.glob('*.sh')):
+            text = script.read_text()
+            for name in sorted(set(re.findall(r'^\s*(?:local\s+)?(\w+)=\(\)', text, re.M))):
+                guarded = f'${{{name}[@]+"${{{name}[@]}}"}}'
+                bare = re.findall(r'\$\{' + name + r'\[[@*]\]\}', text.replace(guarded, ''))
+                self.assertEqual(bare, [], f'{script.name}: {name}=() can stay empty, and bash older than 4.4 (macOS /bin/bash 3.2) stops with "{name}[@]: unbound variable" under set -u; expand it as {guarded}')
 
 
 class SeriesFixtureTests(unittest.TestCase):
