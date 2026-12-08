@@ -1435,7 +1435,7 @@ impl AppCoordinator {
         active_tab: Option<&TabId>,
         current: Option<EngineTabId>,
         now: std::time::Instant,
-    ) {
+    ) -> bool {
         self.bridge
             .lock()
             .strip_follow
@@ -1462,10 +1462,12 @@ impl AppCoordinator {
                 if let Some(tab) = active_tab {
                     self.note_front_tab(window_id, tab);
                 }
+                true
             }
             Err(problem) => {
                 ardia_telemetry::counts::count("tab_strip_commands_refused");
-                log::debug!("{window_id} couldn't show its tab: {problem}")
+                log::debug!("{window_id} couldn't show its tab: {problem}");
+                false
             }
         }
     }
@@ -1603,7 +1605,7 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
-        self.activate_engine_tab(
+        let shown = self.activate_engine_tab(
             window_id,
             &engine,
             pending.0,
@@ -1612,6 +1614,9 @@ impl AppCoordinator {
             pending.3,
             std::time::Instant::now(),
         );
+        if shown {
+            self.ask_to_refocus_page(&pending.2);
+        }
     }
 
     pub(crate) fn forget_engine_profile(&self, engine_profile: EngineProfileId) -> Vec<ProfileId> {
@@ -3014,6 +3019,7 @@ impl AppCoordinator {
         bridge.toolbar_snapshots.remove(window);
         bridge.snapshots_pending.remove(window);
         bridge.pin_dialogs.remove(window);
+        bridge.pages_to_refocus.remove(window);
     }
 }
 
@@ -3367,6 +3373,106 @@ mod little_frame_tests {
                 .strip_follow
                 .pending_echoes(&self.window)
         }
+    }
+
+    #[test]
+    fn a_shown_page_is_refocused_after_its_document_commits_or_its_deferred_switch_lands() {
+        let world = SwitchWorld::new();
+        let take = |world: &SwitchWorld| {
+            ardia_ui::UiHost::take_pages_to_refocus(world.app.as_ref(), &world.window)
+        };
+        world.select(1);
+        let ticket = world.defer(1).expect("deferred");
+        world.app.reconcile();
+        take(&world);
+        world.release(1, ticket);
+        assert_eq!(world.shown(), Some(world.tabs[1].1));
+        assert_eq!(take(&world), vec![world.tabs[1].0.clone()]);
+        assert!(take(&world).is_empty(), "a request is handed over once");
+
+        world.engine.emit(EngineEvent::DocumentCommitted {
+            tab: world.tabs[1].1,
+        });
+        world.app.pump();
+        assert_eq!(take(&world), vec![world.tabs[1].0.clone()]);
+
+        world.engine.emit(EngineEvent::DocumentCommitted {
+            tab: world.tabs[0].1,
+        });
+        world.app.pump();
+        assert!(
+            take(&world).is_empty(),
+            "a tab the window doesn't show never asks for focus"
+        );
+    }
+
+    #[test]
+    fn refocus_requests_go_with_an_engine_closed_window_and_never_queue_for_little_ardia() {
+        let world = SwitchWorld::new();
+        world.engine.emit(EngineEvent::DocumentCommitted {
+            tab: world.tabs[2].1,
+        });
+        world.app.pump();
+        assert!(
+            world
+                .app
+                .bridge
+                .lock()
+                .pages_to_refocus
+                .contains_key(&world.window),
+            "the shown page's commit is queued"
+        );
+        world.engine.emit(EngineEvent::WindowClosed {
+            window: world.engine_window,
+        });
+        world.app.pump();
+        assert!(
+            !world
+                .app
+                .bridge
+                .lock()
+                .pages_to_refocus
+                .contains_key(&world.window),
+            "a window the engine closed leaves nothing queued"
+        );
+
+        let world = SwitchWorld::new();
+        let little = world
+            .app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::LittleArdia,
+                profile: None,
+                url: Some("https://little.test/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .expect("Little Ardia");
+        world.app.pump();
+        let page = world
+            .app
+            .store()
+            .snapshot()
+            .window(little.as_str())
+            .and_then(|window| window.active_tab())
+            .cloned()
+            .expect("Little Ardia's page");
+        world
+            .app
+            .bridge
+            .lock()
+            .shown
+            .insert(little.clone(), vec![page.clone()]);
+        world.app.ask_to_refocus_page(&page);
+        assert!(
+            !world
+                .app
+                .bridge
+                .lock()
+                .pages_to_refocus
+                .contains_key(&little),
+            "Little Ardia never takes the queue, so nothing is left in it"
+        );
     }
 
     #[test]

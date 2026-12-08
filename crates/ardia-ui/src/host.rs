@@ -922,6 +922,10 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
+    fn take_pages_to_refocus(&self, _window: &WindowId) -> Vec<TabId> {
+        Vec::new()
+    }
+
     fn set_page_inert(&self, _window: WindowId, _inert: bool) {}
 
     fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
