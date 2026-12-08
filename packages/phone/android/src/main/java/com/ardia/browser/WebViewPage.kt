@@ -177,7 +177,8 @@ internal class WebViewPage(
     private val pageTouched = MutableStateFlow(false)
     private var touchReleasedAt = Long.MIN_VALUE
     private var lastScrolledAt = 0L
-    private var toneScrollRevision = 0L
+    private val mutableScrollRevision = MutableStateFlow(0L)
+    override val scrollRevision: StateFlow<Long> = mutableScrollRevision
     private var toneCopies = 0
     private var lastTouchY = 0f
     internal val answeredSignIns = HashSet<String>()
@@ -493,13 +494,13 @@ internal class WebViewPage(
         val currentOrigin = IntArray(2)
         val scrollX = web.scrollX
         val scrollY = web.scrollY
-        val scrolled = toneScrollRevision
+        val scrolled = mutableScrollRevision.value
         val contentVersion = viewVersion
         val unchanged = {
             web.getLocationInWindow(currentOrigin)
             webView === web && viewVersion == contentVersion &&
                 web.width == width && web.height == height && web.scrollX == scrollX && web.scrollY == scrollY &&
-                toneScrollRevision == scrolled && currentOrigin.contentEquals(origin) && currentToneRoute(web) == route
+                mutableScrollRevision.value == scrolled && currentOrigin.contentEquals(origin) && currentToneRoute(web) == route
         }
         lastToneRoute = route
         val topPixels = sampleBand(web, top, route) ?: return@withContext null
@@ -1342,7 +1343,7 @@ internal class WebViewPage(
 
     internal fun scrolled(web: WebView, scrollY: Int) {
         if (web !== webView) return
-        toneScrollRevision += 1
+        mutableScrollRevision.value += 1
         lastScrolledAt = SystemClock.uptimeMillis()
         val atTop = scrollY <= 1
         if (scrollSource != ROOT_SCROLLER) {
@@ -1365,7 +1366,7 @@ internal class WebViewPage(
 
     internal fun innerScrolled(web: WebView, scroll: TouchScrollers.InnerScroll) {
         if (web !== webView) return
-        toneScrollRevision += 1
+        mutableScrollRevision.value += 1
         lastScrolledAt = SystemClock.uptimeMillis()
         if (isNavigatingHistory) {
             scrollSource = null

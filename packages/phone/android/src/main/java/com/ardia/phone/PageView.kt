@@ -36,10 +36,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class PageView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
@@ -665,9 +661,12 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     }
 
     private suspend fun sampleTone(page: Page) {
-        val changes = page.state.map { Triple(it.isLoading, it.scrollDirection, it.isScrolledToTop) }.distinctUntilChanged()
-        combine(changes, toneResamples) { state, _ -> state }.collectLatest { (loading, _, _) ->
-            if (loading) return@collectLatest
+        PageToneSampling.observe(
+            states = page.state,
+            resamples = toneResamples,
+            scrolls = page.scrollRevision,
+            isPaused = { toneSamplingPaused },
+        ) {
             var counted = false
             fun discard() {
                 if (counted || isPrivate || page.isPrivate) return
