@@ -385,8 +385,10 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             caption_corner: wants_corner(
                 if strip.is_some() {
                     crate::window::caption_buttons::Spot::Strip
-                } else {
+                } else if arc {
                     crate::window::caption_buttons::Spot::Bare
+                } else {
+                    crate::window::caption_buttons::Spot::BareToolbar
                 },
                 input.full_screen,
             )
@@ -497,7 +499,8 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         controls: on_screen_spot,
         caption_corner: wants_corner(
             match on_screen_spot {
-                None => crate::window::caption_buttons::Spot::Bare,
+                None if arc => crate::window::caption_buttons::Spot::Bare,
+                None => crate::window::caption_buttons::Spot::BareToolbar,
                 Some(_) if arc => crate::window::caption_buttons::Spot::ArcSidebar,
                 Some(_) => crate::window::caption_buttons::Spot::DiaSidebar,
             },
