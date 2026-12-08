@@ -737,17 +737,15 @@ python3 scripts/linux/package.py \
   --out "$CB/chromium_git/chromium/src/out/$GN_OUT_CONFIGS" \
   --app-lib "$app_lib" \
   --content-blocker "$(scripts/linux/fetch-ubo.sh)" \
-  --plugin-launcher packages/plugin-broker/target/x86_64-unknown-linux-gnu/release/ardia-plugin-launcher \
   --destination "$CB/artifacts/ardia-linux-$AC_TARGET_CPU.tar.xz"
 ```
 
 - **App library.** `--app-lib` is the GPUI app built from `crates/ardia-app-host`; it ships as
-  `lib/ardia/libardia_app.so`, which the engine loads at start. `scripts/linux/build-gpui.sh` builds it (and
-  `ardia-plugin-host`) with its pinned cargo-zigbuild and zig against glibc 2.28, and package.py reads each ELF
-  version table (`scripts/linux/glibc_baseline.py`) and refuses a library or plugin host that needs a newer glibc or
+  `lib/ardia/libardia_app.so`, which the engine loads at start. `scripts/linux/build-gpui.sh` builds it
+  with its pinned cargo-zigbuild and zig against glibc 2.28, and package.py reads its ELF
+  version table (`scripts/linux/glibc_baseline.py`) and refuses a library that needs a newer glibc or
   any `GLIBC_*` tag that is not a plain version (`GLIBC_ABI_DT_RELR`, `GLIBC_PRIVATE`), so the packages install
-  where the engine runs (RHEL 9 has glibc 2.34). `--plugin-host <path>` adds the optional
-  `ardia-plugin-host` beside it. The retired web UI (`--ui`, `lib/ardia/ardia-ui`) is refused.
+  where the engine runs (RHEL 9 has glibc 2.34). The retired web UI (`--ui`, `lib/ardia/ardia-ui`) is refused.
 
 - **Formats.** `--deb <path>`, `--rpm <path>` and `--appimage <path>` build a `.deb`, an `.rpm` and an AppImage from
   the same tree. The Flatpak is built from the finished tarball (`linux_formats.py from-tarball --flatpak <path>`).
@@ -795,7 +793,7 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - `lib/ardia/chrome`, a script that runs `ardia`, so a browser started before the rename finds its own path when it
     restarts after an update. It can go once no supported release predates the rename. Chromium's singleton and Mesa's
     per-application defaults still expect the name `chrome` ([known issue](../../spec/known-issues/linux-binary-name.md));
-  - `lib/ardia/libardia_app.so`, and `lib/ardia/ardia-plugin-host` with `--plugin-host`;
+  - `lib/ardia/libardia_app.so`;
   - `lib/ardia/Resources/Extensions/ublock` and `Resources/Extensions/ublock.fingerprint`;
   - `lib/ardia/VERSION` (with `--version`), one line with the Ardia version (`0.2.44`, `0.2.44-nightly.3`);
   - `lib/ardia/ardia-update` (mode 0755), the self-update helper, `lib/ardia/ardia-update-verify` (0755, with

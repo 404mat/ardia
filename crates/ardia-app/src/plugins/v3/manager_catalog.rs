@@ -191,6 +191,49 @@ impl Manager {
         )
     }
 
+    pub fn official_plugins(&self) -> Vec<OfficialPlugin> {
+        let mut shown: Vec<OfficialPlugin> = self
+            .official_catalog()
+            .into_iter()
+            .map(|entry| {
+                let offered = entry.url.is_some();
+                OfficialPlugin {
+                    name: entry.name,
+                    title: entry.title,
+                    blurb: entry.blurb,
+                    icon: entry.icon,
+                    state: if offered {
+                        OfficialPluginState::Available
+                    } else {
+                        OfficialPluginState::Unsupported
+                    },
+                    version: Some(entry.version).filter(|version| !version.is_empty()),
+                    update: None,
+                    example: entry.example.filter(|_| offered),
+                }
+            })
+            .collect();
+        for soon in crate::plugins::folders::bundled_coming_soon() {
+            if !crate::plugins::folders::experiment_on(&soon.experiment)
+                || shown.iter().any(|plugin| plugin.name == soon.name)
+            {
+                continue;
+            }
+            shown.push(OfficialPlugin {
+                name: soon.name,
+                title: soon.title,
+                blurb: soon.blurb,
+                icon: soon.icon,
+                state: OfficialPluginState::ComingSoon,
+                version: None,
+                update: None,
+                example: None,
+            });
+        }
+        self.show_officials(&mut shown);
+        shown
+    }
+
     pub fn show_officials(&self, shown: &mut [OfficialPlugin]) {
         let catalog = self.official_catalog();
         let receipts = official::read_receipts(&self.config.data_dir);

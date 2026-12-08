@@ -525,7 +525,6 @@ pub struct AppCoordinator {
     store_subscription: Mutex<Option<ardia_state::Subscription>>,
     pub(crate) signal: HostSignal,
     pub(crate) icon_disk: Option<crate::favicons::DiskCache>,
-    pub(crate) plugins: Mutex<Option<Arc<crate::plugins::PluginService>>>,
     pub(crate) plugins_v3: Mutex<Option<Arc<crate::plugins::v3::Manager>>>,
     theme_bell: Arc<crate::plugins::v3::ThemeBell>,
     pub(crate) plugin_ui: Arc<crate::plugins::v3::ui::ChannelSink>,
@@ -657,7 +656,6 @@ impl AppCoordinator {
             settings_window: Mutex::new(None),
             store_subscription: Mutex::new(None),
             signal: HostSignal::new(),
-            plugins: Mutex::new(None),
             plugins_v3: Mutex::new(None),
             theme_bell: Arc::default(),
             plugin_ui: Arc::default(),
@@ -806,10 +804,6 @@ impl AppCoordinator {
         let scripts = self.user_scripts.lock().take();
         if let Some(scripts) = scripts {
             scripts.stop();
-        }
-        let plugins = self.plugins.lock().take();
-        if let Some(plugins) = plugins {
-            plugins.stop_all();
         }
         self.retire_plugins_v3();
         self.plugin_ui.disconnect();
@@ -1099,16 +1093,23 @@ impl AppCoordinator {
 
     pub fn start_plugins(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
         let started = std::time::Instant::now();
-        let service = crate::plugins::start(self, data_dir, scratch);
+        crate::plugins::after_update::take_quit_stops(
+            data_dir,
+            &crate::counted::token()
+                .map(|c| c.epoch().to_owned())
+                .unwrap_or_default(),
+        );
+        let home = crate::plugins::folders::home_dir();
+        let config_dir =
+            crate::plugins::folders::config_dir_for(data_dir, scratch, home.as_deref());
+        crate::control_events::record_launch(&self.store().snapshot());
+        self.start_plugins_v3(data_dir, scratch);
+        crate::config_problems::start(self);
+        crate::config_theme::start(self, config_dir);
         ardia_telemetry::counts::add(
             PLUGIN_START_MS,
             started.elapsed().as_millis().min(u128::from(u32::MAX)) as u64,
         );
-        let config_dir = service.folders().config_dir.clone();
-        *self.plugins.lock() = Some(service);
-        self.start_plugins_v3(data_dir, scratch);
-        crate::config_problems::start(self);
-        crate::config_theme::start(self, config_dir);
     }
 
     fn start_plugins_v3(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
@@ -1139,44 +1140,6 @@ impl AppCoordinator {
 
     pub(crate) fn theme_stale(&self) {
         self.theme_bell.ring();
-    }
-
-    pub fn start_plugins_async(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
-        let started = std::time::Instant::now();
-        let service = crate::plugins::create(self, data_dir, scratch);
-        service.begin_async_start();
-        let config_dir = service.folders().config_dir.clone();
-        *self.plugins.lock() = Some(service.clone());
-        self.start_plugins_v3(data_dir, scratch);
-        crate::config_problems::start(self);
-        crate::config_theme::start(self, config_dir);
-        let bg_service = service.clone();
-        let bg_dir = data_dir.to_path_buf();
-        if crate::counted::thread_under("plugins-start", crate::counted::token(), move || {
-            crate::plugins::finish_start(&bg_service, &bg_dir);
-            ardia_telemetry::counts::add(
-                PLUGIN_START_MS,
-                started.elapsed().as_millis().min(u128::from(u32::MAX)) as u64,
-            );
-        })
-        .is_err()
-        {
-            log::warn!("couldn't start plugins in the background; starting synchronously");
-            crate::plugins::finish_start(&service, data_dir);
-            ardia_telemetry::counts::add(
-                PLUGIN_START_MS,
-                started.elapsed().as_millis().min(u128::from(u32::MAX)) as u64,
-            );
-        }
-    }
-
-    pub fn plugin_service(&self) -> Option<Arc<crate::plugins::PluginService>> {
-        self.plugins.lock().clone()
-    }
-
-    pub(crate) fn plugins_discovering(&self) -> bool {
-        self.plugin_service()
-            .is_some_and(|service| service.is_discovering())
     }
 
     pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
@@ -1540,12 +1503,11 @@ impl AppCoordinator {
         for _ in 0..MAX_PUMP_ROUNDS {
             let events = self.feed.take_counted();
             let jobs: Vec<Job> = self.jobs.lock().drain(..).collect();
-            let urls: Vec<crate::counted::Counted<(String, Batch)>> =
-                if self.is_started() && !self.plugins_discovering() {
-                    std::mem::take(&mut *self.pending_urls.lock())
-                } else {
-                    Vec::new()
-                };
+            let urls: Vec<crate::counted::Counted<(String, Batch)>> = if self.is_started() {
+                std::mem::take(&mut *self.pending_urls.lock())
+            } else {
+                Vec::new()
+            };
             let dirty = self.dirty.swap(false, Ordering::AcqRel);
             if events.is_empty() && jobs.is_empty() && urls.is_empty() && !dirty {
                 break;
@@ -2548,10 +2510,6 @@ impl AppCoordinator {
         self.bridge.lock().engine_new_tabs.remove(tab);
         if let Some(page) = ardia_ui::InternalPage::of(url) {
             self.show_internal_page(tab, &page);
-            return;
-        }
-        if let Some(title) = self.plugin_page_title(url) {
-            self.show_plugin_page(tab, url, title);
             return;
         }
         if self.leaves_internal_page_in_place(tab, url) {
@@ -4048,15 +4006,10 @@ impl ClosingPages {
     }
 }
 
-fn plugin_route<'a>(
-    v3: Option<&'a Arc<crate::plugins::v3::Manager>>,
-    legacy: Option<&'a crate::plugins::PluginService>,
-) -> crate::plugins::v3::settings_route::Route<'a> {
-    crate::plugins::v3::settings_route::Route {
-        v3,
-        legacy: legacy
-            .map(|service| service as &dyn crate::plugins::v3::settings_route::LegacyPlugins),
-    }
+fn plugin_route(
+    v3: Option<&Arc<crate::plugins::v3::Manager>>,
+) -> crate::plugins::v3::settings_route::Route<'_> {
+    crate::plugins::v3::settings_route::Route { v3 }
 }
 
 fn same_tabs(left: &[TabId], right: &[TabId]) -> bool {
@@ -4534,10 +4487,7 @@ impl UiHost for AppCoordinator {
 
     fn stop_loading(&self, tab: TabId) {
         self.bridge.lock().hard_reload_on_bind.remove(&tab);
-        if self.internal_page_of(&tab).is_some()
-            || self.shows_plugin_page(&tab)
-            || self.webkit_stop(&tab)
-        {
+        if self.internal_page_of(&tab).is_some() || self.webkit_stop(&tab) {
             return;
         }
         self.with_engine_tab(&tab, "stop", |engine, id| engine.stop(id));
@@ -5279,26 +5229,10 @@ impl UiHost for AppCoordinator {
         self.write_profile_flag(&profile, flag, on);
     }
 
-    fn plugin_rows(&self) -> Vec<ardia_ui::PluginRow> {
-        let Some(service) = self.plugins.lock().clone() else {
-            return Vec::new();
-        };
-        let mut rows: Vec<ardia_ui::PluginRow> = service
-            .listings()
-            .into_iter()
-            .map(|(name, active, problems)| ardia_ui::PluginRow {
-                name,
-                active,
-                problems,
-            })
-            .collect();
-        rows.sort_by(|a, b| a.name.cmp(&b.name));
-        rows
-    }
-
     fn plugin_folder(&self) -> Option<String> {
-        let service = self.plugins.lock().clone()?;
-        Some(service.folders().user_root().to_string_lossy().into_owned())
+        let manager = self.plugins_v3()?;
+        let [_, (config_root, _)] = manager.roots();
+        Some(config_root.to_string_lossy().into_owned())
     }
 
     fn access_disclosures(&self) -> Vec<ardia_ui::plugins::disclosure::AccessDisclosure> {
@@ -5314,25 +5248,25 @@ impl UiHost for AppCoordinator {
     }
 
     fn turn_plugin_off(&self, name: String) {
-        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
-        plugin_route(v3.as_ref(), legacy.as_deref()).turn_off(&name);
+        let v3 = self.plugins_v3();
+        plugin_route(v3.as_ref()).turn_off(&name);
         self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
     }
 
     fn turn_plugin_on(&self, name: String) {
-        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
-        plugin_route(v3.as_ref(), legacy.as_deref()).turn_on(&name);
+        let v3 = self.plugins_v3();
+        plugin_route(v3.as_ref()).turn_on(&name);
         self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
     }
 
     fn plugin_programs(&self) -> Vec<ardia_ui::plugins::model::PluginPrograms> {
-        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
-        plugin_route(v3.as_ref(), legacy.as_deref()).plugin_programs()
+        let v3 = self.plugins_v3();
+        plugin_route(v3.as_ref()).plugin_programs()
     }
 
     fn relink_programs(&self, plugin: &str) -> Result<(), String> {
-        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
-        let outcome = plugin_route(v3.as_ref(), legacy.as_deref()).relink_programs(plugin);
+        let v3 = self.plugins_v3();
+        let outcome = plugin_route(v3.as_ref()).relink_programs(plugin);
         self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
         outcome
     }
@@ -6121,16 +6055,16 @@ impl UiHost for AppCoordinator {
     }
 
     fn plugin_detail(&self, name: &str) -> Option<ardia_ui::host::PluginDetail> {
-        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
-        plugin_route(v3.as_ref(), legacy.as_deref()).detail(name)
+        let v3 = self.plugins_v3();
+        plugin_route(v3.as_ref()).detail(name)
     }
 
     fn plugin_removal_identity(
         &self,
         name: &str,
     ) -> Option<ardia_ui::plugins::model::RemovalIdentity> {
-        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
-        plugin_route(v3.as_ref(), legacy.as_deref()).removal_identity(name)
+        let v3 = self.plugins_v3();
+        plugin_route(v3.as_ref()).removal_identity(name)
     }
 
     fn remove_confirmed_plugin(
@@ -6138,18 +6072,14 @@ impl UiHost for AppCoordinator {
         name: &str,
         confirmed: &ardia_ui::plugins::model::RemovalIdentity,
     ) -> ardia_ui::plugins::model::PluginRemoval {
-        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
-        let removal = plugin_route(v3.as_ref(), legacy.as_deref()).remove(name, confirmed);
+        let v3 = self.plugins_v3();
+        let removal = plugin_route(v3.as_ref()).remove(name, confirmed);
         self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
         removal
     }
 
     fn plugin_command(&self, name: &str, command: ardia_ui::host::PluginCommand) {
-        let Some(service) = self.plugins.lock().clone() else {
-            return;
-        };
         match command {
-            ardia_ui::host::PluginCommand::Restart => service.restart_plugin(name),
             ardia_ui::host::PluginCommand::Remove => {
                 let removed = self
                     .plugin_removal_identity(name)
@@ -6158,67 +6088,35 @@ impl UiHost for AppCoordinator {
                     ardia_telemetry::counts::count("plugin_removals");
                 }
             }
-            ardia_ui::host::PluginCommand::ShowLog => {
-                if let Some(log) = service.plugin_log(name) {
-                    self.open_path(log.to_string_lossy().into_owned());
-                }
-            }
+            ardia_ui::host::PluginCommand::Restart | ardia_ui::host::PluginCommand::ShowLog => {}
         }
     }
 
     fn official_plugins(&self) -> Option<Vec<ardia_ui::host::OfficialPlugin>> {
-        let mut shown = self
-            .plugin_service()
-            .map(|service| service.official_plugins())?;
-        if let Some(manager) = self.plugins_v3() {
-            manager.show_officials(&mut shown);
-        }
-        Some(shown)
+        self.plugins_v3().map(|manager| manager.official_plugins())
     }
 
     fn install_official_plugin(
         &self,
         name: String,
     ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
-        if let Some(manager) = self
+        let manager = self
             .plugins_v3()
-            .filter(|manager| manager.serves_official(&name))
-        {
-            return Some(crate::plugins::v3::deliver_official_in_background(
-                &manager, &name,
-            ));
-        }
-        self.plugin_service()
-            .map(|service| service.install_official(&name))
+            .filter(|manager| manager.serves_official(&name))?;
+        Some(crate::plugins::v3::deliver_official_in_background(
+            &manager, &name,
+        ))
     }
 
     fn cancel_official_install(&self, name: String) {
         if let Some(manager) = self.plugins_v3() {
             manager.cancel_official_install(&name);
         }
-        if let Some(service) = self.plugin_service() {
-            service.cancel_official_install(&name);
-        }
-    }
-
-    fn official_install_progress(
-        &self,
-        name: String,
-    ) -> Option<ardia_ui::host::OfficialInstallPhase> {
-        self.plugin_service()
-            .and_then(|service| service.official_install_progress(&name))
     }
 
     fn linked_programs(&self, plugin: String) -> Vec<ardia_ui::host::LinkedProgram> {
-        let (v3, legacy) = (self.plugins_v3(), self.plugin_service());
-        plugin_route(v3.as_ref(), legacy.as_deref()).linked_programs(&plugin)
-    }
-
-    fn plugins(&self) -> Option<Arc<dyn ardia_ui::plugins::PluginHost>> {
-        self.plugins
-            .lock()
-            .clone()
-            .map(|service| service as Arc<dyn ardia_ui::plugins::PluginHost>)
+        let v3 = self.plugins_v3();
+        plugin_route(v3.as_ref()).linked_programs(&plugin)
     }
 
     fn extensions(&self, window_id: &WindowId) -> ExtensionList {
@@ -6848,73 +6746,6 @@ mod tests {
         app.pump();
         assert_eq!(opened_windows(&app), vec![first]);
         assert!(app.first_window_tabs_shown.load(Ordering::Acquire));
-
-        let dir = tempfile::tempdir().unwrap();
-        let data = std::fs::canonicalize(dir.path()).unwrap();
-        let (app, _) = unstarted_app("unit-primary-plugin-hold");
-        app.show_windows_before_tabs();
-        let service = crate::plugins::create(&app, &data, true);
-        service.begin_async_start();
-        *app.plugins.lock() = Some(Arc::clone(&service));
-        let first = open_window(&app, WindowKind::Main, None, Some("https://first.example/"));
-        let focused = open_window(
-            &app,
-            WindowKind::Main,
-            None,
-            Some("ardia://demo-plugin/home"),
-        );
-        assert_eq!(app.focused_window().as_ref(), Some(&focused));
-        let plugin_tab = app
-            .store()
-            .snapshot()
-            .window(focused.as_str())
-            .and_then(|w| w.active_tab().cloned())
-            .unwrap();
-        app.start();
-        assert_eq!(opened_windows(&app), vec![focused]);
-        for _ in 0..3 {
-            app.mark_dirty();
-            app.pump();
-            assert!(opened_windows(&app).is_empty());
-        }
-        assert!(app.engine_tab(&plugin_tab).is_none());
-        assert!(!app.first_window_tabs_shown.load(Ordering::Acquire));
-        service.finish_discovery();
-        let mut later = Vec::new();
-        for _ in 0..3 {
-            app.mark_dirty();
-            app.pump();
-            later.extend(opened_windows(&app));
-        }
-        assert!(app.engine_tab(&plugin_tab).is_some());
-        assert_eq!(later, vec![first]);
-        assert!(app.first_window_tabs_shown.load(Ordering::Acquire));
-
-        let (app, _) = unstarted_app("unit-plugin-defer");
-        let service = crate::plugins::create(&app, &data, true);
-        service.begin_async_start();
-        *app.plugins.lock() = Some(Arc::clone(&service));
-        let window = open_window(
-            &app,
-            WindowKind::Main,
-            None,
-            Some("ardia://demo-plugin/home"),
-        );
-        let plugin_tab = app
-            .store()
-            .snapshot()
-            .window(window.as_str())
-            .and_then(|w| w.active_tab().cloned())
-            .unwrap();
-        app.queue_urls(["https://launch-link.example/".to_owned()]);
-        app.start();
-        app.pump();
-        assert!(app.engine_tab(&plugin_tab).is_none());
-        assert_eq!(app.pending_urls.lock().len(), 1);
-        service.finish_discovery();
-        app.pump();
-        assert!(app.engine_tab(&plugin_tab).is_some());
-        assert!(app.pending_urls.lock().is_empty());
     }
 
     #[test]
@@ -7081,21 +6912,6 @@ mod tests {
         emit_confirm_downloads(&mock, window, 8);
         app.pump();
         assert_eq!(download_questions(&app), [(2, true)]);
-
-        let (app, mock) = plain_app();
-        let dir = tempfile::tempdir().unwrap();
-        let service = crate::plugins::PluginService::new(
-            crate::plugins::PluginFolders::new(dir.path().to_path_buf(), dir.path().join("config")),
-            Arc::new(crate::plugins::CoordinatorEnv::new(app.weak())),
-        );
-        *app.plugins.lock() = Some(service);
-        app.quit_now();
-        assert!(app.is_shutting_down());
-        mock.emit(EngineEvent::QuitCancelled);
-        app.pump();
-        assert!(!app.is_shutting_down() && app.plugin_service().is_some());
-        app.begin_shutdown();
-        assert!(app.plugin_service().is_none());
     }
 
     #[test]

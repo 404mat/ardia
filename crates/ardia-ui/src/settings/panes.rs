@@ -3341,17 +3341,11 @@ fn buttons_checklist(view: &SettingsWindowView) -> AnyElement {
 }
 
 fn programs_description(view: &SettingsWindowView) -> String {
-    let host = view.host.plugins();
-    let any = !view.host.plugin_programs().is_empty();
-    let mut text = if any {
-        "Commands your plugins put in your terminal.".to_owned()
-    } else {
+    if view.host.plugin_programs().is_empty() {
         "None of your plugins add commands to your terminal.".to_owned()
-    };
-    if host.is_some_and(|plugins| plugins.programs_registry_unreadable()) {
-        text.push_str(" Ardia's list of program names kept for its built-in plugins is missing or damaged, so no program goes on PATH. Reinstall Ardia from ardia.dev.");
+    } else {
+        "Commands your plugins put in your terminal.".to_owned()
     }
-    text
 }
 
 pub fn plugin_program_rows(view: &SettingsWindowView) -> Vec<AnyElement> {

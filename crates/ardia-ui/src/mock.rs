@@ -399,7 +399,6 @@ pub struct MockUiHost {
     store: Arc<BrowserStore>,
     recorded: Mutex<Recorded>,
     signal: HostSignal,
-    plugins: Mutex<Option<Arc<dyn crate::plugins::PluginHost>>>,
     media: Mutex<crate::media::session::MediaBook>,
     display: Mutex<HashMap<TabId, crate::media::share::DisplayRequest>>,
     shares: Mutex<HashMap<TabId, (TabId, crate::media::share::TabShare)>>,
@@ -648,7 +647,6 @@ impl MockUiHost {
                 ..Recorded::default()
             }),
             signal: HostSignal::new(),
-            plugins: Mutex::new(None),
             media: Mutex::new(crate::media::session::MediaBook::default()),
             display: Mutex::new(HashMap::new()),
             shares: Mutex::new(HashMap::new()),
@@ -731,11 +729,6 @@ impl MockUiHost {
         let mut recorded = self.recorded.lock();
         recorded.official_plugins = plugins;
         recorded.official_failure = failure;
-    }
-
-    pub fn set_plugins(&self, plugins: Option<Arc<dyn crate::plugins::PluginHost>>) {
-        *self.plugins.lock() = plugins;
-        self.signal.emit(crate::host_data::HostTopics::PLUGINS);
     }
 
     pub fn fresh() -> Arc<Self> {
@@ -2012,10 +2005,6 @@ impl UiHost for MockUiHost {
 
     fn host_signal(&self) -> Option<&HostSignal> {
         Some(&self.signal)
-    }
-
-    fn plugins(&self) -> Option<Arc<dyn crate::plugins::PluginHost>> {
-        self.plugins.lock().clone()
     }
 
     fn extensions(&self, window_id: &WindowId) -> ExtensionList {

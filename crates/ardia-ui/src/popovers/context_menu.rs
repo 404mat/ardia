@@ -216,7 +216,6 @@ pub fn tab_extras(
     tab: &ardia_state::tabs::Tab,
 ) -> crate::popovers::tab_menu_extras::TabExtras {
     use crate::popovers::tab_menu_extras as extras;
-    let active = c.active.is_some_and(|a| a.id == tab.id);
     let calendar = match (c.host.calendar(), c.host.live()) {
         (Some(calendar), Some(live)) if extras::is_calendar_tab(tab) => {
             let dismissed: crate::live::DismissedNow = live
@@ -231,20 +230,10 @@ pub fn tab_extras(
         }
         _ => Vec::new(),
     };
-    let plugins = match c.host.plugins() {
-        Some(host) if !tab.profile_id.is_incognito() => extras::plugin_entries(
-            "tab",
-            &host.menu_entries("tab"),
-            &extras::when_context(c.state, c.window.id.as_str(), tab, active),
-            &extras::tab_context_data(c.window.id.as_str(), tab),
-        ),
-        _ => Vec::new(),
-    };
     extras::TabExtras {
         pip_open: c.host.media_pip_open(&tab.id),
         page_unread: ardia_state::unread::page_unread(tab).is_some(),
         calendar,
-        plugins,
     }
 }
 
@@ -417,20 +406,8 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
         }
         MenuTarget::Group(group) => {
             let shared = shared_folder_menu(c, state, group);
-            let plugins = c
-                .host
-                .plugins()
-                .map(|host| {
-                    crate::plugins::bar_actions::group_menu_entries(
-                        host.as_ref(),
-                        state,
-                        window.id.as_str(),
-                        group,
-                    )
-                })
-                .unwrap_or_default();
             menu_items::with_symbols(
-                menu_items::group_menu_full(state, window, group, c.look.dark, &shared, plugins),
+                menu_items::group_menu_with(state, window, group, c.look.dark, &shared),
                 menu_items::GROUP_SYMBOLS,
             )
         }
@@ -793,7 +770,7 @@ struct CachedMenu {
 #[derive(Clone, PartialEq)]
 enum HostInput {
     Tab(crate::popovers::tab_menu_extras::TabExtras),
-    Group(menu_items::SharedFolderMenu, Vec<MenuEntry>),
+    Group(menu_items::SharedFolderMenu),
     Reload(crate::site::model::ReloadBlocker),
     Download(bool),
 }
@@ -806,20 +783,7 @@ fn host_input(c: &Chrome, target: &MenuTarget) -> Option<HostInput> {
                 .map(|t| tab_extras(c, t))
                 .unwrap_or_default(),
         )),
-        MenuTarget::Group(group) => Some(HostInput::Group(
-            shared_folder_menu(c, c.state, group),
-            c.host
-                .plugins()
-                .map(|host| {
-                    crate::plugins::bar_actions::group_menu_entries(
-                        host.as_ref(),
-                        c.state,
-                        c.window.id.as_str(),
-                        group,
-                    )
-                })
-                .unwrap_or_default(),
-        )),
+        MenuTarget::Group(group) => Some(HostInput::Group(shared_folder_menu(c, c.state, group))),
         MenuTarget::Reload(tab) => Some(HostInput::Reload(crate::site::menus::reload_blocker(
             c, tab,
         ))),

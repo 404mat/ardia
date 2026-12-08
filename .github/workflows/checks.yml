@@ -15,8 +15,6 @@ on:
       - "scripts/**"
       - "extras/**"
       - "tests/**"
-      - "packages/plugin-broker/plugin.schema.json"
-      - "packages/plugin-broker/plugins.md"
       - "spec/privacy.md"
       - "spec/engine/build.md"
       - "scripts/benchmarks/perf/vs-browsers.md"
@@ -101,8 +99,6 @@ jobs:
               - ".github/workflows/checks.yml"
             repo:
               - "packages/**"
-              - "packages/plugin-broker/plugin.schema.json"
-              - "packages/plugin-broker/plugins.md"
               - "spec/privacy.md"
               - "scripts/benchmarks/perf/vs-browsers.md"
               - "apps/browser/src/**"

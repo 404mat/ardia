@@ -41,8 +41,6 @@ MACOS_HARNESSES = {
         "applescript_main_thread",
         "hosted_input",
         "native_windows",
-        "plugin_offline_page",
-        "plugin_page_files",
         "quit_question_attached",
         "webkit_exit_teardown",
         "webkit_native",

@@ -10,7 +10,6 @@ on:
       - "packages/core-rs/crates/ardia-import-core/**"
       - "packages/core-rs/crates/ardia-update-core/**"
       - "packages/core-rs/crates/ardia-shell-migration/**"
-      - "packages/plugin-broker/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -92,7 +91,6 @@ jobs:
       full: ${{ steps.scope.outputs.full }}
       desktop: ${{ steps.scope.outputs.desktop }}
       bundle: ${{ steps.scope.outputs.bundle }}
-      plugin_host: ${{ steps.scope.outputs.plugin_host }}
       macos_visual: ${{ steps.scope.outputs.macos_visual }}
       macos_attached: ${{ steps.scope.outputs.macos_attached }}
     steps:
@@ -175,24 +173,15 @@ jobs:
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: gpui-linux-v3
-          lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packages/plugin-broker/Cargo.lock') }}
+          lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           cache_path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-            packages/plugin-broker/target
           nextest: "true"
           linux_packages: "true"
           use_lld: "true"
-      - name: Linux plugin launcher and sandbox
-        run: |
-          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --manifest-path packages/plugin-broker/Cargo.toml --target x86_64-unknown-linux-gnu --bin ardia-plugin-launcher
-          echo "ARDIA_PLUGIN_HOST=$PWD/packages/plugin-broker/target/x86_64-unknown-linux-gnu/release/ardia-plugin-launcher" >> "$GITHUB_ENV"
-          echo "ARDIA_REQUIRE_PLUGIN_LAUNCHER=1" >> "$GITHUB_ENV"
       - name: Portable tests and harnesses
         env:
           REFUSAL_DIALOG_SHOT: ${{ runner.temp }}/refusal-dialog.png
@@ -223,7 +212,6 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-            packages/plugin-broker/target
 
   macos:
     name: GPUI macOS (native)
@@ -281,9 +269,6 @@ jobs:
           [ -n "$VISUAL" ] && args+=("$VISUAL")
           [ -n "$ATTACHED" ] && args+=("$ATTACHED")
           python3 -I scripts/ci/gpui-tests.py "${args[@]}"
-      - name: Build macOS plugin host
-        if: needs.plan.outputs.plugin_host == 'true'
-        run: cargo build --locked --manifest-path packages/plugin-broker/Cargo.toml --target-dir target -p ardia-plugin-host
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpui-report-macos
@@ -400,12 +385,6 @@ jobs:
           cache_prefix: gpui-windows-v3
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           use_lld: "true"
-      - name: Windows plugin host
-        if: contains(fromJSON(needs.plan.outputs.crates), 'ardia-app') || needs.plan.outputs.plugin_host == 'true'
-        run: |
-          cargo build --locked --manifest-path packages/plugin-broker/Cargo.toml --target-dir target -p ardia-plugin-host
-          echo "ARDIA_PLUGIN_HOST=$(cygpath -w "$PWD/target/debug/ardia-plugin-host.exe")" >> "$GITHUB_ENV"
-          echo "ARDIA_REQUIRE_PLUGIN_HOST=1" >> "$GITHUB_ENV"
       - name: Tests and harnesses
         env:
           GPUI_ATTACHED_CAPTURE_DIR: ${{ runner.temp }}/gpui-attached-captures

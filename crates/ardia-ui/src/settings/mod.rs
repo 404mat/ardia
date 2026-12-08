@@ -8,7 +8,6 @@ pub mod keyword_phrases;
 pub(crate) mod memo;
 pub mod mini_window;
 pub mod panes;
-pub mod plugin_values;
 pub mod profiles;
 pub mod rows;
 pub mod section_telemetry;
@@ -881,7 +880,7 @@ impl SettingsWindowView {
         self.site_input
             .update(cx, |input, cx| input.set_style(style, cx));
         self.automations.set_style(style, cx);
-        self.extras.set_style(style, field_style, cx);
+        self.extras.set_style(style, cx);
         self.sub.set_style(field_style, cx);
         self.sync.set_style(field_style, cx);
     }
@@ -2639,10 +2638,8 @@ impl SettingsWindowView {
             });
         }
         let p = self.look.p;
-        let plugin_consent = crate::plugins::consent::settings_consent(&self.host, p, window, cx);
         self.sync_profile_name(cx);
         self.sync_new_tab_url(cx);
-        plugin_values::sync(self, window, cx);
         self.sub.memo.frame = Default::default();
         self.note_blocker_outage();
         self.menu_viewport = window.viewport_size();
@@ -2694,7 +2691,6 @@ impl SettingsWindowView {
                         crate::sidebar::header::titlebar_press(event, window)
                     }),
             )
-            .children(plugin_consent)
             .child(self.nav())
             .child(
                 div()

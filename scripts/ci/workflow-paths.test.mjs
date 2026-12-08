@@ -244,7 +244,7 @@ test("Rust workflow scopes update helper files deeply and honors the fork vouch 
   const filters = changeFilters(text);
   assert.ok(matched(filters.update_helper, "packages/core-rs/crates/ardia-update-verify/src/main.rs"));
   assert.ok(matched(filters.update_helper, "packages/core-rs/crates/ardia-update-core/src/lib.rs"));
-  for (const job of ["core-linux", "core-macos", "core-windows", "linux-update-helper", "plugin-broker"]) {
+  for (const job of ["core-linux", "core-macos", "core-windows", "linux-update-helper"]) {
     const section = text.match(new RegExp(`^  ${job}:\\n(?:    .*\\n)+`, "m"))?.[0];
     assert.ok(section, `${job} exists in rust.yml`);
     assert.match(section, /needs\.changes\.result == 'success'/, `${job} stays gated when changes is skipped by the vouch gate`);

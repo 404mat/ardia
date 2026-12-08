@@ -170,8 +170,6 @@ RPM_VULKAN_LOADER = 'libvulkan.so.1'
 RPM_REQUIRES = ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', 'liberation-fonts', 'xdg-utils',
                 '(curl or curl-minimal)', 'openssl', 'ca-certificates')
 RPM_RECOMMENDS = ('polkit', '/usr/bin/pkexec', '(Mesa-dri or mesa-dri-drivers)', '(libvulkan_lvp or mesa-vulkan-drivers)')
-PLUGIN_LAUNCHER = 'ardia-plugin-launcher'
-PLUGIN_SANDBOX_PACKAGE = 'bubblewrap'
 RPM_SHARED_FOLDERS = ('/usr/share/polkit-1', '/usr/share/polkit-1/actions', '/usr/share/icons/hicolor', '/usr/share/icons/hicolor/256x256',
                       '/usr/share/icons/hicolor/256x256/apps', '/usr/share/licenses')
 RPM_PAYLOAD = 'w19T.zstdio'
@@ -327,10 +325,6 @@ def numeric_version(version):
     return tuple(int(part) for part in version.split('.'))
 
 
-def plugin_sandbox_packages(runtime):
-    return [PLUGIN_SANDBOX_PACKAGE] if (pathlib.Path(runtime) / PLUGIN_LAUNCHER).is_file() else []
-
-
 def system_libraries(runtime):
     bundled = {path.name for path in runtime.rglob('*') if path.is_file() or path.is_symlink()}
     sonames = set()
@@ -352,7 +346,7 @@ def deb_depends(runtime):
     if unknown:
         raise ValueError('no Debian package known for ' + ', '.join(unknown) + ': add it to SONAME_PACKAGES in scripts/linux/linux_formats.py')
     packages = [f'libc6 (>= {max(glibc, key=numeric_version)})']
-    for package in [SONAME_PACKAGES[name] for name in system] + list(DEB_LOADED_AT_RUNTIME + DEB_GPU_LOADED_AT_RUNTIME + DEB_CLI_INSTALLER + DEB_UPDATER) + plugin_sandbox_packages(runtime):
+    for package in [SONAME_PACKAGES[name] for name in system] + list(DEB_LOADED_AT_RUNTIME + DEB_GPU_LOADED_AT_RUNTIME + DEB_CLI_INSTALLER + DEB_UPDATER):
         if package not in packages:
             packages.append(package)
     return packages
@@ -464,7 +458,7 @@ def arch_missing_depends(runtime, pkgbuild=ARCH_PKGBUILD):
     unknown = [name for name in system if name not in SONAME_ARCH_PACKAGES]
     if unknown:
         raise ValueError('no Arch package known for ' + ', '.join(unknown) + ': add it to SONAME_ARCH_PACKAGES in scripts/linux/linux_formats.py')
-    wanted = {SONAME_ARCH_PACKAGES[name] for name in system} | set(ARCH_ALWAYS) | set(plugin_sandbox_packages(runtime))
+    wanted = {SONAME_ARCH_PACKAGES[name] for name in system} | set(ARCH_ALWAYS)
     return sorted(wanted - pkgbuild_depends(pkgbuild))
 
 
@@ -570,7 +564,7 @@ Vendor: Ardia
 Packager: {DEB_MAINTAINER}
 BuildArch: x86_64
 AutoReqProv: yes
-{chr(10).join(f'Requires: {name}' for name in (*RPM_REQUIRES, *rpm_gpu_requires(sonames), *plugin_sandbox_packages(pathlib.Path(tree) / 'usr/lib/ardia')))}
+{chr(10).join(f'Requires: {name}' for name in (*RPM_REQUIRES, *rpm_gpu_requires(sonames)))}
 {chr(10).join(f'Recommends: {name}' for name in RPM_RECOMMENDS)}
 Provides: webclient
 

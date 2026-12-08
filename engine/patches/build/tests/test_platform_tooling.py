@@ -523,14 +523,11 @@ class PackagingTests(unittest.TestCase):
             (output / 'libEGL.so').write_bytes(b'library')
             app_lib = root / 'libardia_app_host.so'
             app_lib.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
-            plugin_host = root / 'ardia-plugin-host'
-            plugin_host.write_bytes(elf_fixture.elf_needing('GLIBC_2.2.5', 'GLIBC_2.28'))
-            plugin_host.chmod(0o755)
-            archive = packaging.package(output, app_lib, root / 'ardia.tar.xz', plugin_host=plugin_host)
+            archive = packaging.package(output, app_lib, root / 'ardia.tar.xz')
             with tarfile.open(archive) as packed:
                 names = packed.getnames()
                 self.assertIn('ardia/lib/ardia/libardia_app.so', names)
-                self.assertIn('ardia/lib/ardia/ardia-plugin-host', names)
+                self.assertFalse(any('ardia-plugin' in name for name in names))
                 self.assertIn('ardia/lib/ardia/libEGL.so', names)
                 self.assertFalse(any('ardia-ui' in name for name in names))
                 self.assertNotIn('--no-sandbox', packed.extractfile('ardia/bin/ardia').read().decode())

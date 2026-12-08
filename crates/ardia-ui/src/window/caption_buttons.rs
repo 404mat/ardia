@@ -1831,20 +1831,16 @@ mod tests {
         let corner = layout.caption_corner.expect("a corner");
         let count = captions(Platform::Windows, false, false).len();
         let minimize_left = corner_first(corner, count)[0] - BUTTON / 2.0;
-        for edge in [
-            crate::content::developer_bar::TRAILING_EDGE,
-            crate::plugins::page_bar::TRAILING_EDGE,
-        ] {
-            let padded = bar_trailing_edge(&layout, Platform::Windows, layout.card.w, edge);
-            assert!(
-                layout.card.right() - padded <= minimize_left - CORNER_GAP + 0.01,
-                "a bar's trailing items end left of minimize"
-            );
-            assert_eq!(
-                bar_trailing_edge(&layout, Platform::Mac, layout.card.w, edge),
-                edge
-            );
-        }
+        let edge = crate::content::developer_bar::TRAILING_EDGE;
+        let padded = bar_trailing_edge(&layout, Platform::Windows, layout.card.w, edge);
+        assert!(
+            layout.card.right() - padded <= minimize_left - CORNER_GAP + 0.01,
+            "a bar's trailing items end left of minimize"
+        );
+        assert_eq!(
+            bar_trailing_edge(&layout, Platform::Mac, layout.card.w, edge),
+            edge
+        );
     }
 
     #[test]

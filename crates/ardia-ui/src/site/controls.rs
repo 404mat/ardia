@@ -706,11 +706,6 @@ pub fn site_controls_panel(
                 )),
             ));
         }
-        if let Some(plugins) = c.host.plugins() {
-            body.extend(crate::plugins::site_switches::site_switch_rows(
-                &plugins, &tab.id, url, p,
-            ));
-        }
         if engine_choice && switchable {
             let choice = crate::site::menus::EngineChoice::of(c.state, tab);
             body.push(setting_row(

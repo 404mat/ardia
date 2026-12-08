@@ -11,9 +11,6 @@ use gpui::AppContext as _;
 use gpui::{Bounds, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
 use serde_json::{Value, json};
 
-#[path = "config_matrix_plugins.rs"]
-mod plugin_surfaces;
-
 use super::motion_check::{
     self, GROUP_FOLD, LEFT, NO_MODS, Stage, add_site_tabs, enable_mac_glass, hover_edge,
     hover_redraw, leak, new_blank_tab, overlap_x_amount, pin_tabs, pxf, rect, scroll_at, sel,
@@ -236,7 +233,6 @@ pub enum Probe {
     Key(Command),
     Fold { level: Level, active_inside: bool },
     Reveal,
-    PluginSurfaces { every_config: bool },
     TourAnchors,
 }
 
@@ -257,7 +253,6 @@ impl Probe {
                 format!("fold {which} group, active tab {where_}")
             }
             Probe::Reveal => "sidebar material, revealed if hidden".into(),
-            Probe::PluginSurfaces { .. } => "plugin surfaces".into(),
             Probe::TourAnchors => "tool tour anchors".into(),
         }
     }
@@ -270,9 +265,6 @@ impl Probe {
                 (config.vertical() || config.is_docked()) && config.depth >= need
             }
             Probe::Reveal => config.vertical(),
-            Probe::PluginSurfaces { every_config } => {
-                every_config || plugin_surfaces::covers(config)
-            }
         }
     }
 }
@@ -329,11 +321,7 @@ pub fn probes(full: bool) -> Vec<Probe> {
             });
         }
     }
-    out.extend([
-        Probe::Reveal,
-        Probe::PluginSurfaces { every_config: full },
-        Probe::TourAnchors,
-    ]);
+    out.extend([Probe::Reveal, Probe::TourAnchors]);
     out
 }
 
@@ -1220,7 +1208,6 @@ pub fn run(probe: Probe, config: &Config, cx: &mut Cx) -> Vec<Finding> {
             active_inside,
         } => run_fold(config, level, active_inside, cx),
         Probe::Reveal => run_reveal(config, cx),
-        Probe::PluginSurfaces { .. } => plugin_surfaces::run_plugin_surfaces(config, cx),
         Probe::TourAnchors => run_tour(config, cx),
     };
     to_findings(&probe.name(), &config.label(), found)
@@ -1268,7 +1255,6 @@ enum ProbeGroup {
     Keys,
     Folds,
     Reveal,
-    PluginSurfaces,
     TourAnchors,
 }
 
@@ -1278,7 +1264,6 @@ impl ProbeGroup {
             Probe::Key(_) => ProbeGroup::Keys,
             Probe::Fold { .. } => ProbeGroup::Folds,
             Probe::Reveal => ProbeGroup::Reveal,
-            Probe::PluginSurfaces { .. } => ProbeGroup::PluginSurfaces,
             Probe::TourAnchors => ProbeGroup::TourAnchors,
         }
     }
@@ -2110,8 +2095,6 @@ fast_matrix_parts! {
     the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar => (Folds, Sidebar),
     the_fast_matrix_matches_its_baseline_for_folds_in_the_top_strip => (Folds, Top),
     the_fast_matrix_matches_its_baseline_for_reveal_in_the_sidebar => (Reveal, Sidebar),
-    the_fast_matrix_matches_its_baseline_for_plugin_surfaces_in_the_sidebar => (PluginSurfaces, Sidebar),
-    the_fast_matrix_matches_its_baseline_for_plugin_surfaces_in_the_top_strip => (PluginSurfaces, Top),
     the_fast_matrix_matches_its_baseline_for_tour_anchors_in_the_sidebar => (TourAnchors, Sidebar),
     the_fast_matrix_matches_its_baseline_for_tour_anchors_in_the_top_strip => (TourAnchors, Top),
 }

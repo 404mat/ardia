@@ -259,7 +259,7 @@ fn group_gone(pgid: i32) -> bool {
 }
 
 #[test]
-fn v2_and_v3_plugins_share_the_user_folder_without_seeing_each_other() {
+fn v3_discovery_skips_a_manifest_2_folder_in_the_user_folder() {
     let data = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let user = config.path().join("plugins");
@@ -276,17 +276,6 @@ fn v2_and_v3_plugins_share_the_user_folder_without_seeing_each_other() {
         r#"{"manifest":3,"id":"chat","name":"Chat","main":"main.ts"}"#,
     )
     .unwrap();
-    let v2 = crate::plugins::folders::PluginFolders::new(
-        data.path().to_path_buf(),
-        config.path().to_path_buf(),
-    )
-    .list();
-    let v2_names: Vec<&str> = v2.iter().map(|listing| listing.name.as_str()).collect();
-    assert!(v2_names.contains(&"notes"), "{v2_names:?}");
-    assert!(
-        !v2_names.contains(&"chat"),
-        "v2 never lists a manifest 3 plugin: {v2_names:?}"
-    );
     let v3 = super::discovery::discover(&super::discovery::roots(data.path(), config.path()));
     assert_eq!(
         v3.iter().map(|found| found.id.as_str()).collect::<Vec<_>>(),

@@ -105,7 +105,6 @@ def plan(packages, paths, full=False):
         "full": is_full,
         "desktop": desktop,
         "bundle": bundle,
-        "plugin_host": not bundle and any(path.startswith("packages/plugin-broker/") for path in paths),
         "macos_visual": "ardia-ui" in names,
         "macos_attached": macos_attached,
     }

@@ -561,19 +561,14 @@ fn field_accessories(
 ) -> Option<AnyElement> {
     let shown = crate::content::toolbar::sidebar_field_extensions_shown(c, hovered);
     let room = field_accessory_room(c.layout.sidebar_width, buttons);
-    let (plugins, extensions) =
-        crate::content::toolbar::sidebar_field_accessories(c, shown, room, pressed);
-    if plugins.is_none() && extensions.is_none() {
-        return None;
-    }
+    let extensions = crate::content::toolbar::sidebar_field_accessories(c, shown, room, pressed)?;
     Some(
         div()
             .flex_none()
             .flex()
             .items_center()
             .gap(px(ardia_theme::layout::toolbar::ITEM_GAP))
-            .children(plugins)
-            .children(extensions)
+            .child(extensions)
             .into_any_element(),
     )
 }
@@ -870,10 +865,6 @@ fn rows(
             (new_tab_at_top || !new_tab_shown)
                 .then(|| tab_row::list_end_gap(c))
                 .flatten(),
-        )
-        .children(
-            crate::plugins::overlays::mounted_sidebar(&c.window.id)
-                .filter(|_| !c.window.profile_id.is_incognito()),
         )
         .into_any_element()
 }
@@ -1647,8 +1638,6 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
         let folding =
             crate::sidebar::group_list::fold_deficit(c.state, c.window.id.as_str(), &profile)
                 .map(f32::to_bits);
-        let has_plugin_sidebar = !c.window.profile_id.is_incognito()
-            && crate::plugins::overlays::mounted_sidebar(&c.window.id).is_some();
         let page_active_tab = if profile == current {
             c.active
         } else {
@@ -1659,7 +1648,6 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
             && c.ui.rename.is_none()
             && !handle.has_pending_scroll()
             && folding.is_none()
-            && !has_plugin_sidebar
             && !motion_busy(c.window.id.as_str())
             && !crate::sidebar::drag::active(c)
             && !crate::sidebar::hover_card::has_overlay(c.window.id.as_str())

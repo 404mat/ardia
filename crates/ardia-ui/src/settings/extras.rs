@@ -55,7 +55,6 @@ pub struct Extras {
     pub removal_notes: HashMap<String, RemovalNote>,
     pub official_busy: Vec<String>,
     pub copied: Option<(String, Instant)>,
-    pub plugin_values: crate::settings::plugin_values::PluginValues,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -93,24 +92,13 @@ impl Extras {
             removal_notes: HashMap::new(),
             official_busy: Vec::new(),
             copied: None,
-            plugin_values: crate::settings::plugin_values::PluginValues::default(),
             _subscriptions: vec![subscription],
         }
     }
 
-    pub fn set_style(
-        &self,
-        style: InputStyle,
-        field_style: InputStyle,
-        cx: &mut Context<SettingsWindowView>,
-    ) {
+    pub fn set_style(&self, style: InputStyle, cx: &mut Context<SettingsWindowView>) {
         self.setup_input
             .update(cx, |input, cx| input.set_style(style, cx));
-        for field in self.plugin_values.fields.values() {
-            field
-                .input
-                .update(cx, |input, cx| input.set_style(field_style, cx));
-        }
     }
 }
 
@@ -982,9 +970,6 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
         top.push(tagged("plugin-programs".into(), programs));
     }
     blocks.push(rows_group(&p, top));
-    if detail.active {
-        blocks.extend(crate::settings::plugin_values::section(view, name));
-    }
     if detail.password_manager && detail.active {
         blocks.push(section(&p, "Password manager"));
         let using = profiles_using(view, name);
@@ -1561,9 +1546,6 @@ pub fn run(
             ardia_telemetry::counts::count("password_app_pairing_opened");
             view.host.open_path(argument.to_owned())
         }
-        verb if crate::settings::plugin_values::VERBS.contains(&verb) => {
-            crate::settings::plugin_values::run(view, verb, argument, window, cx);
-        }
         _ => {}
     }
     cx.notify();
@@ -1644,16 +1626,15 @@ fn remove_plugin(
             return;
         }
         let _ = this.update(cx, |view, cx| {
-            let removal = match (view.host.plugins(), &confirmed) {
-                (_, Some(confirmed)) => {
+            let removal = match &confirmed {
+                Some(confirmed) => {
                     let removal = view.host.remove_confirmed_plugin(&name, confirmed);
                     if removal.removed {
                         ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_removals", 1);
                     }
                     removal
                 }
-                (Some(_), None) => crate::plugins::model::PluginRemoval::default(),
-                (None, None) => {
+                None => {
                     view.host.plugin_command(&name, PluginCommand::Remove);
                     crate::plugins::model::PluginRemoval {
                         removed: true,

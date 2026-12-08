@@ -847,9 +847,7 @@ fn address(
         popups: tab.live.blocked_popups.len(),
         insecure,
     });
-    let plugin_bar = crate::plugins::page_bar::matched(c, tab);
-    let developer = plugin_bar.is_none()
-        && crate::content::developer_bar::developer_mode_shown(c.state, &tab.url);
+    let developer = crate::content::developer_bar::developer_mode_shown(c.state, &tab.url);
     let capture = c.host.media_access(&tab.id);
     let emit = c.emit.clone();
     let window = c.window.id.clone();
@@ -1050,16 +1048,6 @@ fn address(
                         "Site Controls",
                         site_open,
                         focus_first(Msg::TogglePopover(Popover::SiteControls)),
-                    ))
-                })
-                .when_some(plugin_bar, |this, plugin_bar| {
-                    this.child(crate::plugins::page_bar::field_buttons_row(
-                        c,
-                        tab,
-                        &plugin_bar,
-                        bar.ink,
-                        row.field_button,
-                        row.field_button_radius,
                     ))
                 })
                 .when(developer, |this| {
@@ -1299,7 +1287,7 @@ pub fn sidebar_field_accessories(
     shown: bool,
     room: f32,
     pressed: Option<&'static str>,
-) -> (Option<AnyElement>, Option<AnyElement>) {
+) -> Option<AnyElement> {
     let tab = c.active.filter(|_| shown);
     let feed = tab.map(|tab| {
         crate::content::toolbar_extensions::feed_from_host(
@@ -1316,16 +1304,9 @@ pub fn sidebar_field_accessories(
         .zip(tab)
         .is_some_and(|(feed, tab)| feed.casting.contains(&tab.id));
     let row = &sidebar_field_row();
-    let reserved_slots =
-        (usize::from(casting) + usize::from(!actions.is_empty())).min(items_fitting(row, room));
-    let reserved = reserved_slots as f32 * (row.extension_button + toolbar::ITEM_GAP);
-    let plugins = crate::plugins::toolbar_items::mount_sidebar(c, shown, room - reserved);
-    let occupied = plugins
-        .as_ref()
-        .map_or(0.0, |(_, width)| width + toolbar::ITEM_GAP);
-    let limit = items_fitting(row, room - occupied);
+    let limit = items_fitting(row, room);
     let items = trailing_items(casting && limit > 0, actions.len(), limit);
-    let extensions = tab.filter(|_| items.count() > 0).map(|tab| {
+    tab.filter(|_| items.count() > 0).map(|tab| {
         let bar = Bar {
             c,
             ink: ink_for(c, None),
@@ -1335,8 +1316,7 @@ pub fn sidebar_field_accessories(
         trailing_row(&bar, tab, actions, items, "sidebar-field-extensions")
             .flex_none()
             .into_any_element()
-    });
-    (plugins.map(|(element, _)| element), extensions)
+    })
 }
 
 fn trailing_row(
@@ -1721,26 +1701,6 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
         plan.field_width =
             (plan.field_width + plan.trailing.field_right - split_room.field_right).max(0.0);
     }
-    let plugin_items = (!pane.in_split)
-        .then(|| {
-            crate::plugins::toolbar_items::mount(
-                c,
-                bar.row,
-                &bar.ink,
-                plan.trailing.items_right
-                    + plan.trailing.items_width
-                    + if plan.trailing.items_width > 0.0 {
-                        toolbar::ITEM_GAP
-                    } else {
-                        0.0
-                    },
-                pane.left + width,
-            )
-        })
-        .flatten();
-    if let Some((_, width)) = &plugin_items {
-        plan.field_width = (plan.field_width - width).max(0.0);
-    }
     let extension_new_tab = c.shows_extension_new_tab_page(tab);
     let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
     let update_fit = toolbar_update_fit(
@@ -1883,9 +1843,6 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     }
     if let Some(shown) = tab.filter(|_| pane.in_split) {
         controls = controls.child(pane_buttons(&bar, shown, split_room.buttons_right));
-    }
-    if let Some((items, _)) = plugin_items {
-        controls = controls.child(items);
     }
     if let (Some(button), Some(left)) = (update, update_left) {
         controls = controls.child(

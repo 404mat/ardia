@@ -474,18 +474,6 @@
       ]
     },
     {
-      "id": "rust-plugin-method:tabs.readActivePage",
-      "source": "main-world",
-      "guard": "GPUI's tabs.readActivePage for a sidecar: on the main thread, right before the page script starts, the run must be live and approved with activePage, the plugin's gesture must still hold (same window, active tab and URL) and the tab's engine document must be the one from the gesture, or the script never runs; the same check runs again on the answer, the page's result counts only when its text is a string, selection and lang are type-checked and lang is cut to 35 characters, and the reply with the page text is queued under the service lock only while the run is still approved with activePage",
-      "checks": [
-        "crates/ardia-app/src/plugins/service.rs#fn page_read_still_granted(",
-        "crates/ardia-app/src/plugins/service.rs#fn reply_while_page_read_granted(",
-        "crates/ardia-app/src/plugins/service.rs#read.filter(|r| r.get(\"text\").is_some_and(Value::is_string))",
-        "crates/ardia-app/src/plugins/mod.rs#if coordinator.on_main_thread()"
-      ],
-      "detected": false
-    },
-    {
       "id": "gpui-renderer-result:pageHeaderDrag",
       "source": "page",
       "guard": "The Chromium renderer returns a typed boolean after native DOM listener and shadow tree checks. The Objective-C bridge decodes a boolean. The shell revalidates the original document, tab, view and frame after the renderer reply and requires native left-mouse travel before moving.",
@@ -1543,28 +1531,6 @@
       "count": 1
     },
     {
-      "id": "rust-webkit-handler:ardia-app/src/plugins/page_view.rs",
-      "source": "plugin",
-      "guard": "A plugin page's messages: forward takes only a string from the plugin's own main frame (scheme ardia-plugin, host the plugin), at most 100 a second, and from_page drops anything over 64 KiB or not JSON before the plugin sees it",
-      "checks": [
-        "crates/ardia-app/src/plugins/page_view.rs#fn forward(",
-        "crates/ardia-app/src/plugins/page_view.rs#pub fn from_page"
-      ],
-      "count": 1
-    },
-    {
-      "id": "rust-scheme-handler:ardia-app/src/plugins/page_view.rs",
-      "source": "plugin",
-      "guard": "Plugin page files: relative_path takes only a plain path under the plugin's own host; on every request PageSource reopens the approved folder, refuses it unless its dev:inode and plugin.json approval hash still match, then reads beneath it by descriptor with no link in any component, regular files only, at most 10 MiB, on a worker thread; a task stopped before the answer gets none",
-      "checks": [
-        "crates/ardia-app/src/plugins/page_view.rs#pub fn relative_path",
-        "crates/ardia-app/src/plugins/page_view.rs#impl PageSource",
-        "crates/ardia-app/src/plugins/beneath.rs#pub fn read_path_bounded",
-        "crates/ardia-app/tests/plugin_page_files.rs#a folder replaced after approval"
-      ],
-      "count": 1
-    },
-    {
       "id": "extension-event:extensionInstalled",
       "detected": false,
       "source": "extension",
@@ -1925,17 +1891,6 @@
         "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
       ],
       "count": 5
-    },
-    {
-      "id": "rust-socket-area:plugins",
-      "source": "socket",
-      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
-      "checks": [
-        "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
-        "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
-        "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
-      ],
-      "count": 6
     },
     {
       "id": "rust-socket-area:subscribe",
@@ -2804,30 +2759,6 @@
       "detected": false
     },
     {
-      "id": "desktop-folder:linux-plugin-launch",
-      "source": "plugin",
-      "guard": "The Linux launch opens executable and folder grants by descriptor through the shared process seam. The shared jail checks the approved parent folders, confines the plugin host before executing a script, keeps script hosts offline, and restricts networked native sidecars to IPv4/IPv6 stream and datagram sockets while denying AF_UNIX and raw sockets.",
-      "checks": [
-        "crates/ardia-app/src/plugins/process.rs#pub fn spawn",
-        "crates/ardia-app/src/plugins/process/linux.rs#pub(super) fn launch",
-        "packages/plugin-broker/crates/jail/src/supervise.rs#pub fn spawn",
-        "packages/plugin-broker/crates/jail/src/seccomp.rs#pub fn sidecar_online",
-        "packages/plugin-broker/crates/integration/src/launcher.rs#fn main"
-      ],
-      "detected": false
-    },
-    {
-      "id": "desktop-folder:windows-plugin-launch",
-      "source": "plugin",
-      "guard": "The Windows launch confines plugins in a per-plugin AppContainer and a Job Object with KILL_ON_JOB_CLOSE and UI restrictions, passes only the overlapped duplex pipe and log handles via PROC_THREAD_ATTRIBUTE_HANDLE_LIST, grants filesystem ACLs solely to the approved plugin and program folders, keeps script hosts offline and single-process, and reads script entries via handle-relative NtCreateFile refusing reparse points and alternate data streams.",
-      "checks": [
-        "crates/ardia-app/src/plugins/process/windows.rs#pub(super) fn launch",
-        "crates/ardia-app/src/plugins/process/windows.rs#fn create_job",
-        "packages/plugin-broker/crates/host/src/platform/windows.rs#pub fn read_entry_from_dir"
-      ],
-      "detected": false
-    },
-    {
       "id": "desktop-folder:relative-files",
       "source": "plugin",
       "guard": "Linux opens descendants beneath a held folder with openat2 and refuses symbolic links and mount crossings. Windows opens plain names relative to a held handle, refuses named streams and every reparse point that can redirect (links, junctions and any tag other than a cloud-file placeholder), reopens a cloud-file placeholder through its own validated handle so reading it hydrates the same file, and applies the same size limits as the other platforms.",
@@ -3039,12 +2970,10 @@
     {
       "id": "programmable-plugin:manifest",
       "source": "plugin",
-      "guard": "A manifest 3 plugin.json is read with read_regular_capped (256 KiB, no symlink at the file) and parse checks every field: id is 1 to 64 lowercase letters, digits and dashes and must match its folder, entry paths (main, dock and slot views, worker modules) are relative .ts/.tsx/.js/.jsx paths with no .., ~, backslash, colon or control characters, capability detail lists hold at most 32 items of 256 bytes, webview origins must be http(s) origins, unknown capabilities are refused, docks/slots/shortcuts/commands are capped (8/32/64/64) and slots on window.root or in wrap/replace mode need windowRoot and uiOverrides declared. v2 discovery skips any folder whose plugin.json declares manifest 3 so the two runtimes never load the same folder. A plugin only runs once the user turns it on in its Access Disclosure Card, and grows back to off when its capability hash changes",
+      "guard": "A manifest 3 plugin.json is read with read_regular_capped (256 KiB, no symlink at the file) and parse checks every field: id is 1 to 64 lowercase letters, digits and dashes and must match its folder, entry paths (main, dock and slot views, worker modules) are relative .ts/.tsx/.js/.jsx paths with no .., ~, backslash, colon or control characters, capability detail lists hold at most 32 items of 256 bytes, webview origins must be http(s) origins, unknown capabilities are refused, docks/slots/shortcuts/commands are capped (8/32/64/64) and slots on window.root or in wrap/replace mode need windowRoot and uiOverrides declared. A plugin only runs once the user turns it on in its Access Disclosure Card, and grows back to off when its capability hash changes",
       "checks": [
         "crates/ardia-app/src/plugins/v3/manifest.rs#pub fn parse(",
         "crates/ardia-app/src/plugins/v3/manifest.rs#pub fn valid_entry(",
-        "crates/ardia-app/src/plugins/v3/discovery.rs#pub fn is_v3_folder(",
-        "crates/ardia-app/src/plugins/folders.rs#is_v3_folder",
         "crates/ardia-app/src/plugins/v3/grants.rs#pub fn effective(",
         "crates/ardia-app/src/plugins/v3/grants.rs#pub fn needs_review("
       ],

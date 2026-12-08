@@ -12,9 +12,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::beneath::{Folder, file_path, file_stamp};
+use super::folders::is_name;
 use super::folders::{OFFICIAL_PREFIX, PinEntry};
-use super::manifest::{MANIFEST_FILE, is_name};
 use super::os_fs::{EntryKind, EntryStamp, FileLock, is_real_folder, is_reparse, pointer};
+use super::v3::manifest::MANIFEST_FILE;
 use crate::fs_modes::{
     KEEPS_EXECUTE_BITS, NO_FOLLOW, NO_WAIT, OpenFlags, UnixMode, mode_of, pinned_executable,
     set_file_mode, set_mode,
@@ -1367,7 +1368,7 @@ impl VerifiedCopy {
     pub fn checked_root(&self) -> Result<PathBuf, CopyProblem> {
         self.folder
             .path()
-            .map(super::process::strip_verbatim_path)
+            .map(super::os_fs::strip_verbatim_path)
             .map_err(|_| CopyProblem::Unreadable)
     }
 
@@ -1392,7 +1393,7 @@ impl VerifiedCopy {
             return Err(CopyProblem::Changed);
         }
         let path = file_path(&file)
-            .map(super::process::strip_verbatim_path)
+            .map(super::os_fs::strip_verbatim_path)
             .map_err(|_| CopyProblem::Unreadable)?;
         let wanted = relative
             .split('/')

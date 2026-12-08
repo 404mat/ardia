@@ -1090,11 +1090,6 @@ pub fn tab_menu_full(
         places.extend(send_tab_entry(tab, targets));
     }
     places.extend(extras.calendar.iter().cloned());
-    let plugins = if f.incognito {
-        Vec::new()
-    } else {
-        extras.plugins.clone()
-    };
     let unread = unread_entries(state, tab, extras.page_unread);
     let mut last = vec![customize(state, tab, f.housed, unread)];
     if f.housed && f.tile && !ardia_state::pin_share::open_pages(state, &tab.id).is_empty() {
@@ -1118,13 +1113,7 @@ pub fn tab_menu_full(
                 .entry(),
         );
     }
-    sections(vec![
-        quick,
-        places,
-        plugins,
-        last,
-        close_items(state, tab, &f),
-    ])
+    sections(vec![quick, places, last, close_items(state, tab, &f)])
 }
 
 pub fn multi_tab_menu(
@@ -1475,17 +1464,6 @@ pub fn group_menu_with(
     dark: bool,
     shared: &SharedFolderMenu,
 ) -> Vec<MenuEntry> {
-    group_menu_full(state, window, group, dark, shared, Vec::new())
-}
-
-pub fn group_menu_full(
-    state: &BrowserState,
-    window: &BrowserWindow,
-    group: &GroupId,
-    dark: bool,
-    shared: &SharedFolderMenu,
-    plugins: Vec<MenuEntry>,
-) -> Vec<MenuEntry> {
     let Some(g) = state.group(group.as_str()) else {
         return Vec::new();
     };
@@ -1599,7 +1577,6 @@ pub fn group_menu_full(
         false,
     ));
     placing.extend(shared_folder_items(group, shared));
-    placing.extend(plugins);
     let sleepers: Vec<TabId> = members
         .iter()
         .filter(|t| can_sleep(state, window, t))

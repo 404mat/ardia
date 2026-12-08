@@ -826,10 +826,6 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = dark;
     }
 
-    fn plugins(&self) -> Option<Arc<dyn crate::plugins::PluginHost>> {
-        None
-    }
-
     fn live(&self) -> Option<Arc<ardia_state::live::LiveState>> {
         None
     }
@@ -1088,7 +1084,8 @@ pub trait UiHost: Send + Sync + 'static {
         &self,
         name: &str,
     ) -> Option<crate::plugins::model::RemovalIdentity> {
-        self.plugins()?.removal_identity(name)
+        let _ = name;
+        None
     }
 
     fn remove_confirmed_plugin(
@@ -1096,9 +1093,8 @@ pub trait UiHost: Send + Sync + 'static {
         name: &str,
         confirmed: &crate::plugins::model::RemovalIdentity,
     ) -> crate::plugins::model::PluginRemoval {
-        self.plugins()
-            .map(|plugins| plugins.remove_plugin(name, confirmed))
-            .unwrap_or_default()
+        let _ = (name, confirmed);
+        crate::plugins::model::PluginRemoval::default()
     }
 
     fn install_official_plugin(
@@ -1295,24 +1291,16 @@ pub trait UiHost: Send + Sync + 'static {
     }
 
     fn turn_plugin_on(&self, name: String) {
-        if let Some(plugins) = self.plugins()
-            && !plugins.turn_on_approved(&name)
-        {
-            plugins.ask_consent(&name, crate::plugins::model::ConsentOwner::Settings);
-        }
+        let _ = name;
     }
 
     fn plugin_programs(&self) -> Vec<crate::plugins::model::PluginPrograms> {
-        self.plugins()
-            .map(|plugins| plugins.plugin_programs())
-            .unwrap_or_default()
+        Vec::new()
     }
 
     fn relink_programs(&self, plugin: &str) -> Result<(), String> {
-        self.plugins().map_or_else(
-            || Err("This plugin has no programs.".to_owned()),
-            |plugins| plugins.relink_programs(plugin),
-        )
+        let _ = plugin;
+        Err("This plugin has no programs.".to_owned())
     }
 
     fn download_settings(&self, profile: &ProfileId) -> Option<DownloadSettings> {

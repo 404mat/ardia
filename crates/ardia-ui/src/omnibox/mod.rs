@@ -356,17 +356,6 @@ fn needs_a_window(command: Command) -> bool {
     )
 }
 
-impl CommandPanel {
-    pub fn add_actions(&mut self, more: Vec<CommandAction>) {
-        if more.is_empty() {
-            return;
-        }
-        let mut all = (*self.actions).clone();
-        all.extend(more);
-        self.actions = Arc::new(all);
-    }
-}
-
 pub fn command_actions(state: &BrowserState, window: Option<&str>) -> Vec<CommandAction> {
     let mut actions: Vec<CommandAction> = COMMANDS
         .iter()

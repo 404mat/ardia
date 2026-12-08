@@ -440,19 +440,6 @@ impl AppCoordinator {
         if browser.chrome.command_bar.open {
             return false;
         }
-        if let Some(token) = self
-            .plugin_service()
-            .and_then(|service| service.popover_token(&state_window))
-        {
-            self.post(move |coordinator| {
-                if let Some(plugins) = coordinator.plugin_service()
-                    && plugins.close_popover_if(&state_window, token)
-                {
-                    ardia_telemetry::counts::count("plugin_popover_escape_closes");
-                }
-            });
-            return true;
-        }
         if has_popup {
             self.post(move |coordinator| coordinator.close_popup(&state_window));
             return true;
@@ -779,90 +766,6 @@ mod popup_tests {
         assert!(popups_open_as_tabs_in(true, None));
         assert!(popups_open_as_tabs_in(true, Some(WindowKind::Incognito)));
         assert!(!popups_open_as_tabs_in(true, Some(WindowKind::LittleArdia)));
-    }
-
-    #[test]
-    fn unclaimed_escape_closes_plugin_popover_before_other_overlays() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("plugin-esc"),
-        ));
-        let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
-            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
-        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        app.set_waker(|| {});
-        app.start();
-        for _ in 0..8 {
-            if app.pump().rounds == 0 {
-                break;
-            }
-        }
-        let service = crate::plugins::PluginService::new(
-            crate::plugins::PluginFolders::new(dir.path().to_path_buf(), dir.path().join("config")),
-            std::sync::Arc::new(crate::plugins::CoordinatorEnv::new(app.weak())),
-        );
-        let window = app
-            .store()
-            .snapshot()
-            .window_order
-            .first()
-            .cloned()
-            .expect("window");
-        let _ = service.insert_test_popover(window.clone());
-        *app.plugins.lock() = Some(service.clone());
-        app.dispatch_action(ardia_state::Action::SetPopover {
-            window: window.clone(),
-            popover: Some(ardia_state::windows::Popover::Downloads),
-        })
-        .unwrap();
-        app.pump();
-        let engine_window = app.engine_window(&window).expect("engine window");
-        service.with_state_locked(|| {
-            assert!(
-                ardia_ui::plugins::PluginHost::popover(service.as_ref(), &window).is_some(),
-                "GPUI popover read must not block while PluginService::state is held"
-            );
-            assert!(app.handle_unclaimed_escape(engine_window));
-            app.pump();
-            assert!(
-                service.popover_token(&window).is_none(),
-                "unclaimed escape must close the plugin popover without waiting on PluginService::state"
-            );
-        });
-        assert_eq!(
-            app.store()
-                .snapshot()
-                .window(window.as_str())
-                .unwrap()
-                .chrome
-                .popover,
-            Some(ardia_state::windows::Popover::Downloads),
-            "state popover stays open until the next Escape"
-        );
-
-        let first = service.insert_test_popover(window.clone());
-        assert!(app.handle_unclaimed_escape(engine_window));
-        let replacement = service.insert_test_popover(window.clone());
-        assert_ne!(first, replacement);
-        app.pump();
-        assert_eq!(
-            service.popover_token(&window),
-            Some(replacement),
-            "a stale Escape close must not dismiss a replacement popover"
-        );
-        service.with_state_locked(|| {
-            ardia_ui::plugins::PluginHost::close_popover(service.as_ref(), &window);
-            assert!(
-                ardia_ui::plugins::PluginHost::popover(service.as_ref(), &window).is_none(),
-                "GPUI close_popover must not block while PluginService::state is held"
-            );
-        });
     }
 }
 

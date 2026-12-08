@@ -65,5 +65,5 @@ Load the relevant guide or skill on demand before starting work in that area:
 - `spec/`: cross-cutting product specs (`dia-parity.md`, `dia-spec.md`, `privacy.md`, `config.md`, `control-socket.md`, `automation.md`, `cli.md`, `feedback.md`, `omnibox-ux.md`, `peek-motion.md`, `plugins-v3.md`, `onboarding-redesign.md`, `engine/`, `known-issues/`, `research/`).
 - `assets/brand/`: Ardia brand marks and icon build scripts.
 - `apps/phone/`, `packages/phone/`: Expo iOS + Android apps (`apps/phone/AGENTS.md`, `ARCHITECTURE.md`) and native Swift/Kotlin modules.
-- `apps/browser/` (conventions, boundaries, official-plugins pin), `packages/{ardiacore,core,core-rs,import,plugin-broker,plugin-sdk,sync}`: shared cores, plugin SDK/broker, sync, and engine helper scripts.
+- `apps/browser/` (conventions, boundaries, official-plugins pin), `packages/{ardiacore,core,core-rs,import,plugin-sdk,sync}`: shared cores, plugin SDK, sync, and engine helper scripts.
 - `apps/site/` (`ardia.dev`, with release notes in `src/content/release-notes/`), `apps/docs/` (`docs.ardia.dev`), `apps/dashboard/`, `apps/videos/`, `infra/`, `extras/`, `scripts/`, `patches/`, `version.env`.
