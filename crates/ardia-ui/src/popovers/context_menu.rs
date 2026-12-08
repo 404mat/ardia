@@ -440,11 +440,9 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
         MenuTarget::TileFolder(folder) => tile_folder_menu(c, folder),
         MenuTarget::StripFolder(group) => strip_folder_menu(state, window.id.as_str(), group),
         MenuTarget::TileFolderActions(folder) => tile_folder_actions(c, folder),
-        MenuTarget::LiveFolder(folder) => c
-            .host
-            .live()
-            .map(|live| crate::live::menus::live_folder_menu(&live, folder, c.look.dark))
-            .unwrap_or_default(),
+        MenuTarget::LiveFolder(folder) => c.host.live().map_or_else(Vec::new, |live| {
+            crate::live::menus::live_folder_menu(&live, folder, &c.window.id, c.look.dark)
+        }),
         MenuTarget::LiveItem { folder, item, tab } => c
             .host
             .live()
