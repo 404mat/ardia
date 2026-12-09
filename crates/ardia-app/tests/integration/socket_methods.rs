@@ -11,7 +11,8 @@ use ardia_app::hidden_windows::State as HiddenState;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::mock::MockCall;
 use ardia_engine::{
-    BrowserEngine, EngineError, EngineEvent, EventBus, MockBrowserEngine, ServiceEvent,
+    BrowserEngine, EngineError, EngineEvent, EventBus, MockBrowserEngine, PasswordPrompt,
+    PermissionRequest, ServiceEvent,
 };
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::IdGen;
@@ -1655,6 +1656,58 @@ fn prompt_methods_list_nothing_and_refuse_unknown_prompts() {
             "autofill.respond: id must be at least 1.".into()
         )
     );
+}
+
+#[test]
+fn a_refused_prompt_answer_says_the_person_clicks_it_and_how_an_agent_can() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://prompt.example");
+    let page = r.app.engine_tab(&tab).expect("a page");
+    r.engine.emit(EngineEvent::PermissionRequested {
+        tab: Some(page),
+        request: PermissionRequest {
+            id: "p1".into(),
+            origin: "https://prompt.example".into(),
+            permissions: vec!["webAppInstallation".into()],
+            ..PermissionRequest::default()
+        },
+    });
+    r.engine
+        .simulate_password_prompt(
+            page,
+            PasswordPrompt {
+                state: "save".into(),
+                origin: "https://prompt.example".into(),
+                username: "me".into(),
+                ..PasswordPrompt::default()
+            },
+        )
+        .unwrap();
+    pump(&r.app);
+    let tab_id = tab.to_string();
+    let replies = r.talk(move |c| {
+        let permissions = c.call("permissions.prompts", json!({}));
+        let passwords = c.call("passwords.prompts", json!({}));
+        let permission_id = permissions["result"][0]["id"].clone();
+        let password_id = passwords["result"][0]["id"].clone();
+        vec![
+            c.call(
+                "permissions.respond",
+                json!({ "id": permission_id, "decision": "allow" }),
+            ),
+            c.call(
+                "passwords.respond",
+                json!({ "tab": tab_id, "id": password_id, "decision": "save" }),
+            ),
+        ]
+    });
+    for reply in &replies {
+        let (code, message) = error(reply);
+        assert_eq!(code, "refused", "{reply}");
+        assert!(message.contains("the person answers it"), "{message}");
+        assert!(message.contains("`ardia computer setup`"), "{message}");
+    }
 }
 
 #[test]

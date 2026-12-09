@@ -4226,7 +4226,7 @@
   "name": "permissions.respond",
   "area": "permissions",
   "mutates": true,
-  "description": "Refused for now: answering a permission prompt waits for engine support that reports what the answer did. permissions.prompts lists them",
+  "description": "Refused for now: answering a permission prompt waits for engine support that reports what the answer did. permissions.prompts lists them. Until then the person answers it by clicking the prompt on screen, or, on a Mac, asks an agent to click it with `ardia computer` (run `ardia computer setup` once first).",
   "params": {
    "type": "object",
    "properties": {
@@ -4270,7 +4270,7 @@
   "name": "passwords.respond",
   "area": "passwords",
   "mutates": true,
-  "description": "Refused for now: answering a password prompt waits for engine support that names the offer and reports the result. passwords.prompts lists them",
+  "description": "Refused for now: answering a password prompt waits for engine support that names the offer and reports the result. passwords.prompts lists them. Until then the person answers it by clicking the prompt on screen, or, on a Mac, asks an agent to click it with `ardia computer` (run `ardia computer setup` once first).",
   "params": {
    "type": "object",
    "properties": {
