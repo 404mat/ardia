@@ -3,11 +3,13 @@ package com.ardia.android.ui
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -25,6 +27,7 @@ import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import java.time.Duration
@@ -101,7 +104,8 @@ class AddressTypingTest {
         val field = checkNotNull(activity.window.decorView.findFocus())
         val node = editableNode(field)
         val info = checkNotNull(field.accessibilityNodeProvider.createAccessibilityNodeInfo(node.id))
-        return Triple(info.text.toString(), node.config[SemanticsProperties.TextSelectionRange], node.config[SemanticsProperties.ContentDescription].single())
+        val label = node.children.firstNotNullOf { it.config.getOrNull(SemanticsProperties.ContentDescription) }.single()
+        return Triple(info.text.toString(), TextRange(info.textSelectionStart, info.textSelectionEnd), label)
     }
 
     private fun type(text: String, whileOnItsWay: () -> Unit) {
@@ -140,6 +144,45 @@ class AddressTypingTest {
         openField()
         type("yt cats") {}
         assertEquals(Triple("cats", TextRange(4), "Address"), asScreenReadersGetIt())
+    }
+
+    private fun readLetter(back: Boolean): Boolean {
+        val field = checkNotNull(activity.window.decorView.findFocus())
+        val letterByLetter = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER)
+        }
+        val action = if (back) AccessibilityNodeInfo.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY else AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY
+        return field.accessibilityNodeProvider.performAction(editableNode(field).id, action, letterByLetter).also { settle() }
+    }
+
+    @Test
+    fun aScreenReaderMovesThroughTheAddressLetterByLetter() {
+        openField()
+        type("exit") {}
+        assertTrue(readLetter(back = true))
+        assertTrue(readLetter(back = true))
+        assertEquals(Triple("exit", TextRange(2), "Address"), asScreenReadersGetIt())
+        assertTrue(readLetter(back = false))
+        assertEquals(TextRange(3), address.field.selection)
+        assertEquals("exit", address.entered)
+    }
+
+    @Test
+    fun readingLetterByLetterNeverAcceptsACompletion() {
+        openField()
+        complete()
+        assertTrue(readLetter(back = true))
+        assertEquals("ex" to TextRange(1), address.entered to address.field.selection)
+    }
+
+    @Test
+    fun aScreenReaderMovesThroughASiteSearchWithoutItsHiddenKeyword() {
+        openField()
+        type("yt cats") {}
+        assertTrue(readLetter(back = true))
+        assertEquals(Triple("cats", TextRange(3), "Address"), asScreenReadersGetIt())
+        type("e") {}
+        assertEquals("cates", address.typed)
     }
 
     private fun complete(found: String = "ample.com") {

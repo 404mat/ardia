@@ -62,6 +62,13 @@ internal class AddressText(start: String) {
 
     fun moveCursor(to: Int) = edit(field.copy(selection = TextRange(to.coerceIn(0, field.text.length))))
 
+    fun selectForScreenReader(range: TextRange, reading: Boolean): Boolean {
+        if (range.min < 0 || range.max > typed.length || range == typedSelection) return false
+        if (reading && drawn.isNotEmpty()) refuseCompletion()
+        edit(field.copy(selection = TextRange(range.start + hidden.length, range.end + hidden.length)))
+        return true
+    }
+
     fun refuseCompletion() {
         completion = ""
         preventInline = true

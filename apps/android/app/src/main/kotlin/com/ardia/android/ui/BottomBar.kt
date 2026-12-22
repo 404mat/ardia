@@ -467,7 +467,8 @@ fun DeckBar(
                     cursorBrush = SolidColor(scheme.secondary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { }),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search Tabs" },
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = fieldLabel("Search Tabs"),
                 )
             }
             if (query.isNotEmpty()) BarIconButton(ArdiaSymbols.xmark, "Clear Text", { onQuery("") }, width = 40.dp)

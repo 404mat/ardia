@@ -32,13 +32,14 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.editableText
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setSelection
 import androidx.compose.ui.semantics.textSelectionRange
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -152,9 +153,12 @@ internal fun AddressField(address: AddressText, onEdit: (TextFieldValue) -> Unit
             .onPreviewKeyEvent(actions::press)
             .pointerInput(actions) { actions.touch(this) }
             .semantics {
-                contentDescription = if (address.completion.isEmpty()) "Address" else "Address, suggested: ${address.entered}"
                 editableText = AnnotatedString(address.typed)
                 textSelectionRange = address.typedSelection
+                if (address.hidden.isNotEmpty() || address.drawn.isNotEmpty()) {
+                    setSelection { start, end, reading -> address.selectForScreenReader(TextRange(start, end), reading) }
+                }
             },
+        decorationBox = fieldLabel(if (address.completion.isEmpty()) "Address" else "Address, suggested: ${address.entered}"),
     )
 }
