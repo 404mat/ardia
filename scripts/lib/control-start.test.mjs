@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { connectControlSocket } from "../agent/film-flow-lib.mjs";
 import { waitStarted } from "../verify-packaged-features.mjs";
 import { START_LIMIT_MS, waitForStart } from "./control-start.mjs";
 
@@ -55,6 +59,34 @@ test("any other answer fails at once", async () => {
   }
   await assert.rejects(waitForStart({ ...slowApp(), protocol: 4, request: async () => ({ app: "Other" }) }), /hello returned/);
   await assert.rejects(waitForStart({ ...slowApp({ socketAt: Infinity }), protocol: 4, alive: () => { throw new Error("Ardia exited"); } }), /Ardia exited/);
+});
+
+test("the film tool's own socket client waits through a busy start, and stops at any other answer", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "ardia-start-"));
+  const answers = [];
+  const server = createServer((socket) => {
+    createInterface({ input: socket }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      const error = answers.shift();
+      socket.write(`${JSON.stringify(error ? { id, error } : { id, result: method === "hello" ? HELLO : STARTED })}\n`);
+    });
+  });
+  const path = join(folder, "control.sock");
+  await new Promise((ready) => server.listen(path, ready));
+  const client = await connectControlSocket(path);
+  t.after(() => {
+    client.close();
+    server.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  let id = 0;
+  const start = () => waitForStart({ request: (method, params) => client.request(++id, method, params), protocol: 4, wait: async () => {} });
+  const busy = { code: "failed", message: "Ardia didn't answer in time; the request may still run." };
+  answers.push(busy, busy);
+  assert.deepEqual(await start(), { hello: HELLO, status: STARTED });
+  assert.equal(id, 4);
+  answers.push({ code: "disabled", message: "Control is off." });
+  await assert.rejects(start(), { code: "disabled", message: "disabled: Control is off." });
 });
 
 test("the packaged feature checks wait for a busy app within the same limit", async () => {
