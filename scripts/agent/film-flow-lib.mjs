@@ -68,6 +68,7 @@ const scrollTabList = (label) => [
   { type: "rpc", method: "input", params: { actions: [listStep("ended", 0)] }, label: `${label}-lift` },
 ];
 
+const whatsSentAt = filmPlatform() === "win32" ? { x: 260, y: 730 } : { x: 279, y: 723 };
 const inSettings = (actions) => ({ window: "settings", actions });
 const lastRowAt = { x: 100, y: 133 };
 const lastRowCloseAt = { x: 168, y: 133 };
@@ -339,9 +340,9 @@ export const SCENARIOS = Object.freeze({
     },
     actions: [
       { type: "wait", ms: 1500, label: "settle-new-tab" },
-      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 279, y: 723 }, { type: "down", x: 279, y: 723 }] }, label: "press-whats-sent" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", ...whatsSentAt }, { type: "down", ...whatsSentAt }] }, label: "press-whats-sent" },
       { type: "wait", ms: 90, label: "hold-whats-sent" },
-      { type: "rpc", method: "input", params: { actions: [{ type: "up", x: 279, y: 723 }] }, label: "release-whats-sent" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "up", ...whatsSentAt }] }, label: "release-whats-sent" },
       { type: "wait", ms: 4000, label: "settle-settings" },
     ],
     keyframes: [
@@ -740,7 +741,7 @@ export const SCENARIOS = Object.freeze({
     },
     actions: [
       { type: "wait", ms: 1200, label: "settle-start" },
-      ...Array.from({ length: 16 }, (_, n) => ({
+      ...Array.from({ length: 40 }, (_, n) => ({
         type: "rpc",
         method: "new_tab",
         params: { url: "ardia://newtab", background: true },
@@ -2014,6 +2015,8 @@ export function defaultDeps() {
     assertMotionCoverage,
     inspectFootage,
     asPressed: (params) => params,
+    realInput: () => null,
+    appVersion: (appCopy) => bundleShortVersion(readFileSync(join(appCopy, "Contents", "Info.plist"), "utf8")),
     waitUntilDrawn: async () => {},
     stopFilming: async () => {},
     finishRecording: async () => {},
@@ -2085,9 +2088,8 @@ export function bundleShortVersion(infoPlist) {
 }
 
 function seedSeenReleaseNotes(side, copy, deps) {
-  if (platformOf(filmPlatform()) !== PLATFORMS.darwin) throw new Error("this scenario marks release notes as seen, which needs a Mac build");
-  const version = bundleShortVersion(deps.readFile(join(copy, "Contents", "Info.plist")));
-  if (!version) throw new Error(`${copy} has no CFBundleShortVersionString to mark its release notes seen`);
+  const version = deps.appVersion(copy);
+  if (!version) throw new Error(`${copy} names no version to mark its release notes seen`);
   deps.writeFile(join(side.dataDir, "release-notes.json"), JSON.stringify({ version: 1, lastVersion: version, versionSource: "app" }));
 }
 
@@ -2194,7 +2196,8 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
         if (checkMotion && action.motionMs) {
           motions.push({ label: action.label, startMs: deps.now(), durationMs: action.motionMs });
         }
-        const result = await requestOrSkipClosedWindow(client, () => seq++, actionForSide(action, side.side), params, saved);
+        const real = deps.realInput(side.frameTapDir, action.method, params);
+        const result = await (real ?? requestOrSkipClosedWindow(client, () => seq++, actionForSide(action, side.side), params, saved));
         if (action.saveAs) saved[action.saveAs] = result;
       }
     }
