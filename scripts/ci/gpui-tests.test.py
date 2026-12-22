@@ -1891,6 +1891,17 @@ class RunnerTest(unittest.TestCase):
                 else:
                     self.assertIn(line, run())
 
+    def test_a_virtual_screen_never_resets_between_two_connections(self):
+        with patch.object(gpui, "run_logged", return_value=(0, "")) as run:
+            gpui.run_harness_binary(self.scratch / "attached_linux", self.scratch, xvfb_display=99, capture_output=True)
+        started = run.call_args.args[0]
+        self.assertEqual(started[:4], ["xvfb-run", "-n", "99", "-s"])
+        self.assertIn("-noreset", started[4].split())
+        local = re.findall(r'xvfb-run .*?-s "([^"]*)"', (Path(__file__).resolve().parents[2] / "scripts/gpui-checks.sh").read_text())
+        self.assertEqual(len(local), 3)
+        for server in local:
+            self.assertIn("-noreset", server.split())
+
     def test_only_a_listed_harness_may_test_nothing_and_it_warns(self):
         self.assertEqual(gpui.IDLE_HARNESSES, {"framework_load": "#13277"}, "this list only shrinks")
         said = "framework_load: skipped, pass --ignored to load the real Chromium Framework"
