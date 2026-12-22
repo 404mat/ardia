@@ -127,6 +127,7 @@ fn sort_sections(ids: &mut [TabId], tabs: &TabMap, pinned: &HashSet<TabId>) {
     ids.sort_by_key(|id| tabs.get(id).map_or(2, |t| section_rank(t, pinned)));
 }
 
+mod relisted;
 mod restore_order;
 use restore_order::restore_order;
 
@@ -294,8 +295,8 @@ impl BrowserState {
         Self::hydrate(data, now).0
     }
 
-    pub fn hydrate(data: SessionData, now: Millis) -> (BrowserState, usize) {
-        let mut discarded = 0;
+    pub fn hydrate(mut data: SessionData, now: Millis) -> (BrowserState, usize) {
+        let mut discarded = relisted::relist(&mut data, now);
         let mut profiles: ProfileMap = data
             .profiles
             .into_iter()

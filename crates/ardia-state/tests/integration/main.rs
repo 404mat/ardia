@@ -29,6 +29,7 @@ mod last_profile_tab;
 mod launch_unloaded;
 mod layout_restore;
 mod lifecycle;
+mod load_keeps_tabs;
 mod minimalism_layout;
 mod opener_groups;
 mod page_frame_menu_bar;
