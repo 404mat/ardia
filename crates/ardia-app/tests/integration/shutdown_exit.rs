@@ -16,6 +16,7 @@ use ardia_state::{BrowserStore, DataDir};
 const SCENARIO: &str = "ARDIA_SHUTDOWN_SCENARIO";
 const DIR: &str = "ARDIA_SHUTDOWN_DIR";
 const DRAINING: &str = "draining";
+const LOGS: &str = "ARDIA_SHUTDOWN_LOGS";
 const MARGIN: Duration = Duration::from_millis(1500);
 const CHILD_LIMIT: Duration = Duration::from_secs(40);
 const LATE_TAB: &str = "https://queued-before-the-quit.example/";
@@ -231,6 +232,12 @@ fn shutdown_scenario_in_a_child_process() {
     };
     let dir = PathBuf::from(std::env::var(DIR).unwrap());
     let budget = budget_named(&scenario);
+    if let Ok(lines) = std::env::var(LOGS) {
+        ardia_app::logging::init();
+        for line in 0..lines.parse::<usize>().unwrap() {
+            log::warn!("{line} {}", "filler ".repeat(40));
+        }
+    }
     if scenario.starts_with("store") {
         stalled_store(&dir, budget);
     } else if scenario.starts_with("before-worker") {
@@ -245,8 +252,18 @@ fn shutdown_scenario_in_a_child_process() {
 }
 
 fn run_child(scenario: &str, dir: &Path) -> (Option<i32>, Duration) {
+    let (code, took, _) = run_logging_child(scenario, dir, None);
+    (code, took)
+}
+
+fn run_logging_child(
+    scenario: &str,
+    dir: &Path,
+    filler: Option<usize>,
+) -> (Option<i32>, Duration, Option<std::process::ChildStderr>) {
     let limit = Instant::now() + CHILD_LIMIT;
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             "shutdown_exit::shutdown_scenario_in_a_child_process",
             "--exact",
@@ -256,9 +273,11 @@ fn run_child(scenario: &str, dir: &Path) -> (Option<i32>, Duration) {
         .env(SCENARIO, scenario)
         .env(DIR, dir)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    if let Some(filler) = filler {
+        command.env(LOGS, filler.to_string()).stderr(Stdio::piped());
+    }
+    let mut child = command.spawn().unwrap();
     let output = child.stdout.take().unwrap();
     let (drained_tx, drained_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -286,7 +305,7 @@ fn run_child(scenario: &str, dir: &Path) -> (Option<i32>, Duration) {
     let started = started
         .or_else(|| drained_rx.recv_timeout(Duration::from_secs(1)).ok())
         .expect("the child reached its drain");
-    (status.code(), started.elapsed())
+    (status.code(), started.elapsed(), child.stderr.take())
 }
 
 fn assert_exits_on_time(scenario: &str) -> tempfile::TempDir {
@@ -359,4 +378,67 @@ fn a_write_that_finishes_but_fails_still_lets_the_quit_end_with_exit_0() {
         took >= QUIT_DRAIN.total,
         "the watchdog cut a settled drain short: {took:?}"
     );
+}
+
+#[test]
+fn a_quit_that_runs_out_of_time_logs_the_steps_it_was_in() {
+    std::thread::scope(|scope| {
+        for (scenario, stuck) in [
+            ("store-quit", "saving the session"),
+            ("sync-quit", "stopping sync and shared folders"),
+        ] {
+            scope.spawn(move || {
+                let dir = tempfile::tempdir().unwrap();
+                let (code, _, log) = run_logging_child(scenario, dir.path(), Some(0));
+                assert_eq!(code, Some(DRAIN_TIMEOUT_EXIT), "{scenario}");
+                let mut said = String::new();
+                std::io::Read::read_to_string(&mut log.unwrap(), &mut said).unwrap();
+                let began = said.find(&format!("[quit] {stuck}")).expect(&said);
+                let summary = said
+                    .find("[quit] the quit is about to run out of time while ")
+                    .expect(&said);
+                assert!(began < summary, "{said}");
+                let summary = said[summary..].lines().next().unwrap();
+                assert!(
+                    summary.contains(&format!("{stuck} (open for ")),
+                    "{summary}"
+                );
+                let quit_lines: String = said.lines().filter(|l| l.contains("[quit]")).collect();
+                assert!(!quit_lines.contains(LATE_TAB), "{quit_lines}");
+                assert!(
+                    !quit_lines.contains(&*dir.path().to_string_lossy()),
+                    "{quit_lines}"
+                );
+            });
+        }
+    });
+}
+
+#[test]
+fn a_log_nobody_can_write_to_never_holds_up_the_end_of_a_quit() {
+    std::thread::scope(|scope| {
+        for scenario in ["store-quit", "before-worker-quit"] {
+            scope.spawn(move || {
+                let dir = tempfile::tempdir().unwrap();
+                let (code, took, unread) = run_logging_child(scenario, dir.path(), Some(900));
+                assert_eq!(code, Some(DRAIN_TIMEOUT_EXIT), "{scenario}");
+                assert!(
+                    took <= QUIT_DRAIN.total + MARGIN,
+                    "{scenario} took {took:?}"
+                );
+                drop(unread);
+            });
+        }
+    });
+}
+
+#[test]
+fn a_healthy_quit_logs_no_step_as_unfinished() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, _, log) = run_logging_child("healthy-quit", dir.path(), Some(0));
+    assert_eq!(code, Some(0));
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut log.unwrap(), &mut said).unwrap();
+    assert!(said.contains("[quit] saving the session"), "{said}");
+    assert!(!said.contains("about to run out of time"), "{said}");
 }

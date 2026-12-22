@@ -7,7 +7,9 @@ use ardia_engine::BrowserEngine;
 use crate::boot::{HostedBoot, QUIT_DRAIN, drain_profile_writers_by, hosted_coordinator};
 use crate::cli::{self, CliOutcome, LaunchConfig};
 use crate::coordinator::AppCoordinator;
+use crate::quit_steps::Step;
 use crate::shell::{self, ShellMode};
+use crate::shutdown_watchdog::during;
 
 use crate::platform::hosted_desktop as platform;
 
@@ -266,18 +268,24 @@ fn let_go_then(
         kept,
     } = hosted;
     let deadline = crate::boot::arm_shutdown_watchdog(QUIT_DRAIN);
-    let mut next =
-        catch_unwind(AssertUnwindSafe(|| choose_next(&coordinator))).unwrap_or_else(|_| {
-            log::error!("the app panicked while it chose what starts after it");
-            None
-        });
+    let mut next = catch_unwind(AssertUnwindSafe(|| {
+        during(Step::NextStart, || choose_next(&coordinator))
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("the app panicked while it chose what starts after it");
+        None
+    });
     let LastSaves {
         drained,
         settings_ended,
     } = save_profile_then_settings(
         deadline,
         || drain_profile_writers_by(&coordinator, QUIT_DRAIN, deadline),
-        crate::updater::flush_settings,
+        |at_most| {
+            during(Step::UpdateSettings, || {
+                crate::updater::flush_settings(at_most)
+            })
+        },
     );
     crate::boot::end_if_undrained(drained, crate::shutdown_watchdog::conclude);
     let instance = if drained {
@@ -304,10 +312,12 @@ fn let_go_then(
     let mut app = app;
     step("closed its windows", &mut || {
         if let Some(app) = app.take() {
-            app.update(|cx| {
-                for window in cx.windows() {
-                    let _ = window.update(cx, |_, window, _| window.remove_window());
-                }
+            during(Step::CloseWindows, || {
+                app.update(|cx| {
+                    for window in cx.windows() {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                    }
+                })
             });
         }
     });
@@ -320,7 +330,7 @@ fn let_go_then(
     if drained {
         step("started what comes after it", &mut || {
             if let Some(start) = next.take() {
-                start();
+                during(Step::StartNext, start);
             }
         });
     }

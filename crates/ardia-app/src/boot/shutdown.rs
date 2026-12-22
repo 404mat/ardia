@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use crate::coordinator::AppCoordinator;
+use crate::quit_steps::Step;
+use crate::shutdown_watchdog::during;
 
 pub const DRAIN_STARTED: &str = "gpui_shutdown_drains_started";
 pub const DRAIN_FINISHED: &str = "gpui_shutdown_drains_finished";
@@ -126,8 +128,10 @@ fn stop_after_updates(
         .name("ardia-drain-after-update".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let stops = runs().stop_for_quit(QUIT_GRACE, budget);
-            record_quit_stops(&data_dir, stops, &consent);
+            during(Step::AfterUpdate, || {
+                let stops = runs().stop_for_quit(QUIT_GRACE, budget);
+                record_quit_stops(&data_dir, stops, &consent);
+            });
             let _ = stopped.send(());
         })
         .ok()
@@ -172,26 +176,36 @@ fn persist_and_stop_by(
         .name("ardia-drain-store".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let _ = stored_tx.send(store.save_and_close_by(deadline));
+            let _ = stored_tx.send(during(Step::Session, || store.save_and_close_by(deadline)));
         })
         .is_ok();
     crate::sync_engine::ui_bridge::note_cold_start_at_quit(coordinator);
     let telemetry = start_telemetry_end(budget, deadline);
     use ardia_state::settled::Settled;
-    let services =
-        crate::sync_engine::ui_bridge::stop_before_returned_choices_by(coordinator, deadline);
-    let history = crate::webkit::page::history_saved_by(deadline);
-    let app_icon = crate::app_icon_choice::saved_by(deadline);
+    let services = during(Step::Sync, || {
+        crate::sync_engine::ui_bridge::stop_before_returned_choices_by(coordinator, deadline)
+    });
+    let history = during(Step::History, || {
+        crate::webkit::page::history_saved_by(deadline)
+    });
+    let app_icon = during(Step::AppIcon, || crate::app_icon_choice::saved_by(deadline));
     let stored = if store_saving {
         stored_rx.recv_timeout(left()).unwrap_or(Settled::RUNNING)
     } else {
         Settled::RUNNING
     };
-    let link_senders = crate::link_sources::saved_by(deadline);
-    let state_files = crate::coordinator::quit::saving::end_state_files_by(coordinator, deadline);
-    let returned_choices =
-        crate::sync_engine::ui_bridge::save_returned_choices_by(coordinator, deadline);
-    let fenced = coordinator.store().close_files_by(deadline);
+    let link_senders = during(Step::LinkSenders, || {
+        crate::link_sources::saved_by(deadline)
+    });
+    let state_files = during(Step::StateFiles, || {
+        crate::coordinator::quit::saving::end_state_files_by(coordinator, deadline)
+    });
+    let returned_choices = during(Step::SyncChoices, || {
+        crate::sync_engine::ui_bridge::save_returned_choices_by(coordinator, deadline)
+    });
+    let fenced = during(Step::CloseFolder, || {
+        coordinator.store().close_files_by(deadline)
+    });
     let required = services
         .and(history)
         .and(app_icon)
@@ -217,24 +231,30 @@ fn persist_and_stop_by(
     }
     let seal_reserve = std::time::Duration::from_millis(500).min(left() / 2);
     let telemetry_deadline = deadline - seal_reserve;
-    let ending = telemetry.and_then(|ended| {
-        ended
-            .recv_timeout(telemetry_deadline.saturating_duration_since(std::time::Instant::now()))
-            .ok()
-            .flatten()
-    });
-    if let Some((end, snapshot_saved)) = ending {
-        let finished_saved = finish_telemetry_by(end, budget.finished_counter, telemetry_deadline);
-        if !(snapshot_saved && finished_saved) {
-            log::warn!(
-                "telemetry's quit counts weren't saved in time (started {snapshot_saved}, finished {finished_saved})"
-            );
+    let sealed = during(Step::UsageCounts, || {
+        let ending = telemetry.and_then(|ended| {
+            ended
+                .recv_timeout(
+                    telemetry_deadline.saturating_duration_since(std::time::Instant::now()),
+                )
+                .ok()
+                .flatten()
+        });
+        if let Some((end, snapshot_saved)) = ending {
+            let finished_saved =
+                finish_telemetry_by(end, budget.finished_counter, telemetry_deadline);
+            if !(snapshot_saved && finished_saved) {
+                log::warn!(
+                    "telemetry's quit counts weren't saved in time (started {snapshot_saved}, finished {finished_saved})"
+                );
+            }
         }
-    }
-    let sealed = ardia_telemetry::seal_writes_by(deadline);
-    if !sealed {
-        log::warn!("a telemetry write was still running at the deadline");
-    }
+        let sealed = ardia_telemetry::seal_writes_by(deadline);
+        if !sealed {
+            log::warn!("a telemetry write was still running at the deadline");
+        }
+        sealed
+    });
     crate::profiling::stop();
     let _ = done.send(sealed && crate::shutdown_watchdog::finished_by(deadline));
     coordinator.stop_extras();
@@ -263,6 +283,7 @@ fn finish_telemetry_by(
 
 pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {
     if !drained {
+        crate::logging::flush();
         end(DRAIN_TIMEOUT_EXIT);
     }
 }
