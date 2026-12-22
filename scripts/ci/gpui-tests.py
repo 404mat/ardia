@@ -258,6 +258,12 @@ LIBTEST_SINGLETON_WEIGHTS = (
     ("extension_package::tests::missing_manifest_and_bad_locales_", 20),
     ("model_check::group_edits::nesting", 20),
 )
+LINUX_HARNESS_WEIGHTS = {
+    ("gpui_platform", "attached_linux"): 650,
+    ("ardia-app", "refusal_dialog_attached"): 650,
+    ("ardia-app-host", "fake_engine"): 650,
+    ("ardia-ui", "shots"): 1950,
+}
 WINDOWS_HARNESS_WEIGHTS = {
     ("gpui_platform", "attached_windows"): 720,
     ("ardia-app", "refusal_dialog_attached"): 120,
@@ -2766,6 +2772,15 @@ def load_linux_tests(directory, packages, harnesses, root=REPO):
     return executables, standard, (manifest["doctests"], manifest["ignored_doctests"])
 
 
+def linux_shard_initial_loads(harnesses, count):
+    if count <= 1:
+        return [0]
+    loads = [0] * count
+    if harnesses:
+        loads[-1] = max(LINUX_HARNESS_WEIGHTS[pair] for pair in harnesses)
+    return loads
+
+
 def run_linux(
     packages,
     output,
@@ -2784,7 +2799,8 @@ def run_linux(
     if archive is not None:
         executables, standard, counted = load_linux_tests(archive, packages, harnesses)
         every_job, every_test, ignored = linux_libtest_jobs(standard, packages)
-        jobs = shard_libtest_jobs(every_job, index, count)
+        initial_loads = linux_shard_initial_loads(harnesses, count)
+        jobs = shard_libtest_jobs(every_job, index, count, initial_loads=initial_loads)
         expected = {job.identity(name) for job in jobs for name in job.names}
         listed = every_test
         workers = os.cpu_count() or 4
