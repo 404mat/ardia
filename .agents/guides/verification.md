@@ -167,6 +167,10 @@ Never ship a renderer-sharing default (`--process-per-site`, `--renderer-process
 - **Configuration matrix**: verify UI/motion changes across vertical and horizontal tabs, docked and floating sidebar, minimalism on and off, light and dark themes, and nested groups (`scripts/agent/config-matrix`). Report default-only checks honestly as default-only.
 - **Design variants workflow**: when asked for UI/UX options, build 4 genuinely distinct working variants behind a dev-only floating switcher (`?variant=<id>`, `Opt+1..4`, persisted in `localStorage`, plus a temporary `layout` telemetry field). Once one is chosen, delete all losing variants, the switcher wiring, and the temporary field.
 
+## What the main thread waits on
+
+`scripts/tripwire/` records every blocking call the main thread enters in a test or a packaged app, without a rebuild: see [its README](../../scripts/tripwire/README.md).
+
 ## Security Boundaries and Telemetry
 
 - **Boundary tests**: any code accepting data from a page, frame, device, app, plugin, or control socket gets a row in `apps/browser/src/boundaries.json` and runs shared hostile inputs checked at the sink.

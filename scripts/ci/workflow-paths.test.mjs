@@ -3942,6 +3942,47 @@ test("Windows main push narrows arm64 builds to ARM64-impacting paths", async ()
   assert.equal((await run(["crates/ardia-engine/src/lib.rs"], { full: false, build: true })).arm64_build, "false");
 });
 
+test("main-thread waits are recorded on pushes to main and when the recorder changes, not on every pull request", async () => {
+  const { jobs } = YAML.parse(workflow("linux.yml"));
+  const depth = jobs.identity.steps.find((step) => step.id === "depth").with.script;
+  const step = jobs["gpui-verify"].steps.find((one) => one.name?.startsWith("Main-thread waits ("));
+  assert.match(step.if, /needs\.identity\.outputs\.main_thread_waits == 'true'/);
+  assert.equal(jobs.identity.outputs.main_thread_waits, "${{ steps.depth.outputs.main_thread_waits }}");
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const decide = async (eventName, changed, { labels = [], draft = false, broken = false } = {}) => {
+    const outputs = {};
+    const execFileSync = (command, args) => {
+      if (args[0] === "cat-file") return "";
+      if (args[0] === "rev-parse") return "head\n";
+      if (command === "python3") return JSON.stringify({ full: false, build: false, arm64: false });
+      if (args[0] === "diff" && !broken) return `${changed.join("\n")}\n`;
+      throw new Error(`unexpected ${command} ${args.join(" ")}`);
+    };
+    const pull_request = { draft, labels: labels.map((name) => ({ name })), head: { sha: "head" } };
+    await new AsyncFunction("require", "context", "core", "process", "github", depth)(
+      () => ({ execFileSync }),
+      { eventName, payload: { pull_request, forced: false } },
+      { setOutput: (key, value) => { outputs[key] = value; }, info: () => {}, warning: () => {} },
+      { env: { BEFORE: "1".repeat(40) } },
+      {},
+    );
+    return [outputs.main_thread_waits, outputs.package_build];
+  };
+  const app = ["crates/ardia-app/src/a.rs"];
+  assert.deepEqual(await decide("pull_request", app), ["false", "false"]);
+  assert.deepEqual(await decide("pull_request", app, { labels: ["full-ci"] }), ["false", "true"]);
+  assert.deepEqual(await decide("push", app), ["true", "false"]);
+  assert.deepEqual(await decide("workflow_call", app), ["false", "true"]);
+  for (const path of ["scripts/tripwire/linux.c", "scripts/ci/tripwire.mjs", "scripts/lib/tripwire-list.mjs", "scripts/linux/main-thread-waits.sh", "scripts/linux/launch-and-quit.mjs"]) {
+    assert.deepEqual(await decide("pull_request", [...app, path]), ["true", "true"], path);
+    assert.deepEqual(await decide("push", [path]), ["true", "true"], path);
+    assert.deepEqual(await decide("pull_request", [path], { labels: ["full-ci"] }), ["true", "true"], path);
+    assert.deepEqual(await decide("pull_request", [path], { draft: true }), ["false", "false"], path);
+  }
+  for (const path of ["scripts/tripwire/README.md", "scripts/ci/tripwire.test.mjs", "scripts/linux/smoke-gpui.mjs"]) assert.deepEqual(await decide("pull_request", [path]), ["false", "false"], path);
+  assert.deepEqual(await decide("pull_request", app, { broken: true }), ["true", "true"]);
+});
+
 test("gpui.yml cancels superseded pull requests, finishes in-flight main pushes, and isolates every release tag run", () => {
   assert.deepEqual(YAML.parse(workflow("gpui.yml")).concurrency, {
     group: "gpui-${{ github.ref_type == 'tag' && github.run_id || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}",
