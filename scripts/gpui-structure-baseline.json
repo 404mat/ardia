@@ -57,7 +57,7 @@
     "crates/ardia-app/src/translate/mod.rs": 1373,
     "crates/ardia-app/src/update_prewarm.rs": 1628,
     "crates/ardia-app/src/webkit/notifications.rs": 1464,
-    "crates/ardia-app/src/webkit/site_data.rs": 1947,
+    "crates/ardia-app/src/webkit/site_data.rs": 1933,
     "crates/ardia-app/src/webkit/site_sync.rs": 982,
     "crates/ardia-app/src/webkit/tabs.rs": 2420,
     "crates/ardia-app/src/windows_updates.rs": 794,
