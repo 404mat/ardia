@@ -13,6 +13,8 @@ use crate::shutdown_watchdog::during;
 
 use crate::platform::hosted_desktop as platform;
 
+mod first_start;
+
 struct Hosted {
     instance: crate::instance::InstanceLock,
     coordinator: Arc<AppCoordinator>,
@@ -87,7 +89,8 @@ fn without_data_dir_flag(args: Vec<OsString>) -> Vec<OsString> {
 }
 
 pub fn is_running() -> bool {
-    HOSTED.with(|slot| slot.try_borrow().map(|slot| slot.is_some()).unwrap_or(true))
+    first_start::is_asking()
+        || HOSTED.with(|slot| slot.try_borrow().map(|slot| slot.is_some()).unwrap_or(true))
 }
 
 pub fn start(
@@ -98,24 +101,25 @@ pub fn start(
     anyhow::ensure!(!is_running(), "the app already runs on this thread");
     crate::boot::prepare_environment(&config);
     platform::remember_own_executable();
-    let instance = prepare_profile(&config)?;
-    crate::profiling::start(&config.data_dir);
-    let native_messaging = platform::sync_native_messaging(&config);
-    if !engine.is_started() {
-        crate::content_blocker::migrate_legacy_storage(&config.chromium_data_dir());
-        engine.run_with_args(&config.launch_options().to_args())?;
+    let Prepared {
+        instance,
+        unanswered,
+    } = prepare_profile(&config)?;
+    if let Some(unanswered) = unanswered {
+        let rest = {
+            let engine = engine.clone();
+            move || {
+                crate::webui_import::import_for_start(&config).map_err(anyhow::Error::msg)?;
+                boot(engine, &config)
+            }
+        };
+        return first_start::ask(engine, app, instance, unanswered, Box::new(rest));
     }
-    crate::telemetry_events::mark_engine_started();
-    let HostedBoot {
+    let Booted {
         coordinator,
-        once_owned,
-    } = hosted_coordinator(&config, engine, false, Vec::new())?;
-    let (sender, wakes) = shell::wake_channel();
-    coordinator.set_waker(move || {
-        let _ = sender.try_send(());
-    });
-    let mut kept = once_owned();
-    kept.extend(native_messaging);
+        wakes,
+        kept,
+    } = boot(engine, &config)?;
     let installing = coordinator.clone();
     let app = app
         .with_quit_mode(gpui::QuitMode::Explicit)
@@ -131,7 +135,43 @@ pub fn start(
     Ok(())
 }
 
-pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance::InstanceLock> {
+struct Booted {
+    coordinator: Arc<AppCoordinator>,
+    wakes: shell::WakeReceiver,
+    kept: Vec<Box<dyn std::any::Any>>,
+}
+
+fn boot(engine: Arc<dyn BrowserEngine>, config: &LaunchConfig) -> anyhow::Result<Booted> {
+    crate::profiling::start(&config.data_dir);
+    let native_messaging = platform::sync_native_messaging(config);
+    if !engine.is_started() {
+        crate::content_blocker::migrate_legacy_storage(&config.chromium_data_dir());
+        engine.run_with_args(&config.launch_options().to_args())?;
+    }
+    crate::telemetry_events::mark_engine_started();
+    let HostedBoot {
+        coordinator,
+        once_owned,
+    } = hosted_coordinator(config, engine, false, Vec::new())?;
+    let (sender, wakes) = shell::wake_channel();
+    coordinator.set_waker(move || {
+        let _ = sender.try_send(());
+    });
+    let mut kept = once_owned();
+    kept.extend(native_messaging);
+    Ok(Booted {
+        coordinator,
+        wakes,
+        kept,
+    })
+}
+
+pub struct Prepared {
+    pub instance: crate::instance::InstanceLock,
+    pub unanswered: Option<crate::adopt::Unanswered>,
+}
+
+pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<Prepared> {
     let instance = match crate::instance::claim(&config.data_dir)? {
         crate::instance::Claim::Ours(lock) => lock,
         crate::instance::Claim::Taken { pid } => anyhow::bail!(
@@ -154,17 +194,20 @@ pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance:
         );
     }
     crate::launch_journey::mark_startup();
-    if let crate::adopt::Prepared::Needed(adoption) = crate::adopt::decide(&config.data_dir, adopts)
-    {
-        crate::boot::take_adoption(adoption, config).map_err(|refusal| {
-            crate::adopt::refuse_without_backup(&refusal);
-            anyhow::anyhow!(
-                "Ardia didn't start because it couldn't back up its earlier data: {refusal}"
-            )
-        })?;
+    let unanswered = match crate::adopt::decide(&config.data_dir, adopts) {
+        crate::adopt::Prepared::Needed(adoption) => {
+            crate::boot::take_adoption_or_ask(adoption, config)
+                .map_err(|refusal| first_start::refused(&refusal))?
+        }
+        _ => None,
+    };
+    if unanswered.is_none() {
+        crate::webui_import::import_for_start(config).map_err(anyhow::Error::msg)?;
     }
-    crate::webui_import::import_for_start(config).map_err(anyhow::Error::msg)?;
-    Ok(instance)
+    Ok(Prepared {
+        instance,
+        unanswered,
+    })
 }
 
 pub fn page_view_gone(view: ardia_engine::NativeViewHandle) {
@@ -184,7 +227,7 @@ pub fn request_quit() {
             .ok()
             .and_then(|slot| slot.as_ref().and_then(|hosted| hosted.coordinator.engine()))
     });
-    match engine {
+    match engine.or_else(first_start::engine) {
         Some(engine) => {
             if let Err(problem) = engine.quit() {
                 log::warn!("the engine didn't take the quit: {problem}");
@@ -195,6 +238,7 @@ pub fn request_quit() {
 }
 
 pub fn stop() -> bool {
+    first_start::stop();
     let Some(hosted) = HOSTED.with_borrow_mut(Option::take) else {
         return true;
     };

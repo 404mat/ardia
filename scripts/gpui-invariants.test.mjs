@@ -5998,7 +5998,7 @@ test("perf_memory's CPU share and perf_launch's marks come from one shared build
     ["crates/ardia-app/src/boot.rs", "launch", /launch_journey::mark_startup\(\)/],
     ["crates/ardia-app/src/hosted_desktop/mod.rs", "prepare_profile", /launch_journey::mark_startup\(\)/],
     ["crates/ardia-app/src/boot.rs", "run_standalone", /telemetry_events::mark_engine_started\(\)/],
-    ["crates/ardia-app/src/hosted_desktop/mod.rs", "start", /telemetry_events::mark_engine_started\(\)/],
+    ["crates/ardia-app/src/hosted_desktop/mod.rs", "boot", /telemetry_events::mark_engine_started\(\)/],
   ];
   for (const [path, name, mark] of entries) {
     const body = functionBody(production(read(path)), name) ?? "";
@@ -6008,7 +6008,7 @@ test("perf_memory's CPU share and perf_launch's marks come from one shared build
   const at = (call) => prepare.search(call);
   const marked = at(/launch_journey::mark_startup\(\)/);
   assert.ok(at(/other_app_holding\(/) >= 0 && at(/other_app_holding\(/) < marked, "the hosted startup mark follows the instance claim and the other-app check, as boot::launch's does");
-  for (const later of [/adopt::decide\(/, /take_adoption\(/, /import_for_start\(/]) {
+  for (const later of [/adopt::decide\(/, /take_adoption_or_ask\(/, /import_for_start\(/]) {
     assert.ok(at(later) > marked, `the hosted startup mark comes before ${later.source.replace(/\\/g, "")}, which macOS leaves out of startup_ms`);
   }
   const start = functionBody(production(read("crates/ardia-app-host/src/platform.rs")), "start") ?? "";
@@ -6021,11 +6021,11 @@ function checkProfiledLaunches(source) {
     assert.ok(code, `${path} needs ${name}`);
     return code;
   };
-  for (const [path, name] of [[`${app}/boot.rs`, "launch"], [`${app}/hosted_desktop/mod.rs`, "start"]]) {
+  for (const [path, name] of [[`${app}/boot.rs`, "launch"], [`${app}/hosted_desktop/mod.rs`, "boot"]]) {
     assert.match(body(path, name), /\bprofiling::start\s*\(/, `${path}::${name} must start profiling, or that launch never sends app_freeze or perf_gpui (#12391)`);
   }
-  const profileOwned = (code, claim) => code.search(claim) >= 0 && code.search(claim) < code.search(/\bprofiling::start\s*\(/);
-  assert.ok(profileOwned(body(`${app}/boot.rs`, "launch"), /instance::claim\(/) && profileOwned(body(`${app}/hosted_desktop/mod.rs`, "start"), /prepare_profile\(/)
+  const profileOwned = (code, claim, starts = /\bprofiling::start\s*\(/) => code.search(claim) >= 0 && code.search(claim) < code.search(starts);
+  assert.ok(profileOwned(body(`${app}/boot.rs`, "launch"), /instance::claim\(/) && profileOwned(body(`${app}/hosted_desktop/mod.rs`, "start"), /prepare_profile\(/, /\bboot\(/)
     && /instance::claim\(/.test(body(`${app}/hosted_desktop/mod.rs`, "prepare_profile")), "profiling must start after the instance lock is held, or a second instance sends and erases the running one's freeze note");
   const quit = body(`${app}/boot/shutdown.rs`, "persist_and_stop_by");
   assert.ok(quit.search(/profiling::stop\(/) >= 0 && quit.search(/profiling::stop\(/) < quit.lastIndexOf("done.send("), "a quit must stop profiling before it lets the process end, or a slow clean quit leaves a freeze note");
