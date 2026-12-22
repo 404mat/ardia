@@ -602,9 +602,16 @@ requirement. Only Developer ID builds use the login keychain; test instances (`A
 `ARDIA_BACKGROUND`) and ad hoc builds use Chrome's mock keychain. `carryover.sh` checks it: the previous build makes
 two profiles with tabs, persistent and session cookies, localStorage, saved passwords, bookmarks, history, an address,
 a site permission, a zoom level and an unpacked extension, and the new build, started without `ARDIA_DATA_DIR`,
-must find and read all of it. Saved passwords are shown only after macOS re-authentication, which a hidden instance
-grants only as the `ARDIA_TEST` `reauth=granted` fake, and that counts only in a test instance (a scratch
-`ARDIA_DATA_DIR`), so the new build reveals them in a second launch on the same folder named as `ARDIA_DATA_DIR`. Both run as test copies (bundle id `com.ardia.browser.carryover`, signed ad hoc) in
+must find and read all of it. Between two React Native builds, saved passwords are revealed in a second launch on the
+same folder named as `ARDIA_DATA_DIR`, because the `ARDIA_TEST` `reauth=granted` fake counts only in a test instance. The
+GPUI checks (`--gpui`, `--gpui-update`) never open Settings: the new build fills in a local login form and the password is
+compared with the one the previous build saved, so an entry whose password can't be read, or that gives back another
+password, fails (`lib/saved-login.mjs`). `--gpui` tries the first profile's password only and says so, and does it before it
+opens a new tab: a hidden tab's login form stays empty until that tab is in front. Both checks stop
+before they save or read a password when the copy isn't signed ad hoc or the engine doesn't confirm
+`--use-mock-keychain`. **The mock keychain doesn't prove the real one:** whether the updated app may still open the real
+`Ardia Safe Storage` item (its signature and access rights) is checked only by `signed-carryover.sh`, with a cookie, and
+only from a React Native build. Both run as test copies (bundle id `com.ardia.browser.carryover`, signed ad hoc) in
 a fake home (`HOME` and `CFFIXED_USER_HOME`), so the real app's data, defaults and keychain are never touched.
 `carryover.sh <previous app> <new app> --back` (not part of `gpui-smoke.sh`) checks going back on the same setup: the previous build,
 then the new one adding a second session, then the previous one again must show both sessions' data without crashing
@@ -710,14 +717,14 @@ with the newest nightly, a stable with the newest stable. A React Native release
   first GPUI stable, 0.2.51, and for every release after it while the feed lists 0.2.50, whose users can skip 0.2.51;
   a stable also has that build's Sparkle update a copy of it) makes two profiles of data with a pinned tab; the GPUI app, started without
   `ARDIA_DATA_DIR`, keeps its backup, restores and loads the active tab, keeps the pin, opens a new tab with its own
-  cookie and localStorage (`gpui-carryover.mjs`); then the React Native build reads every item back through its
+  cookie and localStorage, and fills in the saved password of the first profile (`gpui-carryover.mjs`); then the React Native build reads every item back through its
   engine, the GPUI-era tab, cookie and localStorage included. `signed-carryover.sh` (CI only, since it makes a
   throwaway keychain the default) repeats it on the real keychain: both apps re-signed with the Developer ID identity
   under one test bundle id and started as installed copies, the React Native app creates the Ardia Safe Storage item
   and stores a cookie under it, and the GPUI app must decrypt it, send it back to the local server and ask the local update feed. Once the build it
-  replaces and the newest stable are both the GPUI app, `carryover.sh --gpui-update` runs too: that build starts on a two-tab session and saves a persistent and a session cookie and
-  localStorage in its active tab; this one restores that tab, reads them and adds its own; that build again restores
-  it and reads everything back, each keeping both tabs in `session.json` and the persistent cookies in the engine
+  replaces and the newest stable are both the GPUI app, `carryover.sh --gpui-update` runs too: that build starts on two tabs, with a second profile's window beside them, and saves a persistent and a session cookie and
+  localStorage in its active tab, plus a made-up login in each of two profiles; this one restores that tab, reads them, fills in both passwords and adds its own cookies; that build again restores
+  it and reads everything back, each keeping every tab in `session.json` and the persistent cookies in the engine
   profile (`gpui-update-carryover.mjs`, the same fake home and test bundle id), and neither crashes.
 - **A React Native release while the newest nightly is the GPUI app (the way back):** the same identity checks the
   other way, the GPUI app's Sparkle updates a copy to it, and data it made, used in the GPUI app, reads back in it.
