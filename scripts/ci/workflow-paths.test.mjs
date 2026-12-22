@@ -5221,11 +5221,12 @@ test("Linux dev packages default to compile-only while agent-check opts into run
   writeFileSync(join(bin, "dpkg-query"), `#!/usr/bin/env bash
 pkg="\${@: -1}"
 if grep -Fxq "$pkg" "${dir}/installed" 2>/dev/null; then
-  printf 'installed'
+  echo 'installed arm64'
   exit 0
 fi
 exit 1
 `, { mode: 0o755 });
+  writeFileSync(join(bin, "dpkg"), "#!/bin/sh\necho arm64\n", { mode: 0o755 });
   writeFileSync(join(bin, "sudo"), `#!/usr/bin/env bash
 for arg in "$@"; do
   if [[ "$arg" == apt-get ]]; then
