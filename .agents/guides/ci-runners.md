@@ -76,8 +76,10 @@ request labelled `full-ci`, and on a ready-for-review pull request whose diff to
 `rust-toolchain.toml`, `version.env` and the helpers those builds run). The installers and the multi-distro install
 tests also need a `FULL` path: the platform's `scripts/`, its workflow or `engine/`. `Linux GPUI (arm64)` and `Windows GPUI (arm64)` build on
 `main`, releases, and pull requests labelled `full-ci` (and `Linux GPUI (arm64)` when `packages/ardiacore/prebuilt-engines-linux-arm64.tsv` changes), and skip regular pull
-requests. Any other pull request (or draft pull request without `full-ci` or `land`) runs `Linux GPUI (x64)`, `Windows GPUI (x64)` and `Windows GPUI (arm64)` on `ubuntu-24.04` as one notice step, so the
-check names stay and pass while `GPUI lint`, `GPUI Linux` and `GPUI lint (Windows)` build and test what it changed.
+requests. Any other pull request (or draft pull request without `full-ci` or `land`) shows
+`Linux GPUI (x64)`, `Windows GPUI (x64)` and `Windows GPUI (arm64)` as skipped, while `GPUI lint`, `GPUI Linux` and `GPUI lint (Windows)`
+build and test what it changed. A job is skipped only when `identity` clearly answers `false`, and never in a release: without a
+clear answer it runs and fails.
 
 `GPUI macOS (native)` uses 6 vCPU at $0.080/min. The earlier 12-vCPU choice (#8593) measured full-workspace
 builds. With focused selectors and a smaller test cache, warm 12-vCPU runs took 114–124 seconds (#11898).

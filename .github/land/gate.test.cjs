@@ -220,6 +220,25 @@ test("a failed or cancelled check fails the gate, a skipped one doesn't", () => 
   assert.equal(evalGate({ contexts: [...green(), run("GPUI", "GPUI crates", { conclusion: "NEUTRAL" })] }).state, "success");
 });
 
+test("platform builds that are out of scope may be skipped, but not when the scope or a build failed", () => {
+  const builds = [["Linux", "Linux GPUI (x64)", 70], ["Windows", "Windows GPUI (x64 build)", 60], ["Windows", "Windows GPUI (x64)", 60], ["Windows", "Windows GPUI (arm64 build)", 60], ["Windows", "Windows GPUI (arm64)", 60]];
+  const contexts = [
+    ...green(),
+    run("Linux", "identity", { suiteId: 70 }),
+    run("Windows", "identity", { suiteId: 60 }),
+    ...builds.map(([workflow, name, suiteId]) => run(workflow, name, { suiteId, conclusion: "SKIPPED" })),
+  ];
+  assert.equal(evalGate({ contexts }).state, "success");
+  for (const [workflow, name] of [["Linux", "identity"], ["Windows", "identity"], ["Windows", "Windows GPUI (x64 build)"]]) {
+    for (const conclusion of ["FAILURE", "CANCELLED"]) {
+      const broken = contexts.map((check) => (check.workflow === workflow && check.name === name ? { ...check, conclusion } : check));
+      const verdict = evalGate({ contexts: broken });
+      assert.equal(verdict.state, "failure", `${workflow} / ${name} ${conclusion}`);
+      assert.ok(verdict.reasons.join("\n").includes(name));
+    }
+  }
+});
+
 test("scoped desktop checks accept planned skips but every aggregate must pass", () => {
   const aggregates = ["GPUI crates", "GPUI Linux shards", "GPUI Windows shards"];
   const skipped = ["GPUI macOS bundle", "GPUI macOS (native)", "GPUI Windows (x64) shard 1", "GPUI lint (Windows)"];
