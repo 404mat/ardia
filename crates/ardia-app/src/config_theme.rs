@@ -673,16 +673,23 @@ mod tests {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let held = Mutex::new(held);
         let inside = Arc::clone(&reading);
+        let told = Arc::new(AtomicBool::new(false));
+        let forget = Arc::clone(&told);
         theme.on_settings(move |_| {
+            forget.store(false, Ordering::SeqCst);
             inside.store(true, Ordering::SeqCst);
-            let _ = held.lock().recv_timeout(Duration::from_secs(5));
+            let _ = held.lock().recv_timeout(Duration::from_secs(60));
             inside.store(false, Ordering::SeqCst);
             Vec::new()
         });
-        let told = Arc::new(AtomicBool::new(false));
         let tell = Arc::clone(&told);
         theme.on_folder_changed(move || tell.store(true, Ordering::SeqCst));
         theme.watch();
+        crate::folder_watch::write_until_seen(
+            |touch| std::fs::write(config.join("other.txt"), touch.to_string()).unwrap(),
+            || told.load(Ordering::SeqCst),
+            "a report from before the stop",
+        );
         crate::folder_watch::write_until_seen(
             |touch| {
                 std::fs::write(
