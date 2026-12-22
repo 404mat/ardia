@@ -70,8 +70,10 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   `apps/videos/scripts/check-design.mjs`, and the parity, schema, App Store Connect and plugin tests on every pull
   request and every push to `main`, with no paths filter and no install, so a file in a folder no other workflow
   watches is checked too (`scripts/gpui-invariants.test.mjs` runs in `checks.yml` `repo` / `test:root`).
-  It also runs `scripts/ci/test-files-run.test.mjs`, which fails when a C++ or Python test under `engine/`, `scripts/`
-  or `crates/` isn't run by a workflow, by a script or test a workflow reaches, or by a Cargo target. A path filter, a
+  It also runs `scripts/ci/test-files-run.test.mjs`, which fails when no workflow that pull requests start runs a
+  Node (`.test.ts`, `.test.mjs`) or shell (`.test.sh`) test, a Python test outside `packages/`, or a C++ test under
+  `engine/`, `scripts/` or `crates/`: directly, through a script, package script or test it reaches, or through a Cargo
+  target. A workflow that only `main`, a schedule or a person starts doesn't count. A path filter, a
   sparse checkout, a compile whose binary never runs, `cargo test --no-run`, `py_compile`, or `python3 x_test.py` on a
   file without `unittest.main()` doesn't count as running it. Neither does a command form it doesn't know: the failure
   prints the forms it knows, and a new wrapper is added to `scripts/ci/test-files-run.mjs`. A script counts only where
