@@ -193,6 +193,7 @@ jobs:
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast-grep" @ast-grep/cli@0.51.3
           echo "$RUNNER_TEMP/ast-grep/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Run
+        id: command
         env:
           AGENT_DOWNLOADS: ${{ runner.temp }}/agent-downloads
         run: |
@@ -201,14 +202,23 @@ jobs:
           fi
           exec bash -c "$AGENT_COMMAND"
       - name: Pack the artifact
-        if: inputs.artifact != ''
+        id: pack
+        if: ${{ !cancelled() && inputs.artifact != '' && steps.command.outcome != 'skipped' }}
+        env:
+          AGENT_ARTIFACT_LIMIT_MB: "1024"
         run: |
           [ -e "$AGENT_ARTIFACT" ] || { echo "::error::the command made no $AGENT_ARTIFACT"; exit 1; }
           packed="$RUNNER_TEMP/artifact.tgz"
           if [ "$RUNNER_OS" = Windows ]; then packed="$(cygpath -u "$RUNNER_TEMP")/artifact.tgz"; fi
           if [ -d "$AGENT_ARTIFACT" ]; then tar -czf "$packed" -C "$AGENT_ARTIFACT" .; else tar -czf "$packed" -C "$(dirname "$AGENT_ARTIFACT")" "$(basename "$AGENT_ARTIFACT")"; fi
+          megabytes=$(($(wc -c < "$packed") >> 20))
+          if ((megabytes >= AGENT_ARTIFACT_LIMIT_MB)); then
+            echo "::error::$AGENT_ARTIFACT packs to $megabytes MB; the limit is $AGENT_ARTIFACT_LIMIT_MB MB. Its largest parts:"
+            du -ak "$AGENT_ARTIFACT" | sort -rn | sed -n 1,10p
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: inputs.artifact != ''
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         with:
           name: agent-check-${{ inputs.nonce }}
           path: ${{ runner.temp }}/artifact.tgz

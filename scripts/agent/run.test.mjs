@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -67,6 +68,7 @@ case "$*" in
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
   *"actions/runs/5150 --jq"*) [ -z "$FAKE_GH_CACHE_BACK" ] || { : > "$FAKE_GH_CACHE_BACK"; echo "in_progress "; exit 0; }; echo "completed $FAKE_GH_CONCLUSION" ;;
   *"actions/runs/5150/jobs"*) ;;
+  "run download 5150 "*) [ -f "$FAKE_GH_ARTIFACT" ] && cp "$FAKE_GH_ARTIFACT" "\${!#}/artifact.tgz" ;;
   *) exit 1 ;;
 esac
 `,
@@ -220,6 +222,23 @@ test("a failed CI run fails the command", { skip: !canLock && "needs lockf or fl
   const result = spawnSync(runScript, ["--ci", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "failure" }), encoding: "utf8", timeout: 60_000 });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /CI run failed \(failure\)/);
+});
+
+test("a CI run sends its artifact back when it passes and when it fails, and a failed run still fails", { skip: !canLock && "needs lockf or flock" }, () => {
+  const made = join(scratch, "ci-artifact");
+  const packed = join(scratch, "ci-artifact.tgz");
+  mkdirSync(made);
+  for (const [conclusion, status] of [["success", 0], ["failure", 1]]) {
+    writeFileSync(join(made, "report.txt"), `${conclusion}\n`);
+    execFileSync("tar", ["-czf", packed, "-C", made, "."]);
+    const result = spawnSync(runScript, ["--ci", "--artifact", "sent", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: conclusion, FAKE_GH_ARTIFACT: packed }), encoding: "utf8", timeout: 60_000 });
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(readFileSync(join(repo, "sent", "report.txt"), "utf8"), `${conclusion}\n`);
+    assert.match(result.stderr, status ? /CI run failed \(failure\): \S+\n$/ : /CI run passed: \S+\n$/, "the result is the last line");
+  }
+  const nothing = spawnSync(runScript, ["--ci", "--artifact", "sent", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "failure" }), encoding: "utf8", timeout: 60_000 });
+  assert.equal(nothing.status, 1, nothing.stderr);
+  assert.match(nothing.stderr, /the failed run sent no artifact back/);
 });
 
 test("when the shared CI status cache can't answer, the wait asks GitHub itself", { skip: !canLock && "needs lockf or flock" }, () => {
@@ -1013,6 +1032,31 @@ test("windows skips dead Blacksmith cache restores and agent-check never writes 
   assert.doesNotMatch(workflowText, /actions\/cache\/save@|rust-cache-save/, "the Agent check workflow never writes a cache");
   assert.match(stepWith(/steps\.cargo-cache\.outputs\.main/), /if: runner\.os != 'Windows'/, "the macOS and Linux cache restore stays off Windows");
   assert.match(stepWith(/xcode-cache-build\.sh/), /if: runner\.os == 'macOS'/);
+});
+
+test("the Agent check workflow sends the artifact of a failed command, but not of one that was cancelled or never ran", () => {
+  assert.match(stepWith(/^      - name: Run\n/), /^        id: command$/m);
+  assert.match(stepWith(/^      - name: Pack the artifact\n/), /^        id: pack\n        if: \$\{\{ !cancelled\(\) && inputs\.artifact != '' && steps\.command\.outcome != 'skipped' \}\}$/m);
+  assert.match(stepWith(/actions\/upload-artifact@/), /if: \$\{\{ !cancelled\(\) && steps\.pack\.outcome == 'success' \}\}/);
+  assert.match(workflowText, /^permissions:\n  contents: read\n\njobs:/m);
+});
+
+test("the Agent check workflow sends no artifact at or over its size limit and names the largest parts", () => {
+  const pack = stepWith(/^      - name: Pack the artifact\n/);
+  assert.match(pack, /AGENT_ARTIFACT_LIMIT_MB: "1024"/);
+  const script = pack.slice(pack.indexOf("run: |\n") + 7).replace(/^ {10}/gm, "");
+  const folder = join(scratch, "pack-limit");
+  mkdirSync(join(folder, "out"), { recursive: true });
+  writeFileSync(join(folder, "out", "core"), randomBytes(2 << 20));
+  writeFileSync(join(folder, "out", "app.log"), "small\n");
+  const run = (limit) => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: folder, env: { PATH: process.env.PATH, RUNNER_OS: "Linux", RUNNER_TEMP: folder, AGENT_ARTIFACT: "out", AGENT_ARTIFACT_LIMIT_MB: limit }, encoding: "utf8" });
+  const small = run("3");
+  assert.equal(small.status, 0, small.stderr);
+  assert.match(execFileSync("tar", ["-tzf", join(folder, "artifact.tgz")], { encoding: "utf8" }), /app\.log/);
+  const large = run("2");
+  assert.equal(large.status, 1, large.stderr);
+  assert.match(large.stdout, /^::error::out packs to 2 MB; the limit is 2 MB\. Its largest parts:$/m);
+  assert.match(large.stdout, /\tout\/core$/m);
 });
 
 test("on Windows the Agent check workflow restores source times with python and packs artifacts to a POSIX path", () => {

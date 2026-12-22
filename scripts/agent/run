@@ -723,11 +723,6 @@ delete_branch
 gh run view "$run_id" --log 2>/dev/null |
   awk -F '\t' '$1 == "Command" && $2 == "Run" { sub(/^[0-9T:.Z-]+ /, "", $3); print $3 }' | tail -n 120
 
-if [[ "$conclusion" != success ]]; then
-  say "CI run failed ($conclusion): $url"
-  exit 1
-fi
-
 if [[ -n "$artifact" ]]; then
   fetched=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-artifact.XXXXXX") || exit 1
   if gh run download "$run_id" -n "agent-check-$nonce" -D "$fetched" >/dev/null 2>&1 && [[ -f "$fetched/artifact.tgz" ]]; then
@@ -737,10 +732,16 @@ if [[ -n "$artifact" ]]; then
       mkdir -p "$(dirname "$top/$artifact")" && tar -xzf "$fetched/artifact.tgz" -C "$(dirname "$top/$artifact")"
     fi
     say "artifact in $top/$artifact"
-  else
+  elif [[ "$conclusion" == success ]]; then
     say "the run passed but its artifact didn't download: gh run download $run_id -n agent-check-$nonce"
+  else
+    say "the failed run sent no artifact back"
   fi
   rm -rf "$fetched"
 fi
 
+if [[ "$conclusion" != success ]]; then
+  say "CI run failed ($conclusion): $url"
+  exit 1
+fi
 say "CI run passed: $url"
