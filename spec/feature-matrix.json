@@ -194,7 +194,7 @@
       "windows": "tracked:#8567",
       "linux": "tracked:#8567",
       "iphone": "implemented",
-      "android": "tracked:#11988"
+      "android": "tracked:#13902"
     },
     "plugin-host-contract": {
       "title": "Platform-agnostic plugin host capabilities and command contract",
@@ -359,7 +359,7 @@
       "windows": "tracked:#8567",
       "linux": "tracked:#8567",
       "iphone": "implemented",
-      "android": "tracked:#11988",
+      "android": "tracked:#13902",
       "mobileKey": "media.autoPictureInPicture"
     },
     "balancedTopApps": {
@@ -1047,8 +1047,8 @@
       "macos": "implemented",
       "windows": "tracked:#8567",
       "linux": "implemented",
-      "iphone": "tracked:#11988",
-      "android": "tracked:#11988",
+      "iphone": "desktop-only:phones-pause-a-closed-picture-in-picture",
+      "android": "desktop-only:phones-pause-a-closed-picture-in-picture",
       "needs": [
         "op:engine.setPictureInPictureClosePausesVideo"
       ]
@@ -2118,7 +2118,7 @@
       "windows": "implemented",
       "linux": "implemented",
       "iphone": "implemented",
-      "android": "tracked:#11988"
+      "android": "implemented"
     },
     "printWithSystemDialog": {
       "macos": "implemented",

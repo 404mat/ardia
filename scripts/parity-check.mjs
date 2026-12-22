@@ -38,6 +38,7 @@ export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
   "liquid-glass-apple-only",
   "macos-picture-in-picture-overlay",
   "macos-standard-responder",
+  "phones-pause-a-closed-picture-in-picture",
 ]);
 
 export const NOT_APPLICABLE_REASONS = new Map([
