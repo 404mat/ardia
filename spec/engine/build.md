@@ -912,8 +912,9 @@ process, so an imported Arc history keeps its old pages and the app reads up to 
 Chromium's automatic mode (ungoogled's `doh-changes` isn't applied; Helium's `dns-providers` adds providers to the
 upgrade table), WebRTC uses `default_public_interface_only` (`webrtc-default-handling-policy`), FedCM is on, and EV
 certificates show as in Chrome (ungoogled's `disable-fedcm-by-default` and `Remove-EV-certificates` aren't applied).
-Helium also adds fingerprinting noise (canvas, audio, hardware concurrency), reduced Accept-Language headers, a Global
-Privacy Control pref (off by default) and flags for ECH and QUIC v2, and turns `InfiniteTabsFreezing` on by default.
+Helium also adds fingerprinting noise (canvas, audio, hardware concurrency), a Global Privacy Control pref (off by
+default) and flags for ECH and QUIC v2, and turns `InfiniteTabsFreezing` on by default. Sites get the whole
+`Accept-Language` list, as in Chrome: Helium 0.23.4 no longer shortens it (imputnet/helium#3151).
 HTTPS-First in its balanced mode turns itself on by default (`HttpsFirstBalancedModeAutoEnable`): Helium's
 `prefer-https-by-default` did that until Chromium 157 made it the default. Inox's prefs, Safe Browsing compiled out (`safe_browsing_mode=0`), MV2 and no
 field trials are as before.
