@@ -11,7 +11,36 @@ UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyqQYDhKkM6NlQjOgb11DpHQHsqv
 UBO_PATCH="51"
 ubo="$vendor/ubo"
 stamp="$UBO_VERSION-$UBO_PATCH"
-installed() { [ -f "$ubo/.version" ] && [ "$(cat "$ubo/.version")" = "$stamp" ]; }
+py="$(command -v python3 || command -v python)"
+contents() {
+  "$py" -I - "$1" <<'PY'
+import hashlib, os, sys
+root = sys.argv[1]
+total = hashlib.sha256()
+def stop(problem):
+    raise problem
+files = []
+for folder, folders, names in os.walk(root, onerror=stop):
+    if folder == root and "ardia-seed" in folders:
+        folders.remove("ardia-seed")
+    for name in names + [name for name in folders if os.path.islink(os.path.join(folder, name))]:
+        path = os.path.join(folder, name)
+        if os.path.islink(path):
+            sys.exit(f"ubo.sh: {path} is a link")
+        files.append((os.path.relpath(path, root).replace(os.sep, "/").encode(), path))
+for name, path in sorted(files):
+    with open(path, "rb") as handle:
+        held = hashlib.sha256(handle.read()).hexdigest()
+    total.update(b"%d %s %s\n" % (len(name), name, held.encode()))
+print(total.hexdigest())
+PY
+}
+installed() {
+  local held
+  [ -f "$ubo/.version" ] && [ -d "$ubo/ext" ] || return 1
+  held="$(contents "$ubo/ext")" || return 1
+  [ "$(cat "$ubo/.version")" = "$stamp $held" ]
+}
 if ! installed && [ -z "${UBO_LOCKED:-}" ]; then
   mkdir -p "$ubo"
   UBO_LOCKED=1 exec lockf -k -t 600 "$ubo/.lock" "$0"
@@ -41,7 +70,6 @@ if ! installed; then
     trap - EXIT
   fi
   rm -rf "$ubo/unzip" "$ubo/ext.new" "$ubo/ext.old"
-  py="$(command -v python3 || command -v python)"
   if command -v unzip >/dev/null 2>&1; then
     unzip -q "$zip" -d "$ubo/unzip"
   else
@@ -1242,5 +1270,6 @@ PY
   [ -d "$ubo/ext" ] && mv "$ubo/ext" "$ubo/ext.old"
   mv "$ubo/ext.new" "$ubo/ext"
   rm -rf "$ubo/ext.old"
-  echo "$stamp" > "$ubo/.version"
+  held="$(contents "$ubo/ext")"
+  echo "$stamp $held" > "$ubo/.version"
 fi

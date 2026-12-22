@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { fixtureSeed, writeSeededBlocker } from "./ubo/fixture.mjs";
+import { fixtureSeed, writeInstalledStamp, writeSeededBlocker } from "./ubo/fixture.mjs";
 import { SEED_PATH } from "./ubo/seed.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -81,11 +81,9 @@ done`);
 }
 
 function preparedUbo(target, seed) {
-  const script = readFileSync(join(root, "crates/ardia-app/resources/ubo.sh"), "utf8");
-  const setting = (name) => new RegExp(`^${name}="([^"]+)"`, "m").exec(script)[1];
   const ubo = join(target, "gpui-ubo/ubo");
   writeSeededBlocker(join(ubo, "ext"), { seed });
-  writeFileSync(join(ubo, ".version"), `${setting("UBO_VERSION")}-${setting("UBO_PATCH")}\n`);
+  writeInstalledStamp(ubo);
 }
 
 function realPackage(t, extra, opts = {}) {
