@@ -2755,6 +2755,25 @@ function chromeSymbols(path, code) {
   return names;
 }
 
+test("shared app code calls no engine function that Windows and Linux lack, unless its gap is tracked", () => {
+  const tracked = {
+    capture_frame: "tracked:#12460",
+    copy_capture: "tracked:#12460",
+    pick_native_display_source: "desktop-only:macos-content-sharing-picker",
+  };
+  const defaults = withoutComments(read("crates/ardia-engine/src/lib.rs")).split(/\n    (?=fn \w+)/).slice(1)
+    .filter((declaration) => /EngineError::Unsupported\(/.test(declaration.split(/\n    }\n/)[0]))
+    .map((declaration) => /^fn (\w+)/.exec(declaration)[1]);
+  assert.ok(defaults.length > 5, "cannot read the engine's unsupported defaults");
+  const desktop = files("crates/ardia-engine/src", (path) => path.endsWith(".rs") && !/\/(?:macos|mock)[/.]|\/lib\.rs$/.test(path))
+    .map((path) => withoutComments(read(path))).join("\n");
+  const missing = defaults.filter((name) => !new RegExp(`\\bfn ${name}\\b`).test(desktop));
+  const shared = files("crates/ardia-app/src", (path) => path.endsWith(".rs") && !/\/macos(?:\/|\.rs$)/.test(path))
+    .map((path) => withoutComments(read(path))).join("\n");
+  const called = missing.filter((name) => new RegExp(`\\bengine(?:\\(\\))?\\s*\\??\\s*\\.${name}\\(`).test(shared));
+  assert.deepEqual(called.sort(), Object.keys(tracked).sort());
+});
+
 test("chrome symbol scan distinguishes names from labels, menu keys and custom icons", () => {
   const code = production(`
     chip(host, "overflow", None, Some("chevron.right.2"), Some("label"));
