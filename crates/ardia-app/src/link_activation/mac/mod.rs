@@ -14,7 +14,7 @@ use crate::coordinator::AppCoordinator;
 use crate::counted::main_queue::{later_on_main, soon_on_main};
 use crate::counted::token;
 use crate::link_activation::*;
-use crate::main_thread::mac::{app, app_active, on_main_thread};
+use crate::main_thread::mac::{app, app_active, app_in_front, on_main_thread};
 
 mod order;
 mod raise;
@@ -213,7 +213,7 @@ pub fn little_opened(coordinator: &AppCoordinator, window: &ardia_state::WindowI
 
 fn activate_summoned(window: &AnyObject) {
     let app = app();
-    if app.is_null() || app_active() {
+    if app.is_null() || app_in_front() {
         return;
     }
     let now = Instant::now();
