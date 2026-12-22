@@ -1350,7 +1350,7 @@ jobs:
         with:
           out_dir: ${{ runner.temp }}/gpui-ubo
       - id: appimage-cache
-        if: matrix.display == 'X11'
+        if: matrix.display == 'Wayland'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-appimage
@@ -1431,7 +1431,7 @@ jobs:
             --destination "$out/Ardia-$VERSION-linux-$CPU.tar.xz"
             --fast
           )
-          if [ "${{ matrix.display }}" = X11 ]; then
+          if [ "${{ matrix.display }}" = Wayland ]; then
             args+=(--appimage "$out/Ardia-$VERSION-linux-$CPU.AppImage")
           fi
           if [ "$FULL" != true ] && [ "$RELEASE_MODE" != true ]; then
@@ -1464,6 +1464,7 @@ jobs:
           }
           smoke_rc=0
           drm_rc=""
+          run_smoke=true
           smoke_args=(--package "$package" --expected-version "$VERSION" --require-ubo)
           if [ "$SMOKE_DISPLAY" = X11 ]; then
             kind=x11
@@ -1482,40 +1483,44 @@ jobs:
             if [ "$HAS_LOADER" != true ] || [ "$HAS_WAYLAND" != true ]; then
               echo "::notice::Skipping native Wayland (#6716). Loader=$HAS_LOADER library=$HAS_WAYLAND_LIB switch=$HAS_WAYLAND_SWITCH"
               touch "$logs/wayland.skipped"
-              exit 0
-            fi
-            smoke_args+=(--wayland --record --out "$RUNNER_TEMP/smoke-gpui-wayland")
-            if [ "$ENGINE_EXACT" != true ]; then
-              smoke_args+=(--allow-chrome-input-gap --no-leave-page)
+              run_smoke=false
+            else
+              smoke_args+=(--wayland --record --out "$RUNNER_TEMP/smoke-gpui-wayland")
+              if [ "$ENGINE_EXACT" != true ]; then
+                smoke_args+=(--allow-chrome-input-gap --no-leave-page)
+              fi
             fi
           fi
-          (
-            export HOME="$RUNNER_TEMP/$kind-home" XDG_RUNTIME_DIR="$RUNNER_TEMP/$kind-runtime"
-            unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
-            mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" || exit 1
-            run_timed "$kind" timeout -k 30s 10m scripts/linux/keyring-session node scripts/linux/smoke-gpui.mjs "${smoke_args[@]}"
-          ) &
-          smoke_pid=$!
+          smoke_pid=""
+          if [ "$run_smoke" = true ]; then
+            (
+              export HOME="$RUNNER_TEMP/$kind-home" XDG_RUNTIME_DIR="$RUNNER_TEMP/$kind-runtime"
+              unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
+              mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" || exit 1
+              run_timed "$kind" timeout -k 30s 10m scripts/linux/keyring-session node scripts/linux/smoke-gpui.mjs "${smoke_args[@]}"
+            ) &
+            smoke_pid=$!
+          fi
           reauth_rc=""
           reauth_pids=()
-          if [ "$kind" = x11 ] && [ "$HAS_LOADER" = true ]; then
-            reauth_rc=0
-            login_password="$(openssl rand -hex 16)"
-            echo "::add-mask::$login_password"
-            if ! printf '%s:%s\n' "$(id -un)" "$login_password" | sudo chpasswd; then
-              echo "::error::chpasswd couldn't give the runner user a login password for reauth-check.mjs"
-              reauth_rc=1
-              login_password=""
+          if [ "$HAS_LOADER" = true ]; then
+            format=tar
+            reauth_package="$package"
+            if [ "$kind" = wayland ]; then
+              format=appimage
+              reauth_package="$out/Ardia-$VERSION-linux-$CPU.AppImage"
             fi
-            (
-              export ARDIA_LOGIN_PASSWORD="$login_password"
-              failed=0
-              for format in tar appimage; do
-                reauth_package="$package"
-                if [ "$format" = appimage ]; then
-                  reauth_package="$out/Ardia-$VERSION-linux-$CPU.AppImage"
-                fi
-                [ -f "$reauth_package" ] || continue
+            if [ -f "$reauth_package" ]; then
+              reauth_rc=0
+              login_password="$(openssl rand -hex 16)"
+              echo "::add-mask::$login_password"
+              if ! printf '%s:%s\n' "$(id -un)" "$login_password" | sudo chpasswd; then
+                echo "::error::chpasswd couldn't give the runner user a login password for reauth-check.mjs"
+                reauth_rc=1
+                login_password=""
+              fi
+              (
+                export ARDIA_LOGIN_PASSWORD="$login_password"
                 export TMPDIR="$RUNNER_TEMP/reauth-tmp-$format"
                 mkdir -p "$TMPDIR" && chmod 700 "$TMPDIR"
                 reauth_args=(--package "$reauth_package" --out "$RUNNER_TEMP/reauth/$format" --record)
@@ -1523,13 +1528,14 @@ jobs:
                 if [ "$ENGINE_EXACT" != true ] || { [ -f "$reauth_source/ac_linux_password_check.h" ] && [ ! -f "$reauth_source/ac_linux_password_turn.h" ]; }; then
                   reauth_args+=(--allow-lost-answer)
                 fi
-                run_timed "reauth-$format" timeout -k 30s 4m node scripts/linux/reauth-check.mjs "${reauth_args[@]}" || failed=1
-              done
-              exit "$failed"
-            ) &
-            reauth_pids+=("$!")
+                run_timed "reauth-$format" timeout -k 30s 4m node scripts/linux/reauth-check.mjs "${reauth_args[@]}"
+              ) &
+              reauth_pids+=("$!")
+            fi
           fi
-          wait "$smoke_pid" || smoke_rc=$?
+          if [ -n "$smoke_pid" ]; then
+            wait "$smoke_pid" || smoke_rc=$?
+          fi
           if [ "${#reauth_pids[@]}" -gt 0 ]; then
             for pid in "${reauth_pids[@]}"; do
               wait "$pid" || reauth_rc=1
@@ -1582,7 +1588,7 @@ jobs:
         with:
           path: ~/.cache/ardia-apt
           key: ${{ steps.apt-meta.outputs.key }}
-      - if: ${{ success() && matrix.display == 'X11' && steps.appimage-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      - if: ${{ success() && matrix.display == 'Wayland' && steps.appimage-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-appimage

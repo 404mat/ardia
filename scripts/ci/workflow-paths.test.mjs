@@ -2111,6 +2111,12 @@ test("Linux verifies each recorded display independently and keeps both failure 
   assert.equal(strategy["fail-fast"], false);
   assert.deepEqual(strategy.matrix.include, [{ display: "X11", suffix: "" }, { display: "Wayland", suffix: "-wayland" }]);
   assert.equal(steps.find((step) => step.uses?.startsWith("actions/upload-artifact@")).with.name, "smoke-gpui-linux-${{ env.CPU }}${{ matrix.suffix }}${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}");
+  const appimageRestore = steps.find((step) => step.id === "appimage-cache");
+  assert.equal(appimageRestore.if, "matrix.display == 'Wayland'");
+  const appimageSave = steps.find((step) => step.uses?.startsWith("actions/cache/save@") && step.with?.path === "~/.cache/ardia-appimage");
+  assert.match(appimageSave.if, /matrix\.display == 'Wayland'/);
+  const pkgStep = steps.find((step) => step.id === "ci-package");
+  assert.match(pkgStep.run, /if \[ "\$\{\{ matrix\.display \}\}" = Wayland \]; then\s+args\+=\(--appimage /);
   const smoke = steps.find((step) => step.id === "smoke");
   assert.equal(smoke.env.SMOKE_DISPLAY, "${{ matrix.display }}");
   for (const { display } of strategy.matrix.include) {
@@ -2126,20 +2132,12 @@ test("Linux verifies each recorded display independently and keeps both failure 
         if [[ "$*" == *reauth-check* ]]; then
           touch "$RUNNER_TEMP/reauth-started"
           if [[ "$*" == *AppImage* ]]; then
-            touch "$RUNNER_TEMP/reauth-appimage-started"
-            test -f "$RUNNER_TEMP/reauth-tar-done" || return 46
             return 44
           fi
-          deadline=$((SECONDS + 1))
-          until [[ -f "$RUNNER_TEMP/reauth-appimage-started" || $SECONDS -ge $deadline ]]; do sleep 0.01; done
-          test ! -f "$RUNNER_TEMP/reauth-appimage-started" || return 47
-          touch "$RUNNER_TEMP/reauth-tar-done"
           return 43
         fi
-        if [[ "$SMOKE_DISPLAY" == X11 ]]; then
-          until [[ -f "$RUNNER_TEMP/reauth-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
-          test -f "$RUNNER_TEMP/reauth-started" || return 45
-        fi
+        until [[ -f "$RUNNER_TEMP/reauth-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
+        test -f "$RUNNER_TEMP/reauth-started" || return 45
         echo "$HOME $XDG_RUNTIME_DIR $*"
         if [[ "$*" == *--wayland* ]]; then return 42; fi
         return 41
@@ -2156,8 +2154,30 @@ test("Linux verifies each recorded display independently and keeps both failure 
     assert.match(result.stdout, /--require-ubo .*--record/);
     const rows = [...readFileSync(summary, "utf8").matchAll(/\| ([\w-]+) \| \d+ \| (\d+) \|/g)];
     assert.deepEqual(rows.map((row) => row.slice(1)), display === "X11"
-      ? [[kind, "41"], ["reauth-tar", "43"], ["reauth-appimage", "44"]] : [[kind, "42"]]);
+      ? [["x11", "41"], ["reauth-tar", "43"]] : [["wayland", "42"], ["reauth-appimage", "44"]]);
   }
+  const skippedDir = mkdtempSync(join(tmpdir(), "linux-smoke-wayland-skip-"));
+  t.after(() => rmSync(skippedDir, { recursive: true, force: true }));
+  const skippedSummary = join(skippedDir, "summary");
+  mkdirSync(join(skippedDir, "linux"));
+  for (const ext of ["tar.xz", "AppImage"]) writeFileSync(join(skippedDir, "linux", "Ardia-test-linux-x64." + ext), "");
+  const skipMock = `
+    sudo() { [[ $1 == chpasswd ]] && cat >/dev/null; }
+    openssl() { echo fixture; }
+    timeout() {
+      if [[ "$*" == *reauth-check* ]] && [[ "$*" == *AppImage* ]]; then return 44; fi
+      return 99
+    }
+  `;
+  const skipped = spawnSync("bash", ["-c", skipMock + smoke.run], {
+    encoding: "utf8", timeout: 10000,
+    env: { ...process.env, RUNNER_TEMP: skippedDir, GITHUB_STEP_SUMMARY: skippedSummary, VERSION: "test", CPU: "x64",
+      SMOKE_DISPLAY: "Wayland", HAS_LOADER: "true", HAS_WAYLAND: "false", HAS_WAYLAND_LIB: "false", HAS_WAYLAND_SWITCH: "false", ENGINE_EXACT: "true", DRM_CHECK: "false" },
+  });
+  assert.equal(skipped.status, 1, skipped.stdout + skipped.stderr);
+  assert.ok(existsSync(join(skippedDir, "smoke-logs", "wayland.skipped")));
+  const skippedRows = [...readFileSync(skippedSummary, "utf8").matchAll(/\| ([\w-]+) \| \d+ \| (\d+) \|/g)];
+  assert.deepEqual(skippedRows.map((row) => row.slice(1)), [["reauth-appimage", "44"]]);
 });
 
 test("the Linux reauth check allows a dropped question only with an engine that lacks the #13236 fix", (t) => {
