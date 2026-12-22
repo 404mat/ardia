@@ -1003,7 +1003,7 @@ jobs:
           GPUI_FFMPEG_STATUS: ${{ needs.plan.outputs.macos_attached == 'true' && format('{0}/ffmpeg-install.status', runner.temp) || '' }}
           GPUI_FFMPEG_LOG: ${{ needs.plan.outputs.macos_attached == 'true' && format('{0}/ffmpeg-install.log', runner.temp) || '' }}
           UNIFY_CRATES: >-
-            ${{ needs.plan.outputs.full != 'true' && (steps.env.outputs.main_lock_hit == 'true' ||
+            ${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' ||
             (needs.plan.outputs.macos_all_tests != 'true' && contains(format(',{0},', env.GPUI_CRATES), ',ardia-app,')))
             && needs.plan.outputs.macos_unify_crates_csv || '' }}
           PRUNE_STALE: ${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}

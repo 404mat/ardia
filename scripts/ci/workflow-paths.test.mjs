@@ -369,7 +369,8 @@ test("macOS Clippy runs only in the scoped lint job with Metal and a separate pr
   assert.ok(macEnv < macMetal && macMetal < macBrewMeta && macBrewMeta < macBrewCache && macBrewCache < macFilmInstall && macFilmInstall < macTests);
   assert.equal(macos.steps[macBrewCache]["continue-on-error"], true);
   assert.equal(macos.steps[macBrewCache]["timeout-minutes"], 1);
-  assert.equal(macos.steps[macTests].env.UNIFY_CRATES, "${{ needs.plan.outputs.full != 'true' && (steps.env.outputs.main_lock_hit == 'true' || (needs.plan.outputs.macos_all_tests != 'true' && contains(format(',{0},', env.GPUI_CRATES), ',ardia-app,'))) && needs.plan.outputs.macos_unify_crates_csv || '' }}");
+  assert.equal(macos.steps[macTests].env.UNIFY_CRATES, "${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' || (needs.plan.outputs.macos_all_tests != 'true' && contains(format(',{0},', env.GPUI_CRATES), ',ardia-app,'))) && needs.plan.outputs.macos_unify_crates_csv || '' }}");
+  assert.doesNotMatch(macos.steps[macTests].env.UNIFY_CRATES, /needs\.plan\.outputs\.full != 'true'/);
   const macFilmBundle = macos.steps.find((step) => step.id === "film-bundle");
   assert.match(macFilmBundle.if, /steps\.brew-cache\.outcome == 'success'/);
   assert.equal(plan.outputs.macos_lint_crates_csv, "${{ steps.scope.outputs.macos_lint_crates_csv }}");
