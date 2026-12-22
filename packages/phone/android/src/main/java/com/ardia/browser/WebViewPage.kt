@@ -445,8 +445,6 @@ internal class WebViewPage(
 
     internal val awaitsProcessReload: Boolean get() = processRecovery.awaitsReload
 
-    internal val revivesWhenShown: Boolean get() = processRecovery.revivesWhenShown(pendingUrl != null)
-
     private fun isShownNow(): Boolean = engine.isShown(id)
 
     private fun revivedForNavigation(): WebView? {

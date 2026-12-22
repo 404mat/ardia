@@ -245,6 +245,7 @@ class Browser(
     fun start() {
         blocking.startPreparing()
         NativePictureInPicture.bind({ engine }, { hostActivity?.get() }, ::handlePictureInPictureEvent, ::handleVideoAssistantUsage)
+        engine.shownPage.visible = { setOfNotNull(shownPageState.value?.id, peekState.value?.id) }
         engine.onPrivateBrowsingEnded = {
             blocking.endPrivateBrowsing()
             clearPrivateSession()
@@ -498,10 +499,10 @@ class Browser(
         } else {
             PageSetup(url = url, title = title.orEmpty(), isPrivate = opened.isPrivate, savedState = savedState, firstVisit = kind)
         }
-        val page = engine.open(opened.id, setup)
+        val page = engine.open(opened.id, setup, primed = !select)
         watch(page)
         if (savedState != null) recordCarriedVisit(opened.id, page, url, title.orEmpty(), transitionOf(kind))
-        if (select) showTab(opened.id) else peekState.value?.let(::keepPeekLive)
+        if (select) showTab(opened.id)
         return opened.id
     }
 
@@ -1045,12 +1046,6 @@ class Browser(
         if (engine.existing(page.id) == null) return
         engine.open(page.id, PageSetup(url = page.state.value.url, isPrivate = page.isPrivate))
         engine.show(page.id)
-    }
-
-    private fun keepPeekLive(peek: Peek) {
-        val source = engine.existing(peek.sourceTabId)?.takeIf { it.state.value.isLive }
-        source?.let { engine.open(it.id, PageSetup(url = it.state.value.url, isPrivate = it.isPrivate)) }
-        engine.open(peek.id, PageSetup(url = peek.url, isPrivate = peek.isPrivate))
     }
 
     private fun watchPeek(page: Page) {
