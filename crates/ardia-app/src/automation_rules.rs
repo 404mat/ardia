@@ -923,6 +923,7 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn approved_launch_actions_run_once_the_first_window_is_up(cx: &mut gpui::TestAppContext) {
+        let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
         use ardia_ui::host::UiHost;
 
         let _scope = crate::control_scope::ControlScope::isolated();
@@ -988,6 +989,7 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn launch_actions_wait_for_config_json_read_at_launch(cx: &mut gpui::TestAppContext) {
+        let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
         use ardia_ui::host::UiHost;
 
         let _scope = crate::control_scope::ControlScope::isolated();
@@ -1033,6 +1035,7 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn a_launch_action_the_window_runs_is_taken_before_the_next_one(cx: &mut gpui::TestAppContext) {
+        let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
         use ardia_state::actions::Action;
         use ardia_state::windows::Popover;
         use ardia_ui::host::UiHost;

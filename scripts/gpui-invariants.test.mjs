@@ -10,6 +10,7 @@ import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import baseline from "./gpui-invariants-baseline.json" with { type: "json" };
 import windowReaders from "./gpui-window-readers.json" with { type: "json" };
+import appThreadTests from "./gpui-app-thread-tests.json" with { type: "json" };
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const readCache = new Map();
@@ -6232,6 +6233,52 @@ test("the window reader check rejects raw reads and accepts the shown state", ()
   const open = "fn open(state: &BrowserState) { state.window_order.len(); }\n";
   assert.deepEqual(check(`${open}fn go(&self) { open(&self.store().snapshot()); }`, given).handedRawState, ["a.rs::go calls open"]);
   assert.deepEqual(check(`${open}fn go(&self) { open(&self.shown_state()); }`, given).handedRawState, []);
+});
+
+function appThreadOptIns(source) {
+  const code = maskLiterals(source);
+  const fns = fnBodies(code);
+  const holds = (pattern) => fns.filter((fn) => pattern.test(fn.body) && !fns.some((inner) => inner !== fn && fn.start < inner.at && inner.end <= fn.end && pattern.test(inner.body)));
+  const isGpuiTest = (fn) => /#\[gpui::test(?:\([^\]]*\))?\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?$/.test(code.slice(0, fn.at));
+  const impls = [...code.matchAll(/\bimpl\s+(\w+)\s*\{/g)].map((match) => ({ type: match[1], start: match.index, end: closingBrace(code, match.index + match[0].length - 1) }));
+  const calls = (fn) => {
+    const owner = impls.find((block) => block.start < fn.at && fn.end <= block.end);
+    return owner ? new RegExp(`\\b(?:${owner.type}|Self)::${fn.name}\\(|\\.${fn.name}\\(`) : new RegExp(`(?<![:.\\w])${fn.name}\\(`);
+  };
+  const starters = new Set(holds(/\b\w+\.start\(\);/));
+  for (let size = -1; size !== starters.size;) {
+    size = starters.size;
+    for (const fn of fns) if (!starters.has(fn) && [...starters].some((starter) => calls(starter).test(fn.body))) starters.add(fn);
+  }
+  const names = (found) => found.map((fn) => fn.name).sort();
+  return {
+    startsTheApp: names(fns.filter((fn) => isGpuiTest(fn) && starters.has(fn))),
+    optedIn: names(holds(/\bAppThreads::may_wake_windows\(cx\)/)),
+    waitsForRealThreads: names(holds(/\.allow_parking\(\)/)),
+  };
+}
+
+test("only the listed gpui tests let app threads wake their windows, and every test that starts the app is listed (#13763)", () => {
+  const helper = `${app}/test_fixtures.rs`;
+  const found = { startsTheApp: {}, optedIn: {}, waitsForRealThreads: {} };
+  for (const path of crateRustPaths) {
+    const source = read(path);
+    if (!/gpui::test|allow_parking|may_wake_windows/.test(source)) continue;
+    const optIns = appThreadOptIns(source);
+    if (path === helper) optIns.waitsForRealThreads = optIns.waitsForRealThreads.filter((name) => name !== "may_wake_windows");
+    for (const [kind, names] of Object.entries(optIns)) if (names.length) found[kind][path] = names;
+  }
+  assert.deepEqual(found.optedIn, appThreadTests.startsTheApp, "a gpui test opts in by name: call AppThreads::may_wake_windows(cx) first and list it in scripts/gpui-app-thread-tests.json");
+  const { [helper]: ownTests, ...listed } = appThreadTests.startsTheApp;
+  assert.ok(ownTests.length > 0);
+  assert.deepEqual(found.startsTheApp, listed, "a gpui test that starts the whole app also starts its threads, so it must opt in, and no other test may");
+  assert.deepEqual(found.waitsForRealThreads, appThreadTests.waitsForRealThreads, "allow_parking() turns GPUI's thread check off for the rest of the test, so list the test under waitsForRealThreads");
+  assert.match(functionBody(read(helper), "may_wake_windows"), /allow_parking\(\);\s*cx\.executor\(\)\.forbid_parking\(\);/, "only the thread check is relaxed: waiting stays forbidden");
+});
+
+test("the app thread check finds tests that start the app through a helper", () => {
+  const source = "fn opened(cx: &mut TestAppContext) { app.start(); }\n#[gpui::test]\nfn a(cx: &mut TestAppContext) { opened(cx); }\n#[gpui::test(iterations = 3)]\nfn b(cx: &mut TestAppContext) { let _threads = AppThreads::may_wake_windows(cx); }\n#[test]\nfn c() { opened(cx); }\n#[gpui::test]\nfn d(cx: &mut TestAppContext) { cx.executor().allow_parking(); plugin.start(id); }\nimpl Desk { fn new() { app.start(); } }\n#[gpui::test]\nfn e(cx: &mut TestAppContext) { Rc::new(1); Other::new(); new(); }\n#[gpui::test]\nfn f(cx: &mut TestAppContext) { Desk::new(); }\n#[gpui::test]\nasync fn g(cx: &mut TestAppContext) { opened(cx); }\n#[gpui::test]\n#[ignore = \"slow\"]\n#[cfg(unix)]\nfn h(cx: &mut TestAppContext) { opened(cx); }";
+  assert.deepEqual(appThreadOptIns(source), { startsTheApp: ["a", "f", "g", "h"], optedIn: ["b"], waitsForRealThreads: ["d"] });
 });
 
 test("nothing between the engine and the first window waits for the control pipe list or the crash guard to reach the disk (#13496)", () => {
