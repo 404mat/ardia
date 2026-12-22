@@ -41,6 +41,7 @@ on:
       - "infra/docs/**"
       - "infra/vault/**"
       - "infra/hexclave-cli/**"
+      - "infra/lib.sh"
       - ".agents/**"
       - ".claude/**"
       - ".config/**"
@@ -209,6 +210,7 @@ jobs:
                 "infra/telemetry/collector/config.yaml",
                 "infra/docs/**",
                 "infra/hexclave-cli/**",
+                "infra/lib.sh",
                 ".agents/**",
                 ".claude/**",
                 ".config/**",
