@@ -2,7 +2,7 @@
 # Runs a build, test, check or lint now: in a free cargo slot on this Mac, or else on the least loaded other Mac or CI.
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
-#                     [--runner macos|ubuntu|windows|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
+#                     [--runner macos|macos-15|ubuntu|windows|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
 #                     -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
@@ -23,6 +23,8 @@
 #                    on battery or a short disk.
 #   --ci             go straight to CI.
 #   --runner ubuntu  run it on GitHub's ubuntu-24.04 instead; this always goes to CI and can't take --local.
+#   --runner macos-15  run it on GitHub's oldest free Mac, to try something on an older macOS; always on CI, without the
+#                    Cargo cache, which was built on macOS 26.
 #   --runner windows|windows-arm  run it under Git Bash on GitHub's windows-latest (x64) or windows-11-arm (Arm64) with
 #                    the MSVC Rust toolchain; these always go to CI. Windows clippy and tests, then attached-window captures:
 #                    scripts/agent/run --runner windows -- scripts/gpui-checks.sh --touched clippy test
@@ -106,11 +108,11 @@ fi
 [[ "$wait$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
 case $runner in
   macos) ;;
-  ubuntu | windows | windows-arm)
+  macos-15 | ubuntu | windows | windows-arm)
     [[ $mode == local ]] && { say "--runner $runner runs only on CI, so it can't take --local"; usage; }
     mode=ci
     ;;
-  *) say "--runner is macos, ubuntu, windows or windows-arm"; usage ;;
+  *) say "--runner is macos, macos-15, ubuntu, windows or windows-arm"; usage ;;
 esac
 if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
   say "--artifact takes a path inside the repository"

@@ -908,11 +908,23 @@ test("--runner keeps macos as the default and ubuntu as a choice", () => {
   assert.match(ubuntu.dispatch, /inputs\[runner\]=ubuntu /);
 });
 
+test("--runner macos-15 goes to CI even with a free slot here, and never to --local or another Mac", { skip: !canLock && "needs lockf or flock" }, () => {
+  const older = dispatchOf(["--wait", "1", "--runner", "macos-15", "--", "bash", "-c", "echo RAN_HERE"]);
+  assert.equal(older.result.status, 0, older.result.stderr);
+  assert.doesNotMatch(older.result.stdout, /RAN_HERE/);
+  assert.match(older.dispatch, /inputs\[runner\]=macos-15 /);
+  for (const args of [["--local"], ["--host", "mini9"]]) {
+    const { result, dispatch } = dispatchOf([...args, "--runner", "macos-15", "--", "echo", "RAN_HERE"]);
+    assert.equal(result.status, 64, result.stderr);
+    assert.equal(dispatch, undefined);
+  }
+});
+
 test("an unknown --runner is refused before anything is pushed or dispatched", () => {
-  for (const runner of ["win", "windows-x64", "Windows", "windows-latest", "windows-11-arm", ""]) {
+  for (const runner of ["win", "macos-14", "macos-26", "macos-15-large", "windows-x64", "Windows", "windows-latest", "windows-11-arm", ""]) {
     const { result, dispatch } = dispatchOf(["--ci", "--runner", runner, "--", "true"]);
     assert.equal(result.status, 64, `${JSON.stringify(runner)}: ${result.stderr}`);
-    assert.match(result.stderr, /--runner is macos, ubuntu, windows or windows-arm/, JSON.stringify(runner));
+    assert.match(result.stderr, /--runner is macos, macos-15, ubuntu, windows or windows-arm/, JSON.stringify(runner));
     assert.equal(dispatch, undefined, JSON.stringify(runner));
   }
 });
@@ -920,7 +932,7 @@ test("an unknown --runner is refused before anything is pushed or dispatched", (
 test("--help names every runner", () => {
   const result = spawnSync(runScript, ["--help"], { cwd: repo, env: env(), encoding: "utf8", timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /--runner macos\|ubuntu\|windows\|windows-arm/);
+  assert.match(result.stdout, /--runner macos\|macos-15\|ubuntu\|windows\|windows-arm/);
   assert.match(result.stdout, /windows-latest \(x64\) or windows-11-arm \(Arm64\)/);
   assert.match(result.stdout, /--artifact target\/captures -- bash -c/);
   assert.match(result.stdout, /GPUI_ATTACHED_CAPTURE_DIR="\$\(cygpath -w "\$PWD\/target\/captures"\)" scripts\/gpui-checks\.sh attached/);
@@ -938,15 +950,17 @@ test("the Agent check workflow offers exactly the runners scripts/agent/run acce
   const options = workflowText.match(/^        options: \[([^\]]*)\]$/m)[1].split(",").map((name) => name.trim());
   const accepted = readFileSync(runScript, "utf8").match(/^  \*\) say "--runner is ([^"]+)"/m)[1].replace(" or ", ", ").split(", ");
   assert.deepEqual(options.toSorted(), accepted.toSorted());
-  assert.deepEqual(options, ["macos", "ubuntu", "windows", "windows-arm"]);
+  assert.deepEqual(options, ["macos", "macos-15", "ubuntu", "windows", "windows-arm"]);
 });
 
 test("the Agent check workflow runs each runner on the free GitHub runner gpui.yml saves that cache from", () => {
   const runsOn = workflowText.match(/^  run:\n(?:.*\n)*?    runs-on: (.+)$/m)[1];
   const pick = (runner) => {
-    for (const [, name, label] of runsOn.matchAll(/inputs\.runner == '([a-z-]+)' && '([^']+)'/g)) if (name === runner) return label;
+    for (const [, name, label] of runsOn.matchAll(/inputs\.runner == '([a-z0-9-]+)' && '([^']+)'/g)) if (name === runner) return label;
     return runsOn.match(/\|\| '([^']+)' \}\}$/)[1];
   };
+  assert.equal(pick("macos-15"), "macos-15");
+  assert.match(stepWith(/actions\/cache\/restore@[^]*path: \|[^]*target\n/), /if: runner\.os != 'Windows' && inputs\.runner != 'macos-15'\n/, "macOS 15 can't use what was built on macOS 26");
   assert.equal(pick("windows"), "windows-latest");
   assert.equal(pick("windows-arm"), "windows-11-arm");
   assert.equal(pick("ubuntu"), "ubuntu-24.04");
