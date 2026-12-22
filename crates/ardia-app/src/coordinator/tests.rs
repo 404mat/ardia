@@ -22,25 +22,40 @@ fn unstarted_app(launch: &str) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) 
     unstarted_app_with(launch, CoordinatorConfig::default())
 }
 
+pub(crate) fn plain_app_on(
+    backend: ardia_engine::EngineBackend,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+    let mock = MockBrowserEngine::started().reporting(backend);
+    let (app, mock) = unstarted_app_on("unit", CoordinatorConfig::default(), mock);
+    app.start();
+    app.pump();
+    app.take_effects();
+    (app, mock)
+}
+
 pub(crate) fn unstarted_app_with(
     launch: &str,
     config: CoordinatorConfig,
 ) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+    unstarted_app_on(launch, config, MockBrowserEngine::started())
+}
+
+fn unstarted_app_on(
+    launch: &str,
+    config: CoordinatorConfig,
+    mock: MockBrowserEngine,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
     let store = Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch(launch),
     ));
-    let mock = Arc::new(MockBrowserEngine::started());
+    let mock = Arc::new(mock);
     let engine: Arc<dyn BrowserEngine> = mock.clone();
     let app = AppCoordinator::new(store, engine, config);
     (app, mock)
 }
 
 pub(crate) fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
-    let (app, mock) = unstarted_app("unit");
-    app.start();
-    app.pump();
-    app.take_effects();
-    (app, mock)
+    plain_app_on(ardia_engine::EngineBackend::Mock)
 }
 
 #[test]
