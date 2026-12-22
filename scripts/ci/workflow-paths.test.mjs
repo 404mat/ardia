@@ -460,8 +460,12 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
     assert.equal(macos.env[name], bundle.env[name], name);
   }
   assert.equal(macos.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS, "-C link-arg=-Wl,-no_deduplicate");
-  const windows = YAML.parse(workflow("gpui.yml")).jobs["windows-build"];
+  const gpuiJobs = YAML.parse(workflow("gpui.yml")).jobs;
+  const windows = gpuiJobs["windows-build"];
   assert.equal(windows.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, "-C link-arg=/DEBUG:NONE");
+  assert.equal(windows.env.CARGO_PROFILE_DEV_OPT_LEVEL, "0");
+  assert.equal(windows.env.CARGO_PROFILE_DEV_CODEGEN_UNITS, "128");
+  assert.equal(gpuiJobs.linux.env.CARGO_PROFILE_DEV_OPT_LEVEL, "0");
   assert.doesNotMatch(repoFile(".github/actions/rust-env/action.yml"), /CARGO_TARGET_(AARCH64_APPLE_DARWIN|X86_64_PC_WINDOWS_MSVC)_RUSTFLAGS=/);
   assert.match(macos.steps.find((step) => step.name === "Native tests").run, /MACOSX_DEPLOYMENT_TARGET=.*app_version_setting ARDIA_MIN_MACOS/);
 
