@@ -278,6 +278,20 @@ test("a pull request that changes anything the privacy host scan reads runs it",
   }
 });
 
+test("a pull request that changes any script the entry guard scan reads runs it", () => {
+  const testFile = "scripts/lib/entry-guards.test.mjs";
+  const scan = readFileSync(testFile, "utf8").match(/"ls-files", "-z", ([^\]]*)\]/)[1];
+  const extensions = [...scan.matchAll(/"\*(\.\w+)"/g)].map(([, extension]) => extension);
+  assert.ok(extensions.length >= 5);
+  for (const folder of ["scripts/release", "scripts/agent", "scripts/benchmarks", "apps/dashboard/src", "apps/docs/scripts", "extras"]) {
+    for (const extension of extensions) {
+      const file = `${folder}/new${extension}`;
+      const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+      assert.ok(full || globs.includes(testFile), file);
+    }
+  }
+});
+
 test("the named-path contract reads literal, relative and folder paths and flags each gap", () => {
   const testFile = "scripts/gpui-invariants.test.mjs";
   const tracked = ["assets/brand/ardia/source/app-icon.svg", "apps/site/src/assets/app-icon.svg", "scripts/a-baseline.json", "spec/x/one.md", "spec/x/two.md", "spec/y.md", "notes/b.txt", "README.md"];
