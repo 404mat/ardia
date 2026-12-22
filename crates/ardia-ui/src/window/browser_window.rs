@@ -42,7 +42,7 @@ use crate::popovers::context_menu::{context_menu_cached, forget_cached_menu};
 use crate::popovers::downloads::downloads;
 use crate::popovers::prompts::close_with_downloads;
 use crate::popovers::toast::toasts;
-use crate::primitives::text_input::{InputEvent, InputStyle, SubmitKind, TextInput};
+use crate::primitives::text_input::{Edit, InputEvent, InputStyle, SubmitKind, TextInput};
 use crate::primitives::theme_bridge::{traffic_light_origin, tucked_traffic_lights};
 use crate::sidebar::model::{Sections, clearable, sections};
 use crate::sidebar::{floating_sidebar, tab_strip};
@@ -2366,7 +2366,7 @@ impl BrowserWindowView {
             self.panel.refresh(
                 &state,
                 &self.window_id,
-                false,
+                Edit::default(),
                 ardia_state::store::now_ms(),
                 cx,
             );
