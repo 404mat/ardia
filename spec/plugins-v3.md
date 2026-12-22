@@ -74,7 +74,9 @@ plugin still on its manifest 2 copy, on or off, and records the version whose pl
 `PluginsV3/browser-upgrade.json`. No step of it turns a plugin off: only your switch or an uninstall
 does (`scripts/gpui-invariants.test.mjs` checks the update paths). The first launch of a build with
 this pass turns an installed Command Line on, with control, exactly once; turning it off afterwards
-stays off, and Ardia never installs it for you.
+stays off, and Ardia never installs it for you. It records the step before it turns anything on and
+keeps a backup of the record. A damaged record, or a backup without one, counts as already done, so
+a lost file never undoes your Off.
 
 - Nothing runs until the user turns the plugin on. Once enabled, a plugin runs trusted with full
   direct access to every host module (`ardia/fs`, `ardia/net`, `ardia/process`, `ardia/browser`,
