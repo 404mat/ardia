@@ -1,3 +1,4 @@
+mod after_launch;
 mod budget;
 mod engine_codes;
 mod facts;
@@ -598,6 +599,7 @@ impl std::fmt::Debug for LifecycleWatch {
 #[derive(Debug, Default)]
 pub struct LifecycleBook {
     booted_at: Option<Instant>,
+    after_launch: after_launch::AfterLaunch,
     cold_new_tabs: HashSet<TabId>,
     new_tabs_seen: HashMap<TabId, Instant>,
     new_tabs_this_pass: HashSet<TabId>,
@@ -1221,6 +1223,7 @@ impl AppCoordinator {
             return;
         };
         if state.settings.on_launch() == OnLaunch::KeepTabsUnloaded
+            || self.leaves_tabs_unloaded()
             || !eligible_for_reload(&state, listed, ardia_state::store::now_ms())
             || ardia_state::pin_share::holder_of(&state, tab).is_some()
         {
@@ -2337,6 +2340,9 @@ pub(crate) mod tests {
             assert_eq!(try_reload(busy, 0), PageKind::Idle);
         }
         assert_eq!(try_reload(system(8), 1), PageKind::Idle);
+        app.leave_tabs_unloaded();
+        assert_eq!(try_reload(system(8), 0), PageKind::Idle);
+        app.bridge.lock().lifecycle.after_launch = Default::default();
         assert_eq!(try_reload(system(8), 0), PageKind::Loaded);
     }
 

@@ -30,6 +30,7 @@ pub use ardia_omnibox::host_idn;
 pub mod ids;
 pub mod import;
 pub mod json;
+pub mod launch_rescue;
 pub mod link_routing;
 pub mod live;
 pub mod model;

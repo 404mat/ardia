@@ -105,6 +105,7 @@ pub mod ipc;
 mod keep_on_top_tests;
 mod last_tab_policy;
 pub mod last_window;
+pub mod launch_guard;
 pub mod launch_journey;
 pub mod launch_open;
 pub mod layout_write_counts;
