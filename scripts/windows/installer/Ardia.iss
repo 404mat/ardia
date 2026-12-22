@@ -108,28 +108,86 @@ function CreateFile(Name: String; Access, Share, Security, Disposition, Flags, T
   external 'CreateFileW@kernel32.dll stdcall';
 function CloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+function SetFileInformationByHandle(Handle: Cardinal; InformationClass: Integer; var DeleteOnClose: Byte; Size: Cardinal): Boolean;
+  external 'SetFileInformationByHandle@kernel32.dll stdcall';
+function CreateHardLink(NewName, ExistingName: String; Security: Cardinal): Boolean;
+  external 'CreateHardLinkW@kernel32.dll stdcall';
 
 function RelaunchAsked: Boolean;
 begin
   Result := ExpandConstant('{param:relaunch|0}') = '1';
 end;
 
-function InUse(Path: String): Boolean;
+function OpenedByNobody(Path: String): Boolean;
 var
   Handle: Cardinal;
 begin
-  Result := False;
-  if not FileExists(Path) then Exit;
   Handle := CreateFile(Path, $40000000, 0, 0, 3, $80, 0);
-  if Handle = $FFFFFFFF then
-    Result := True
-  else
-    CloseHandle(Handle);
+  Result := Handle <> $FFFFFFFF;
+  if Result then CloseHandle(Handle);
 end;
 
-function AppInUse: Boolean;
+function ReplaceableWhileOpen(Path: String): Boolean;
+var
+  Handle: Cardinal;
+  SecondName: String;
+  Mark: Byte;
 begin
-  Result := InUse(ExpandConstant('{app}\Ardia.exe')) or InUse(ExpandConstant('{app}\chrome.dll')) or InUse(ExpandConstant('{app}\ArdiaApp.dll'));
+  Result := False;
+  Handle := CreateFile(Path, $00010000, 7, 0, 3, $80, 0);
+  if Handle = $FFFFFFFF then Exit;
+  CloseHandle(Handle);
+  SecondName := ExpandConstant('{tmp}\update-check-') + ExtractFileName(Path);
+  if not FileExists(SecondName) and not CreateHardLink(SecondName, Path, 0) then Exit;
+  Handle := CreateFile(SecondName, $00010000, 7, 0, 3, $80, 0);
+  if Handle = $FFFFFFFF then Exit;
+  Mark := 1;
+  Result := SetFileInformationByHandle(Handle, 4, Mark, 1);
+  CloseHandle(Handle);
+end;
+
+function BlocksUpdate(Path: String): Boolean;
+begin
+  Result := FileExists(Path) and not OpenedByNobody(Path) and not ReplaceableWhileOpen(Path);
+end;
+
+function AppBlocksUpdate: Boolean;
+begin
+  Result := BlocksUpdate(ExpandConstant('{app}\Ardia.exe')) or BlocksUpdate(ExpandConstant('{app}\chrome.dll')) or BlocksUpdate(ExpandConstant('{app}\ArdiaApp.dll'));
+end;
+
+function FolderBlocksUpdate(Folder: String): Boolean;
+var
+  Found: TFindRec;
+  Extension: String;
+begin
+  Result := False;
+  if not FindFirst(Folder + '\*', Found) then Exit;
+  try
+    repeat
+      Extension := Lowercase(ExtractFileExt(Found.Name));
+      if (Found.Attributes and $400) <> 0 then
+        Continue
+      else if (Found.Attributes and $10) <> 0 then
+        Result := (Found.Name <> '.') and (Found.Name <> '..') and FolderBlocksUpdate(Folder + '\' + Found.Name)
+      else if (Extension = '.exe') or (Extension = '.dll') or (Extension = '.chm') then
+        Result := BlocksUpdate(Folder + '\' + Found.Name);
+    until Result or not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID <> wpPreparing) or not RelaunchAsked then Exit;
+  if FolderBlocksUpdate(ExpandConstant('{app}')) then
+  begin
+    WizardForm.PreparingYesRadio.Checked := True;
+    Exit;
+  end;
+  Log('The programs using Ardia''s files allow replacing them, so none of them is closed');
+  WizardForm.PreparingNoRadio.Checked := True;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -139,15 +197,15 @@ begin
   Result := '';
   if not RelaunchAsked then Exit;
   Waited := 0;
-  while AppInUse and (Waited < 30000) do
+  while AppBlocksUpdate and (Waited < 30000) do
   begin
     Sleep(250);
     Waited := Waited + 250;
   end;
-  if AppInUse then
+  if AppBlocksUpdate then
   begin
-    Log('Ardia was still running after 30 s, so the update stops without changing it');
-    Result := 'Ardia is still running, so this update was not installed. Quit Ardia and update again.';
+    Log('Ardia was still running, or another program kept its files from being replaced, for 30 s, so the update stops without changing it');
+    Result := 'Ardia is still running, or another program is using its files, so this update was not installed. Quit Ardia and update again.';
   end;
 end;
 
