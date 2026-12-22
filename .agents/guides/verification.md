@@ -68,6 +68,7 @@ Use `cua-driver` (install/update via `ardia skills install --auto`) from the sta
   - Preferred: `scripts/agent/locked pointer --wait 300 -- <script>` (lock lifetime equals script lifetime).
   - If using `--take`: `locked pointer --take <you> --ttl N --wait S && { ... ; locked pointer --release <you>; }`. A timed-out take exits non-zero; chaining with `;` steals the screen from another agent.
   - Scripts handed to an agent that already holds the lock must not call `--take` again (deadlocks).
+- **Check the target before every step, and stop at the first miss**: before each click, key press or typed text, check that the screen is unlocked and that the window or field you mean is on screen and in front. If it isn't, end the run there instead of trying again: a script that misses its target types into whatever is in front.
 - **`cua-driver` caveats**:
   - Background layer `-1000000` windows refuse `cua-driver` keyboard input (`window_not_key`) and `bring_to_front`; use socket `input` for hidden windows or test visibly on an unlocked test Mac under the pointer lock.
   - Desktop-scope `move_cursor` warps the pointer without firing `mouseMoved` events (won't trigger auto-hide edge hover); use socket `move` or a drag action.
