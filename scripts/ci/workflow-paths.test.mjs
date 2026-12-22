@@ -5717,3 +5717,8 @@ test("a job that checks out only listed files gets every module its scripts impo
   assert.ok(checked > 10, `only ${checked} scripts were followed`);
   assert.deepEqual([...missing].sort(), []);
 });
+
+test("a change to any workflow runs the GPUI planner tests", () => {
+  const result = spawnSync("python3", ["-IB", join(REPO, "scripts/ci/gpui-plan.test.py")], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
