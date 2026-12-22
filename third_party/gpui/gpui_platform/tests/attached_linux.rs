@@ -1189,6 +1189,22 @@ mod linux_host {
                 "the page has its keys on every return, wherever the pointer is",
             );
         }
+        window_manager_focuses(xid);
+        host.pump_for(Duration::from_millis(20));
+        assert_eq!(
+            engine.get_input_focus().unwrap().reply().unwrap().focus,
+            xid,
+            "the page has used up its one return"
+        );
+        window.set_focused_native_view(None);
+        host.pump_for(Duration::from_millis(20));
+        window.set_focused_native_view(Some(page_id));
+        key_reaches_page(true, "GPUI gives the page its keys again");
+        window_manager_focuses(xid);
+        key_reaches_page(
+            true,
+            "a page GPUI has just focused gets its keys back from a window that never lost them",
+        );
         let over_the_page = Some((at.dst_x, at.dst_y));
         fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, over_the_page);
         window.set_focused_native_view(None);
