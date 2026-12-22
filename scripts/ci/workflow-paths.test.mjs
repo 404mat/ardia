@@ -5688,7 +5688,13 @@ test("Verus and Kani use parallel checkouts and Verus caches tools with blobless
   assert.ok(probe >= 0 && setup === probe + 1);
   assert.equal(steps[setup].if, "steps.node.outputs.ready != 'true'");
   assert.equal(steps[setup].with["package-manager-cache"], false);
-  for (const id of ["pdd-cache", "rustup-cache", "cargo-cache"]) {
+  assert.equal(verus.env.CARGO_INCREMENTAL, undefined);
+  const pruneTargetIdx = steps.findIndex((s) => s.name === "Prune incremental Verus target state");
+  const saveTargetIdx = steps.findIndex((s) => s.uses?.startsWith("actions/cache/save@") && s.with?.path === "~/.pdd-kit/verus/targets");
+  assert.ok(pruneTargetIdx >= 0 && saveTargetIdx === pruneTargetIdx + 1);
+  assert.match(steps[pruneTargetIdx].run, /-name incremental -prune -exec rm -rf/);
+  assert.match(steps[pruneTargetIdx].if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  for (const id of ["pdd-cache", "rustup-cache", "cargo-cache", "verus-target-cache"]) {
     const restore = steps.find((s) => s.id === id);
     assert.ok(restore?.uses?.startsWith("actions/cache/restore@"), `verus restores ${id}`);
     const save = steps.find((s) => s.uses?.startsWith("actions/cache/save@") && s.with?.key === restore.with.key);
