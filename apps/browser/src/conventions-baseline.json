@@ -33,5 +33,8 @@
   "mkdir-lock": {
     "scripts/agent/locked": 1
   },
+  "mktemp-cd": {
+    ".agents/skills/release/scripts/signed-carryover.sh": 1
+  },
   "expiring-skip": {}
 }
