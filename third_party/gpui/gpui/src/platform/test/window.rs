@@ -314,6 +314,11 @@ impl TestWindow {
     }
 
     #[allow(missing_docs)]
+    pub fn lose_frame_request(&self) -> bool {
+        std::mem::take(&mut self.0.lock().frame_scheduled)
+    }
+
+    #[allow(missing_docs)]
     pub fn swallow_frame_requests(&self) {
         let mut state = self.0.lock();
         state.swallows_frame_requests = true;
