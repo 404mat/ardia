@@ -562,7 +562,17 @@ impl AppCoordinator {
     }
 
     pub fn flush(&self) -> bool {
-        self.store.is_shut_down() || saving::finish(&self.store, self.config.data_dir.as_deref())
+        let waited = *self.waited_for_session_end.lock();
+        self.store.is_shut_down()
+            || saving::finish_after(&self.store, self.config.data_dir.as_deref(), waited)
+    }
+
+    pub fn save_before_the_session_ends(&self) {
+        saving::before_the_session_ends(self);
+    }
+
+    pub fn session_goes_on(&self) {
+        *self.waited_for_session_end.lock() = std::time::Duration::ZERO;
     }
 }
 

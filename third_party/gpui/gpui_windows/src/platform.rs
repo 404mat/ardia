@@ -160,6 +160,7 @@ pub(crate) struct WindowsPlatformState {
 struct PlatformCallbacks {
     open_urls: Cell<Option<Box<dyn FnMut(Vec<String>)>>>,
     quit: Cell<Option<Box<dyn FnMut() -> bool>>>,
+    session_end: Cell<Option<Box<dyn FnMut(SessionEnd)>>>,
     reopen: Cell<Option<Box<dyn FnMut()>>>,
     app_menu_action: Cell<Option<Box<dyn FnMut(&dyn Action)>>>,
     will_open_app_menu: Cell<Option<Box<dyn FnMut()>>>,
@@ -967,6 +968,10 @@ impl Platform for WindowsPlatform {
         self.inner.state.callbacks.quit.set(Some(callback));
     }
 
+    fn on_session_end(&self, callback: Box<dyn FnMut(SessionEnd)>) {
+        self.inner.state.callbacks.session_end.set(Some(callback));
+    }
+
     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
         self.inner.state.callbacks.reopen.set(Some(callback));
     }
@@ -1472,8 +1477,9 @@ impl WindowsPlatformInner {
             WM_TIMER => crate::fast::app_borrow::handle_timer(self, wparam),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
-            WM_QUERYENDSESSION => Some(1),
+            WM_QUERYENDSESSION => self.tell_session_end(SessionEnd::Asked, 1),
             WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
+            WM_ENDSESSION => self.tell_session_end(SessionEnd::Cancelled, 0),
             _ => None,
         };
         if let Some(result) = handled {
@@ -1525,6 +1531,14 @@ impl WindowsPlatformInner {
             |callback| callback(),
         );
         Some(0)
+    }
+
+    fn tell_session_end(&self, step: SessionEnd, answer: isize) -> Option<isize> {
+        self.with_callback(
+            |callbacks| &callbacks.session_end,
+            |callback| callback(step),
+        );
+        Some(answer)
     }
 
     fn handle_end_session(&self) -> Option<isize> {
@@ -2408,6 +2422,33 @@ mod tests {
             DestroyWindow(stranger).unwrap();
             DestroyWindow(app_window).unwrap();
         }
+    }
+
+    #[test]
+    fn the_app_hears_that_the_session_may_end_and_that_it_goes_on() {
+        use gpui::{Platform as _, SessionEnd};
+        use std::{cell::RefCell, rc::Rc};
+        use windows::Win32::{
+            Foundation::WPARAM,
+            UI::WindowsAndMessaging::{SendMessageW, WM_ENDSESSION, WM_QUERYENDSESSION},
+        };
+
+        let platform = super::WindowsPlatform::new(true).unwrap();
+        let send =
+            |message| unsafe { SendMessageW(platform.handle, message, Some(WPARAM(0)), None).0 };
+        assert_eq!(send(WM_QUERYENDSESSION), 1);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        platform.on_session_end(Box::new({
+            let heard = heard.clone();
+            move |step| heard.borrow_mut().push(step)
+        }));
+        assert_eq!(send(WM_QUERYENDSESSION), 1);
+        assert_eq!(send(WM_ENDSESSION), 0);
+        assert_eq!(send(WM_QUERYENDSESSION), 1);
+        assert_eq!(
+            *heard.borrow(),
+            [SessionEnd::Asked, SessionEnd::Cancelled, SessionEnd::Asked]
+        );
     }
 
     #[test]

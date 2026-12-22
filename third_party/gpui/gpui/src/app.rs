@@ -3467,6 +3467,11 @@ impl App {
         }))
     }
 
+    #[expect(missing_docs)]
+    pub fn on_session_end(&self, callback: impl FnMut(crate::SessionEnd) + 'static) {
+        self.platform.on_session_end(Box::new(callback));
+    }
+
     /// Register a callback to be invoked when the application is about to restart.
     ///
     /// These callbacks are called before any `on_app_quit` callbacks.
