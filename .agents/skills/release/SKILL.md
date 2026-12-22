@@ -51,6 +51,8 @@ For each fix:
    It goes engines → bump and notes → bump PR → main's checks (release.yml's own preflight, before anything is
    dispatched) → dry run → speed gate → publish → live feeds → Homebrew tap → Arch → release files → site downloads PR → site deploy. It never
    merges, labels, reruns or cancels; it names the failed jobs and prints the command.
+   Once a build it started is listed, other agents' checks on CI wait for it, 60 minutes at most; the next `--go` or
+   `--publish` after the build ends that early. If the switch fails, it says so in one line and the release goes on.
 
    **Publish only after the owner's go-ahead that names this version.** A general request for a nightly covers the steps
    up to the speed gate. The command can't check for the go-ahead.
@@ -373,7 +375,8 @@ node scripts/benchmarks/desktop/xbench.mjs clean --out $X/out --apps $X/apps --b
 ## 5. Publish
 
 Both channels publish with `publish.sh` (`.agents/guides/releasing-reference.md` › Cutting a release, step 4). From CI, after the smoke test
-and, for a stable, the perf gate passed, promote the dry run that passed them ("Promoting a dry run" below):
+and, for a stable, the perf gate passed, promote the dry run that passed them ("Promoting a dry run" below).
+Around a build started by hand, run `scripts/agent/ci-lane release --minutes 60 --reason "<version>"`, then `scripts/agent/ci-lane normal`:
 
 ```bash
 gh workflow run release.yml -R ardia-browser/ardia --ref main -f version=<version> -f dry_run=false -f windows=true -f linux=true -f from_run=<dry-run id>
