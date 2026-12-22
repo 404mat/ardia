@@ -77,6 +77,7 @@ mod popup_focus;
 mod probes;
 #[cfg(test)]
 mod quiet_bar_tests;
+mod screen_loss;
 mod side_panel_focus;
 mod store_draw;
 mod swipes;
@@ -233,6 +234,7 @@ pub struct BrowserWindowView {
     full_screen_counts: crate::window::page_full_screen::EntryCounts,
     peek_focus: Option<(TabId, Option<TabId>)>,
     restore_tick: Option<Task<()>>,
+    screen_loss: screen_loss::ScreenLoss,
     covers: Option<crate::window::page_full_screen::Covers>,
     cover_task: Option<Task<()>>,
     cover_turns: crate::window::page_full_screen::CoverTurns,
@@ -446,6 +448,7 @@ impl BrowserWindowView {
             cx.observe_button_layout_changed(window, |this, _, cx| {
                 crate::scale::sync(&this.state, cx);
             }),
+            screen_loss::follow_displays(window, cx),
             cx.observe_window_visibility(window, |this, visibility, _, cx| {
                 crate::sidebar::strip_drag::note_window_visibility(
                     &this.window_id,
@@ -653,6 +656,7 @@ impl BrowserWindowView {
             full_screen_counts: Default::default(),
             peek_focus: None,
             restore_tick: None,
+            screen_loss: Default::default(),
             covers: None,
             cover_task: None,
             cover_turns: Default::default(),
@@ -901,6 +905,9 @@ impl BrowserWindowView {
         }
         if topics.contains(HostTopics::MENU_CLOSED) {
             self.retry_page_focus_after_menu(window, cx);
+        }
+        if topics.contains(HostTopics::MENU_BAR) {
+            self.note_full_screen_display(window, cx);
         }
         if !switcher_open && !self.needs_host_redraw(topics) {
             return;
@@ -3988,10 +3995,6 @@ impl BrowserWindowView {
         window.is_fullscreen() || self.page_full_screen.acted()
     }
 
-    fn full_screen_page(&self) -> Option<&Arc<Tab>> {
-        self.state.fullscreen_tab(self.window_id.as_str())
-    }
-
     pub(crate) fn set_window_full_screen(
         &mut self,
         on: bool,
@@ -4039,6 +4042,7 @@ impl BrowserWindowView {
             Step::ExitPage(tab) => self.host.send(HostCommand::ExitPageFullScreen(tab)),
         }
         self.lift_covers(window, cx);
+        self.note_full_screen_display(window, cx);
         self.record_window_full_screen(window, cx);
         if let Some(peek) = self.state.shown_peek(self.window_id.as_str())
             && page.as_ref().is_some_and(|tab| *tab != peek.tab_id)
