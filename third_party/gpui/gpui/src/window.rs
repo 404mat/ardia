@@ -671,6 +671,7 @@ pub(crate) struct FocusRef {
     pub(crate) ref_count: AtomicUsize,
     pub(crate) tab_index: isize,
     pub(crate) tab_stop: bool,
+    pub(crate) leaves_keys_to_pointer: bool,
 }
 
 impl FocusId {
@@ -726,6 +727,7 @@ impl FocusHandle {
             ref_count: AtomicUsize::new(1),
             tab_index: 0,
             tab_stop: false,
+            leaves_keys_to_pointer: false,
         });
 
         Self {
@@ -766,6 +768,14 @@ impl FocusHandle {
         self.tab_stop = tab_stop;
         if let Some(focus) = self.handles.write().handles.get_mut(self.id) {
             focus.tab_stop = tab_stop;
+        }
+        self
+    }
+
+    #[allow(missing_docs)]
+    pub fn leaves_keys_to_pointer(self) -> Self {
+        if let Some(focus) = self.handles.write().handles.get_mut(self.id) {
+            focus.leaves_keys_to_pointer = true;
         }
         self
     }
@@ -4564,7 +4574,7 @@ impl Window {
             self.retained_state.ambient_reads.focus_changed(previous);
         }
         self.retained_state.ambient_reads.focus_changed(handle.id);
-        self.sync_native_view_focus();
+        self.sync_native_view_focus(cx);
         self.focus_generation = self.focus_generation.wrapping_add(1);
         self.cancel_control_click(cx);
         self.clear_pending_keystrokes(cx);
@@ -4586,7 +4596,7 @@ impl Window {
             self.focus_generation = self.focus_generation.wrapping_add(1);
             self.cancel_control_click(cx);
         }
-        self.sync_native_view_focus();
+        self.sync_native_view_focus(cx);
         cx.ambient_changed::<crate::fast::dependencies::ambient::Focus>();
         self.request_redraw();
     }

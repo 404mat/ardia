@@ -415,7 +415,7 @@ impl BrowserWindowView {
         let rename_focus = rename_input.focus_handle(cx);
         let sidebar_edge = crate::window::sidebar_peek::SidebarEdge::new(window, cx);
         let toast_focus = [cx.focus_handle(), cx.focus_handle()];
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().leaves_keys_to_pointer();
         let mut subscriptions = vec![
             cx.observe_global::<keybindings::ActiveShiftLayer>(|this, cx| this.sync_shortcuts(cx)),
             cx.on_focus(&focus, window, |_, window, cx| {

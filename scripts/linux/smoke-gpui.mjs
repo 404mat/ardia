@@ -2082,6 +2082,10 @@ export function clickX11(display, { x, y }, button) {
   runX11Helper(X11_CLICK, ["--at", `${x},${y}`, "--button", String(button)], display);
 }
 
+export function fieldPress(page, scale) {
+  return { x: page.x + Math.round((FIELD_BOX.x + FIELD_BOX.width / 2) * scale), y: page.y + Math.round((FIELD_BOX.y + FIELD_BOX.height / 2) * scale) };
+}
+
 export function pagePressAway(page) {
   return { x: page.x + Math.floor((page.width * 3) / 4), y: page.y + Math.floor((page.height * 3) / 4) };
 }
@@ -2165,6 +2169,8 @@ export async function verifyX11CommandBar({ display, server, outRoot, page, scal
   };
   try {
     await setSettings({ newTabOpens: "commandBar" });
+    await click(fieldPress(page, scale), 1);
+    await waitTick(300);
     const inputsBefore = server.events("input").length;
     await keys("ctrl+t");
     const barMinimum = Math.round(COMMAND_BAR_MIN_POINTS * scale * scale);
@@ -2177,6 +2183,9 @@ export async function verifyX11CommandBar({ display, server, outRoot, page, scal
     }
     if (barPixels < barMinimum) throw new Error(`command bar: Ctrl+T over the page with New Tab set to the command bar left only ${barPixels} of the page's pixels covered on X11, under the ${barMinimum} the bar draws (${X11_COMMAND_BAR_SHOTS.open})`);
     results.push(`PASS  command bar: Ctrl+T over the page opened the command bar over it on X11, covering ${barPixels} of the page's pixels (${X11_COMMAND_BAR_SHOTS.open})`);
+    await keys("z");
+    await waitTick(300);
+    if (server.events("input").length !== inputsBefore) throw new Error(`command bar: a key typed in the open command bar with the pointer over the page's field reached that field (#13230)`);
     const clicksBefore = server.events("click").length;
     const press = pagePressAway(page);
     await click(press, 1);
