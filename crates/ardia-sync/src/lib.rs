@@ -347,7 +347,13 @@ impl SyncEngine {
             .filter(|waiting| *waiting)
             .and_then(|_| store::migrate::legacy_doc(fs.as_ref(), data_dir))
             .and_then(|doc| doc.device_id.filter(|_| doc.enabled))
-            .and_then(|device| outside.key_for(&device).map(|key| (device, key)));
+            .and_then(|device| {
+                outside
+                    .key_for(&device)
+                    .ok()
+                    .flatten()
+                    .map(|key| (device, key))
+            });
         let key_for = |device: &str| {
             prepared_key
                 .as_ref()
