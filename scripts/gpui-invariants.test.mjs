@@ -5834,6 +5834,15 @@ test("every parking queue the watchdog ages holds an ardia_profile gate for each
   assert.doesNotMatch(read("crates/ardia-webkit/src/content_rules/macos.rs"), /pub use mac::\{[^}]*\bwhen_ready\b/, "content rule waiters reach the engine only through the gated when_ready");
 });
 
+test("the freeze watcher counts awake time, never the raw clock", () => {
+  const raw = (text) => production(text).match(/(?<!turn_)\bnow_ns\(\)/g) ?? [];
+  for (const path of ["crates/ardia-profile/src/freeze/watch.rs", "crates/ardia-profile/src/freeze/watch/worker.rs"]) {
+    const text = read(path);
+    assert.deepEqual(raw(text), [], `${path} uses record::turn_now_ns, which leaves out time the machine slept`);
+    assert.equal(raw(text.replace("turn_now_ns()", "now_ns()")).length, 1);
+  }
+});
+
 test("private windows register dead-click watching, not only regular ones", () => {
   const sites = [
     ["crates/ardia-ui/src/lib.rs", "open_browser_window"],
