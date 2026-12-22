@@ -75,6 +75,7 @@ class Browser(
     val engine: DevelopmentWebViewEngine,
     val downloads: DownloadCenter,
     val pictures: TabPictures,
+    val blocking: AndroidBlocking,
     private val scope: CoroutineScope,
 ) {
     private val surfaceState = MutableStateFlow(Surface.Start)
@@ -118,7 +119,9 @@ class Browser(
 
     val reading: Reading = Reading.live(context, engine, scope) { url, isPrivate -> openTab(url, TabOrigin.LINK, isPrivate) }
 
-    val blocking: AndroidBlocking = AndroidBlocking(context, store, scope).also { it.attach(engine) }
+    init {
+        blocking.attach(engine)
+    }
 
     val nowPlaying: NowPlaying = NowPlaying(engine, scope, ::showTab)
 

@@ -229,19 +229,19 @@ class ArtworkCache(newCache: () -> PageImageCache = { PageImageCache { HttpFavic
 
 object FaviconCache {
     @Volatile
-    private var diskCacheDir: File? = null
+    private var folder: (() -> File)? = null
     private var httpCache: Cache? = null
     private val regular = PageImageCache { HttpFaviconFetcher(cache = disk()) }
     private val privately = PageImageCache { HttpFaviconFetcher() }
     private val artwork = ArtworkCache()
 
     @Synchronized
-    private fun disk(): Cache? = httpCache ?: diskCacheDir?.let { Cache(it, 8L * 1024 * 1024) }?.also { httpCache = it }
+    private fun disk(): Cache? = httpCache ?: folder?.let { Cache(it(), 8L * 1024 * 1024) }?.also { httpCache = it }
 
     private fun imagesFor(isPrivate: Boolean): PageImageCache = if (isPrivate) privately else regular
 
     fun install(context: android.content.Context) {
-        diskCacheDir = File(context.cacheDir, "favicons")
+        folder = { File(context.cacheDir, "favicons") }
     }
 
     fun trimImages(level: Int) {

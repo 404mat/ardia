@@ -14,6 +14,7 @@ import com.ardia.android.browse.Browser
 import com.ardia.android.browse.DownloadCenter
 import com.ardia.android.browse.TabPictures
 import com.ardia.android.core.CoreStore
+import com.ardia.android.filtering.AndroidBlocking
 import com.ardia.android.sync.AndroidSync
 import com.ardia.android.sync.SyncOwner
 import com.ardia.android.sync.SyncProcessWatch
@@ -81,14 +82,15 @@ class ArdiaRustApp : Application(), SyncOwner {
         launchState.value = Launch.Opening
         scope.launch {
             val browser = try {
-                val (store, pictures) = withContext(Dispatchers.IO) {
+                val (store, pictures, blocking) = withContext(Dispatchers.IO) {
+                    this.launch { SettingsFiles.load(this@ArdiaRustApp) }
                     val opened = CoreStore.open(this@ArdiaRustApp, scope)
                     opened.start()
-                    opened to TabPictures(this@ArdiaRustApp)
+                    Triple(opened, TabPictures(this@ArdiaRustApp), AndroidBlocking(this@ArdiaRustApp, opened, scope))
                 }
                 val engine = DevelopmentWebViewEngine(this@ArdiaRustApp, AppLinkPreferences(store))
                 val downloads = DownloadCenter(this@ArdiaRustApp, store, { engine }, scope)
-                val browser = Browser(this@ArdiaRustApp, store, engine, downloads, pictures, scope)
+                val browser = Browser(this@ArdiaRustApp, store, engine, downloads, pictures, blocking, scope)
                 browser.blocking.startPreparing()
                 engine.warmUp()
                 browser.clearLeftFromLastSession()
