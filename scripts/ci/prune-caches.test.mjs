@@ -679,7 +679,7 @@ test("linux-update-verify uses main-only actions/cache for post-build save and a
   assert.deepEqual(mainCache.with, nonMainRestore.with);
 });
 
-test("main Linux apt, distro, AppImage, and uBO caches outlast non-preferred release caches under budget eviction", () => {
+test("main Linux apt, distro, AppImage, uBO, toolchain, nextest, and macOS Clippy caches outlast non-preferred release caches under budget eviction", () => {
   const options = cachesOptions();
   const protectedKeys = [
     "apt-v3-ubuntu-24.04-x86_64-linux-verify-debs-3468",
@@ -689,11 +689,14 @@ test("main Linux apt, distro, AppImage, and uBO caches outlast non-preferred rel
     "linux-appimage-v1-x64-a600",
     "gpui-ubo-v2-9ffb",
     "gpui-ubo-win-v2-9ffb",
+    "rust-toolchain-v2-macOS-ARM64-host-1.100.0-1c81",
+    "nextest-v1-Linux-X64-0.9.114",
+    "gpui-macos-clippy-v2-rust-1.100.0-main-00fe-17F113-latest",
   ];
   const caches = [
     ...protectedKeys.map((key, index) => ({
       ...cache(index + 1, key, MAIN, "2026-12-20T00:00:00Z"),
-      size: 0.9 * GB,
+      size: 0.6 * GB,
       lastAccessedAt: "2026-12-20T00:00:00Z",
     })),
     { ...cache(100, "linux-tools-v2-main-full-abc", MAIN, "2026-12-22T14:00:00Z"), size: 1.0 * GB, lastAccessedAt: "2026-12-22T14:00:00Z" },
