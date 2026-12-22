@@ -378,6 +378,41 @@ test("win11-vm.sh create refuses a missing or non-ARM64 ISO", () => {
   assert.match(run("win11-vm.sh", ["create", join(scratch, "Win11_x64.iso")]).stderr, /doesn't look like an ARM64 ISO/);
 });
 
+test("neither VM starts when this Mac's build gate refuses it, and each asks only when it has to start one", () => {
+  const root = mkdtempSync(join(scratch, "gate-"));
+  const [bin, home, vm, calls] = [join(root, "bin"), join(root, "home"), join(root, "vm"), join(root, "calls")];
+  mkdirSync(bin);
+  mkdirSync(vm);
+  mkdirSync(join(home, ".config/ardia"), { recursive: true });
+  writeFileSync(join(vm, "disk.qcow2"), "");
+  const stub = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >>"${calls}"\n${body}\n`, { mode: 0o755 });
+  stub("tart", `case "$1" in list) [ "$2" = --quiet ] && echo ardia-linux-test || cat "${root}/list" ;; ip) exit 1 ;; esac`);
+  stub("qemu-system-aarch64", "");
+  const iso = join(root, "Win11_Arm64.iso");
+  writeFileSync(iso, "");
+  stub("hdiutil", "");
+  stub("curl", "exit 1");
+  const start = (script, command, state = "stopped") => {
+    writeFileSync(join(root, "list"), JSON.stringify([{ Name: "ardia-linux-test", State: state }]));
+    writeFileSync(calls, "");
+    const copy = join(root, script);
+    writeFileSync(copy, readFileSync(join(here, script), "utf8").replace('. "$(dirname "$0")/lib.sh"', `. "${join(here, "lib.sh")}"\nexport PATH="${bin}:$PATH"`));
+    const res = spawnSync("bash", [copy, ...command.split(" ")], { encoding: "utf8", timeout: 5000, env: { ...process.env, HOME: home, ARDIA_LAB_ROOT: root, ARDIA_LAB_WIN_ROOT: root, ARDIA_LAB_WIN_DIR: vm, ARDIA_LAB_LINUX_VM: "ardia-linux-test" } });
+    return { ...res, calls: readFileSync(calls, "utf8") };
+  };
+  const gate = join(home, ".config/ardia/build-gate");
+  writeFileSync(gate, `#!/bin/sh\necho "gate $1 $3" >>"${calls}"\necho "two builds run" >&2\nexit 75\n`, { mode: 0o755 });
+  for (const [script, command, name] of [["linux-vm.sh", "up", "a Tart VM"], ["win11-vm.sh", "run", "a Windows VM"], ["win11-vm.sh", "selftest", "a Windows VM"], ["win11-vm.sh", `create ${iso}`, "a Windows VM"]]) {
+    const refused = start(script, command);
+    assert.equal(refused.status, 75, `${script}: ${refused.stderr}`);
+    assert.match(refused.stderr, /two builds run/);
+    assert.deepEqual(refused.calls.match(/^gate .*$/gm), [`gate vm ${name}`]);
+    assert.doesNotMatch(refused.calls, /tart (run|clone)|qemu-system|hdiutil|curl/);
+    assert.deepEqual(readdirSync(vm), ["disk.qcow2"], "a refusal prepares nothing");
+  }
+  assert.doesNotMatch(start("linux-vm.sh", "up", "running").calls, /gate/);
+});
+
 test("the guest smoke runner and status script print usage", () => {
   assert.equal(run("linux-guest-smoke.sh", ["--package", "/nope"]).status, 2);
   assert.match(run("status.sh", ["--help"]).stdout, /one JSON line per lab Mac/);

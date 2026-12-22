@@ -89,6 +89,7 @@ ARDIA_SETUP=Ardia-<v>-windows-arm64-setup.exe scripts/test-lab/win11-vm.sh prepa
 
 ## Safety
 
+- A build Mac can limit what runs at once with a program `~/.config/ardia/build-gate`. `linux-vm.sh` and `win11-vm.sh` ask it before they start a VM and exit 75 when it refuses; `scripts/agent/locked cargo` asks it before each build.
 - Never launch or modify an app under `/Applications`; both the shell scripts and `macos-check.mjs` refuse it.
 - Never touch live profiles or the keychain; runs write only under `~/test-lab`, `~/.ardia-lab`, and the VMs.
 - Kill only the pids a run started (`swtpm` and `qemu` record pid files); never kill by name.
