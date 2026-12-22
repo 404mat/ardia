@@ -44,6 +44,7 @@
 #                    CI puts in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts; give it once per artifact. It
 #                    always goes to CI, and the command itself never gets a GitHub token.
 #   --timeout SECS   how long to wait for the CI or --host run (default 5400). Run this with run_in_background.
+# Before a CI run it waits while a release holds the machines (scripts/agent/ci-lane).
 # The wait reads this Mac's shared CI status cache (scripts/agent/ci-status), so it costs no GitHub calls of its own;
 # only when the cache can't answer does it ask GitHub, once, and then goes back to the cache after a pause that grows
 # from 60 s (AC_RUN_FIRST_POLL) to 5 minutes:
@@ -636,6 +637,7 @@ if ((try_macs == 1)); then
   ci_or_wait_here
 fi
 say "$blocked; sending it to CI"
+[[ ! -x "$here/ci-lane" ]] || "$here/ci-lane" wait || say "couldn't check whether a release holds CI; going on"
 branch="agent-check/$nonce"
 push_snapshot() { git push -q --no-verify origin "$commit:refs/heads/$branch" 2>&1; }
 if ! push_error=$(push_snapshot) && ! push_error=$(push_snapshot); then
