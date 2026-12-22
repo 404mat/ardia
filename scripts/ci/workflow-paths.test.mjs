@@ -2374,11 +2374,12 @@ test("GPUI Linux shards keep runtime source scans, harness manifests and fixture
   assert.deepEqual(selected("linux-test", [...runtime, ...build]), runtime);
 });
 
-test("portable Linux shards drop Mesa and Xvfb with their own offline dpkg cache hash", (t) => {
+test("portable Linux shards drop Mesa and Xvfb while sharing one full_hash offline dpkg cache", (t) => {
   const { steps } = YAML.parse(workflow("gpui.yml")).jobs["linux-test"];
   const meta = steps.find((step) => step.id === "apt-meta");
   const packages = steps.find((step) => step.id === "packages");
   const start = steps.find((step) => step.name === "Start Linux runtime packages");
+  const save = steps.find((step) => step.uses?.startsWith("actions/cache/save@"));
   const dir = mkdtempSync(join(tmpdir(), "gpui-packages-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const hashes = new Map();
@@ -2394,8 +2395,11 @@ test("portable Linux shards drop Mesa and Xvfb with their own offline dpkg cache
     assert.equal(result.status, 0, result.stderr.toString());
     const data = readFileSync(output, "utf8");
     const envText = readFileSync(envFile, "utf8");
+    const selectedPackages = data.match(/^packages=(.+)$/m)[1];
+    const fullPackages = data.match(/^full_packages=(.+)$/m)[1];
     for (const pkg of ["mesa-vulkan-drivers", "xvfb", "xauth"]) {
-      assert.equal(data.includes(pkg), full, `${os}/${crates}: ${pkg}`);
+      assert.equal(selectedPackages.includes(pkg), full, `${os}/${crates}: ${pkg}`);
+      assert.ok(fullPackages.includes(pkg), `${os}/${crates}: full_packages ${pkg}`);
     }
     assert.doesNotMatch(envText, /ARDIA_APT_CACHE_EXTRA/);
     hashes.set(`${os}:${crates}`, data.match(/^hash=(.+)$/m)[1]);
@@ -2409,10 +2413,14 @@ test("portable Linux shards drop Mesa and Xvfb with their own offline dpkg cache
     meta.env.CACHE_WRITER,
     "${{ matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
   );
+  assert.equal(
+    packages.with.key,
+    "apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${{ steps.apt-meta.outputs.full_hash }}-${{ steps.apt-meta.outputs.period }}",
+  );
+  assert.equal(save.with.key, packages.with.key);
   assert.equal(packages.with["restore-keys"], "${{ steps.apt-meta.outputs.restore_keys }}");
   for (const [writer, expectKeys] of [
     ["false", [
-      `apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${hashes.get("false:ardia-app")}-`,
       `apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${hashes.get("true:ardia-app")}-`,
     ]],
     ["true", []],
@@ -2438,8 +2446,12 @@ test("portable Linux shards drop Mesa and Xvfb with their own offline dpkg cache
     assert.deepEqual(actual, expectKeys, `writer=${writer}`);
   }
   assert.equal(
+    start.env.PACKAGES,
+    "${{ matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true' && steps.apt-meta.outputs.full_packages || steps.apt-meta.outputs.packages }}",
+  );
+  assert.equal(
     start.env.ARDIA_APT_CACHE_EXTRA,
-    "${{ (matrix.shard != 1 || github.event_name != 'push' || github.ref != 'refs/heads/main') && steps.apt-meta.outputs.hash != steps.apt-meta.outputs.full_hash && startsWith(steps.packages.outputs.cache-matched-key, format('apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-{0}-', steps.apt-meta.outputs.full_hash)) && 'xvfb xauth mesa-vulkan-drivers' || '' }}",
+    "${{ (matrix.shard != 1 || github.event_name != 'push' || github.ref != 'refs/heads/main' || steps.packages.outputs.cache-hit == 'true') && steps.apt-meta.outputs.hash != steps.apt-meta.outputs.full_hash && startsWith(steps.packages.outputs.cache-matched-key, format('apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-{0}-', steps.apt-meta.outputs.full_hash)) && 'xvfb xauth mesa-vulkan-drivers' || '' }}",
   );
 });
 
