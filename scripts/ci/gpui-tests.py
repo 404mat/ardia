@@ -178,6 +178,10 @@ MACOS_LIBTEST_WEIGHTS = (
 LIBTEST_RACE_CHUNK_TESTS = 1
 CONTROL_WRITE_ORDERINGS = "race_lab::control_writes::class6_a_reply_only_writes_while_its_request_is_still_the_latest"
 WINDOWS_RACE_WEIGHTS = {CONTROL_WRITE_ORDERINGS: 5400}
+WINDOWS_SINGLETON_WEIGHTS = {
+    "plugins::programs::tests::concurrent_readers_always_find_the_launcher_and_both_version_pointers": 720,
+    "platform::backend::notifications::toast::tests::runs_that_never_finish_are_stopped_at_the_deadline_with_their_output": 120,
+}
 LIBTEST_SINGLETON_WEIGHTS = (
     ("stateright_adapters::model::pinned_peers", 2000),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar", 1550),
@@ -2466,14 +2470,20 @@ def windows_libtest_jobs(standard, packages, *, focused=False, portable_packages
         expected |= {f"{pkg}/{target}/{name}" for name in names}
         race = [name for name in names if pkg == "ardia-app" and "lib" in kinds and name.startswith(WINDOWS_RACE_LAB_PREFIX)]
         racing = set(race)
-        singletons = [name for name in names if name not in racing and is_singleton_libtest(name)]
+        singletons = [
+            name for name in names
+            if name not in racing and (is_singleton_libtest(name) or name in WINDOWS_SINGLETON_WEIGHTS)
+        ]
         isolated = racing | set(singletons)
         rest = [name for name in names if name not in isolated]
         jobs += [
             LibtestJob(pkg, target, exe, manifest_dir, chunk, race=True, weight=WINDOWS_RACE_WEIGHTS.get(chunk[0]))
             for chunk in libtest_chunks(race, LIBTEST_RACE_CHUNK_TESTS)
         ]
-        jobs += [LibtestJob(pkg, target, exe, manifest_dir, [name]) for name in singletons]
+        jobs += [
+            LibtestJob(pkg, target, exe, manifest_dir, [name], weight=WINDOWS_SINGLETON_WEIGHTS.get(name))
+            for name in singletons
+        ]
         jobs += [LibtestJob(pkg, target, exe, manifest_dir, chunk) for chunk in libtest_chunks(rest, LIBTEST_CHUNK_TESTS)]
     if not expected and (not focused or "gpui_windows" in allowed):
         raise ValueError(
