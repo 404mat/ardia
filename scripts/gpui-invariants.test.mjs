@@ -6374,3 +6374,17 @@ test("shipped code changes the browser state from the state it read, never over 
     assert.equal(call.match(writesStateUnchecked), null, call);
   }
 });
+
+test("the app, its launcher and its installer agree on which Windows errors are app-control blocks", () => {
+  const codes = (path, pattern) => {
+    const list = pattern.exec(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"))?.[0];
+    assert.ok(list, `${path} lists its app-control errors`);
+    return [...new Set(list.match(/\b\d{3,4}(?=u?\b)/g))].sort();
+  };
+  const app = codes("crates/ardia-app/src/windows_updates/blocks.rs", /fn block_of\([\s\S]*?\n}/);
+  assert.ok(app.includes("4551"));
+  const launcher = readFileSync(new URL("../scripts/windows/engine/src/ardia/win/start_failure.h", import.meta.url), "utf8");
+  const blocked = /BlockedByPolicy\(uint32_t error\)[\s\S]*?\n}/.exec(launcher)?.[0].match(/(?<=case )\w+/g) ?? [];
+  assert.deepEqual(blocked.map((name) => new RegExp(`${name} = (\\d+);`).exec(launcher)?.[1]).sort(), app);
+  assert.deepEqual(codes("scripts/windows/installer/Ardia.iss", /function IsAppControlBlock\([\s\S]*?\nend;/), app);
+});

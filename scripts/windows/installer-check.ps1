@@ -129,6 +129,8 @@ if (Test-Path -LiteralPath $shortcut) { throw "a Start Menu shortcut is already 
 $before = Browser-Leftovers
 if ($before.Count) { throw "Ardia's browser registration is already here before the install: $($before -join ', ')" }
 
+& (Join-Path $PSScriptRoot "installer\blocked.test.ps1")
+
 $seededExe = Join-Path $folder "Ardia.exe"
 $loginSeed = @{ Retired = "Ardia WebUI"; RetiredCommand = "`"$seededExe`" --ardia-shell=webui"; Item = "Ardia" }
 $loginSeed.ExtraName = "Ardia installer-check extra arguments"
