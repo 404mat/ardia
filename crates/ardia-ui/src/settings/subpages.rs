@@ -14,6 +14,7 @@ use crate::msg::Msg;
 use crate::primitives::controls::{ButtonKind, IconButton, PushButton, Toggle, text_field};
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::list::{Row, group};
+use crate::primitives::sheets::sheet_message;
 use crate::primitives::text_input::{InputEvent, TextInput, focus_input, text_field_style};
 use crate::primitives::tokens::space;
 use crate::primitives::virtual_list::virtual_list;
@@ -2107,6 +2108,7 @@ fn save_sheet(
                         Some(id) => saved.get_or_insert_default().id = id.to_owned(),
                         None => *error = Some(crate::i18n::t(NOT_CONFIRMED).to_owned()),
                     }
+                    address_rows::show_the_focused_one(view, window, cx);
                     cx.notify();
                 });
             })
@@ -2135,12 +2137,12 @@ fn save_sheet(
             let name_index = if number_field { 1 } else { 0 };
             let name = field_text(view, name_index, cx);
             let holds_a_card_number = name.chars().filter(char::is_ascii_digit).count() >= 12;
+            if let Some(Sheet::Card { error, .. }) = view.sub.sheet.as_mut() {
+                *error = holds_a_card_number
+                    .then(|| crate::i18n::t("The name can't contain a card number.").to_owned());
+            }
+            cx.notify();
             if holds_a_card_number {
-                if let Some(Sheet::Card { error, .. }) = view.sub.sheet.as_mut() {
-                    *error =
-                        Some(crate::i18n::t("The name can't contain a card number.").to_owned());
-                }
-                cx.notify();
                 return;
             }
             let card = data::card_input(saved.as_ref().map(|s| s.id.as_str()), &name, month, year);
@@ -3484,15 +3486,11 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                         .debug_selector(|| "add-site-field".into()),
                 )
                 .when_some(error, |this, error| {
-                    this.child(
-                        crate::primitives::sheets::sheet_note(if offered {
-                            p.text
-                        } else {
-                            p.destructive
-                        })
-                        .debug_selector(|| "add-site-error".into())
-                        .child(error),
-                    )
+                    this.child(sheet_message(
+                        if offered { p.text } else { p.destructive },
+                        "add-site-error",
+                        error,
+                    ))
                 })
                 .child(dialog_actions(
                     offered.then(|| {
@@ -3641,7 +3639,7 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                     )),
                 )
                 .when_some(error, |this, error| {
-                    this.child(crate::primitives::sheets::sheet_note(p.destructive).child(error))
+                    this.child(sheet_message(p.destructive, "password-error", error))
                 })
                 .child(dialog_actions(Some(delete), None, buttons, &p))
                 .into_any_element()
@@ -3680,7 +3678,7 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                 ))
                 .child(address_rows::draw(view, &p, rows))
                 .when_some(error, |this, error| {
-                    this.child(crate::primitives::sheets::sheet_note(p.destructive).child(error))
+                    this.child(sheet_message(p.destructive, "address-error", error))
                 })
                 .child(dialog_actions(
                     delete,
@@ -3832,7 +3830,7 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                     ],
                 )))
                 .when_some(error, |this, error| {
-                    this.child(crate::primitives::sheets::sheet_note(p.destructive).child(error))
+                    this.child(sheet_message(p.destructive, "card-error", error))
                 })
                 .child(dialog_actions(
                     delete,
@@ -3901,11 +3899,7 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                 .child(label(SEARCH_FIELD_NAMES[3]))
                 .child(color_field)
                 .when_some(error, |this, error| {
-                    this.child(
-                        crate::primitives::sheets::sheet_note(p.destructive)
-                            .debug_selector(move || error_id.into())
-                            .child(error),
-                    )
+                    this.child(sheet_message(p.destructive, error_id, error))
                 })
                 .child(dialog_actions(
                     delete,

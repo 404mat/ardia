@@ -6423,3 +6423,9 @@ test("the app, its launcher and its installer agree on which Windows errors are 
   assert.deepEqual(blocked.map((name) => new RegExp(`${name} = (\\d+);`).exec(launcher)?.[1]).sort(), app);
   assert.deepEqual(codes("scripts/windows/installer/Ardia.iss", /function IsAppControlBlock\([\s\S]*?\nend;/), app);
 });
+
+test("a message in a sheet is announced to screen readers, never only drawn", () => {
+  const drawn = files("crates/ardia-ui/src", (path) => path.endsWith(".rs") && !path.endsWith("primitives/sheets.rs"))
+    .filter((path) => /\bsheet_note\(\s*(?!p\.text_secondary\))/.test(read(path)));
+  assert.deepEqual(drawn, [], "use sheet_message");
+});

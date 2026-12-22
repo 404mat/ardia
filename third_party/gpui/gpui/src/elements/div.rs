@@ -1461,6 +1461,12 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    #[doc(hidden)]
+    fn aria_live(mut self, live: accesskit::Live) -> Self {
+        self.interactivity().aria.live = Some(live);
+        self
+    }
+
     /// Set the accessible label for this element.
     fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.interactivity().aria.label = Some(label.into());
@@ -5074,6 +5080,7 @@ pub(crate) struct AriaProperties {
     pub(crate) pressable: bool,
     pub(crate) disabled: bool,
     pub(crate) busy: bool,
+    pub(crate) live: Option<accesskit::Live>,
 }
 
 /// The interactivity struct. Powers all of the general-purpose
@@ -6856,6 +6863,9 @@ impl Interactivity {
         }
         if self.aria.busy {
             node.set_busy();
+        }
+        if let Some(live) = self.aria.live {
+            node.set_live(live);
         }
         if self.aria.disabled {
             node.set_disabled();

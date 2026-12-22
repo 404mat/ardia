@@ -40,3 +40,18 @@ pub(super) fn keep_the_focused_one_in_view(
         view.sub.subscriptions.push(watch);
     }
 }
+
+pub(super) fn show_the_focused_one(
+    view: &SettingsWindowView,
+    window: &Window,
+    cx: &Context<SettingsWindowView>,
+) {
+    let focused = view
+        .sub
+        .fields
+        .iter()
+        .position(|field| field.focus_handle(cx).is_focused(window));
+    if let Some(row) = focused {
+        view.sub.address_rows.scroll_to_item(row);
+    }
+}
