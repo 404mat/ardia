@@ -48,7 +48,7 @@ use gpui::{
     popup::PopupOptions,
     px, size,
 };
-use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
+use gpui_wgpu::{CompositorGpuHint, DeviceRecovery, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
 #[derive(Default)]
 pub(crate) struct Callbacks {
@@ -140,6 +140,7 @@ pub struct WaylandWindowState {
     active: bool,
     hovered: bool,
     redraw_requested: bool,
+    recovery_wait: Option<Duration>,
     presentation: PresentationState,
     in_progress_configure: Option<InProgressConfigure>,
     resize_throttle: bool,
@@ -663,6 +664,7 @@ impl WaylandWindowState {
             active: false,
             hovered: false,
             redraw_requested: false,
+            recovery_wait: None,
             presentation: PresentationState::Unpresented,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
@@ -1405,6 +1407,12 @@ impl WaylandWindowStatePtr {
     }
 
     fn complete_frame(&self) {
+        let delay = self
+            .state
+            .borrow_mut()
+            .recovery_wait
+            .take()
+            .unwrap_or(crate::linux::wayland::client::FRAME_RETRY_INTERVAL);
         let state = self.state.borrow();
 
         let frame_loop = self.frame_loop.get();
@@ -1434,7 +1442,7 @@ impl WaylandWindowStatePtr {
             let surface_id = state.surface.id();
             let client = state.client.clone();
             drop(state);
-            client.schedule_frame_retry(&surface_id);
+            client.schedule_frame_retry(&surface_id, delay);
             return;
         }
 
@@ -1443,7 +1451,7 @@ impl WaylandWindowStatePtr {
             let surface_id = state.surface.id();
             let client = state.client.clone();
             drop(state);
-            client.schedule_frame_retry(&surface_id);
+            client.schedule_frame_retry(&surface_id, delay);
             return;
         }
 
@@ -2643,15 +2651,13 @@ impl PlatformWindow for WaylandWindow {
                     .cast::<std::ffi::c_void>(),
             };
             match renderer.recover(&raw_window) {
-                Ok(()) => {
+                DeviceRecovery::Recovered => {
                     self.0.frame_callbacks.borrow_mut().forget();
                     crate::fast::composition::wayland::Composition::renderers_lost(
                         &state.fast_composition,
                     );
                 }
-                Err(err) => {
-                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
-                }
+                DeviceRecovery::RetryIn(wait) => state.recovery_wait = Some(wait),
             }
 
             state.redraw_requested = true;
