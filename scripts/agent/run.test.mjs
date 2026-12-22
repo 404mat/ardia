@@ -61,10 +61,10 @@ case "$*" in
     fi
     printf 'HTTP/2.0 200 OK\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: 4102444800\\r\\n\\r\\n'
     echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
-  "api graphql"*) [ -z "$FAKE_GH_NO_CACHE" ] && echo '{"data":{"rateLimit":{"cost":1,"remaining":4999},"recent":{"nodes":[]}}}' || exit 1 ;;
-  *"actions/runs?per_page=50") [ -z "$FAKE_GH_NO_CACHE" ] || exit 1; echo '{"workflow_runs":[{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}]}' ;;
+  "api graphql"*) { [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ]; } && echo '{"data":{"rateLimit":{"cost":1,"remaining":4999},"recent":{"nodes":[]}}}' || exit 1 ;;
+  *"actions/runs?per_page=100"*) [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"workflow_runs":[{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}]}' ;;
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
-  *"actions/runs/5150 --jq"*) echo "completed $FAKE_GH_CONCLUSION" ;;
+  *"actions/runs/5150 --jq"*) [ -z "$FAKE_GH_CACHE_BACK" ] || { : > "$FAKE_GH_CACHE_BACK"; echo "in_progress "; exit 0; }; echo "completed $FAKE_GH_CONCLUSION" ;;
   *"actions/runs/5150/jobs"*) ;;
   *) exit 1 ;;
 esac
@@ -128,7 +128,7 @@ chmodSync(join(bin, "pmset"), 0o755);
 
 let caches = 0;
 function env(extra = {}) {
-  const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AC_CARGO_FLOOR_GB: "0", AC_LOCK_ROOT: locks, AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_CARGO_CAP_FILE: join(scratch, "no-cargo-cap"), RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", FAKE_POWER: "AC Power", AC_RUN_MIN_FREE_GB: "0", AC_RUN_FIRST_POLL: "0", AC_RUN_POLL: "0", AC_CI_CACHE: join(scratch, `ci-cache-${++caches}`), AC_CI_POLL: "1", AC_CI_IDLE_EXIT: "3", AC_OWNER_MAC_MARKER: join(scratch, "no-owner-mac"), AC_RUN_HOSTS: "", ...extra };
+  const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AC_CARGO_FLOOR_GB: "0", AC_LOCK_ROOT: locks, AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_CARGO_CAP_FILE: join(scratch, "no-cargo-cap"), RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", FAKE_POWER: "AC Power", AC_RUN_MIN_FREE_GB: "0", AC_RUN_FIRST_POLL: "0", AC_CI_CACHE: join(scratch, `ci-cache-${++caches}`), AC_CI_POLL: "1", AC_CI_IDLE_EXIT: "3", AC_OWNER_MAC_MARKER: join(scratch, "no-owner-mac"), AC_RUN_HOSTS: "", ...extra };
   for (const name of ["AC_LOCKED_HELD", "AC_LOCKED_INNER", "AC_LOCKED_AS", "AC_LOCKED_DEADLINE", "AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY", "CI", "GPUI_CHECKS_HERE", "ARDIA_AGENT_GUARDS", "AC_RUN_REMOTE_REPO", "PICK_HOSTS", "GIT_SSH_COMMAND", "GIT_SSH"]) {
     if (!(name in extra)) delete out[name];
   }
@@ -226,6 +226,14 @@ test("when the shared CI status cache can't answer, the wait asks GitHub itself"
   const result = spawnSync(runScript, ["--ci", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_NO_CACHE: "1", AC_CI_CACHE: join(scratch, "ci-cache-down") }), encoding: "utf8", timeout: 60_000 });
   assert.equal(result.status, 0, result.stderr);
   assert.match(readFileSync(ghLog, "utf8").slice(before), /actions\/runs\/5150 --jq \.status/);
+});
+
+test("after asking GitHub once for a cache that can't answer, the wait goes back to the cache", { skip: !canLock && "needs lockf or flock" }, () => {
+  const before = existsSync(ghLog) ? readFileSync(ghLog, "utf8").length : 0;
+  const result = spawnSync(runScript, ["--ci", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_NO_CACHE: "1", FAKE_GH_CACHE_BACK: join(scratch, "cache-back"), AC_CI_CACHE: join(scratch, "ci-cache-back"), AC_CI_POLL: "0.2" }), encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 0, result.stderr);
+  const own = readFileSync(ghLog, "utf8").slice(before).split("\n").filter((line) => /actions\/runs\/5150 --jq \.status/.test(line));
+  assert.equal(own.length, 1, own.join("\n"));
 });
 
 test("with every slot busy and no gh sign-in it waits for a slot here instead", { skip: !canLock && "needs lockf or flock" }, async () => {

@@ -21,14 +21,15 @@ writeFileSync(
 echo "$*" >> "$FAKE_GH_LOG"
 [ -z "$FAKE_GH_PARENT_LOG" ] || echo "$PPID" >> "$FAKE_GH_PARENT_LOG"
 [ -n "$FAKE_GH_DOWN" ] && { echo "\${FAKE_GH_DOWN_MESSAGE:-HTTP 403: API rate limit exceeded}" >&2; exit 1; }
+[ -n "$FAKE_GH_SPENT_UNTIL" ] && { printf 'HTTP/2.0 403 Forbidden\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: %s\\r\\n\\r\\n{"message":"API rate limit exceeded"}' "$FAKE_GH_SPENT_UNTIL"; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }
 [ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"
 case "$*" in "api graphql"*) [ -n "$FAKE_GH_GRAPHQL_DOWN" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; } ;; esac
 [ "$*" = "api rate_limit" ] && { echo '{"resources":{"core":{"remaining":4000,"reset":0},"graphql":{"remaining":0,"reset":'$(( $(date +%s) + 3600 ))'}}}'; exit 0; }
 case "$*" in
   "api graphql"*"repo:other/repo"*) cat "$FAKE_GRAPHQL_OTHER" ;;
   "api graphql"*) cat "$FAKE_GRAPHQL"; [ -z "$(grep -F '"errors":[{' "$FAKE_GRAPHQL")" ] || { echo "gh: GraphQL answered with errors" >&2; exit 1; } ;;
-  *"actions/runs?per_page=50") cat "$FAKE_RUNS" ;;
-  *"actions/runs/"[0-9]*) [ -n "$FAKE_GH_RUN_LIMIT" ] && { echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1; }; last=\${@: -1}; id=\${last##*/}; [ -f "$FAKE_DIR/run-$id.json" ] && cat "$FAKE_DIR/run-$id.json" || exit 1 ;;
+  *"actions/runs?per_page=100"*) cat "$FAKE_RUNS" ;;
+  *"actions/runs/"[0-9]*) [ -n "$FAKE_GH_RUN_LIMIT" ] && { echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1; }; all="$*"; last=\${all% -i}; id=\${last##*/}; [ -f "$FAKE_DIR/run-$id.json" ] && cat "$FAKE_DIR/run-$id.json" || exit 1 ;;
   *) exit 1 ;;
 esac
 `,
