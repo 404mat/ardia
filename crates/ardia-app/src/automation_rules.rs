@@ -667,6 +667,10 @@ pub(crate) mod tests {
             restored.is_approved(&keys[0]),
             "the approval saved before the torn write survives"
         );
+        assert!(ardia_fs::durable::flush_path(
+            &path,
+            std::time::Duration::from_secs(10)
+        ));
     }
 
     #[test]

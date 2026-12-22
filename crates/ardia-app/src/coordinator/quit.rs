@@ -562,7 +562,7 @@ impl AppCoordinator {
     }
 
     pub fn flush(&self) -> bool {
-        self.store.is_shut_down() || saving::finish(&self.store)
+        self.store.is_shut_down() || saving::finish(&self.store, self.config.data_dir.as_deref())
     }
 }
 

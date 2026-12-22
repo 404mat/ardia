@@ -162,3 +162,125 @@ fn a_late_save_after_the_engine_committed_keeps_the_committed_quit() {
     );
     quit.resume.send(()).unwrap();
 }
+
+fn system_quit_while_a_file_is_refused(
+    in_the_apps_folder: bool,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, impl FnOnce()) {
+    let own = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let owed = if in_the_apps_folder { &own } else { &other }
+        .path()
+        .join("owed.json");
+    let refused = ardia_fs::durable::refuse_writes_to(&owed);
+    ardia_fs::durable::save_later(
+        owed.clone(),
+        b"{}".to_vec(),
+        ardia_fs::durable::Options::PLAIN,
+    );
+    let mock = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(
+        Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::IdGen::with_launch("owed"),
+        )),
+        mock.clone(),
+        CoordinatorConfig {
+            data_dir: Some(own.path().to_owned()),
+            scratch: true,
+            ..CoordinatorConfig::default()
+        },
+    );
+    app.start();
+    app.pump();
+    mock.emit(terminate_requested(None));
+    app.pump();
+    let let_it_save = move || {
+        drop(refused);
+        assert!(ardia_fs::durable::flush_path(&owed, GIVE_UP));
+        drop((own, other));
+    };
+    (app, mock, let_it_save)
+}
+
+#[test]
+fn a_system_quit_never_waits_for_a_file_outside_its_own_folder() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (_app, mock, let_it_save) = system_quit_while_a_file_is_refused(false);
+    let answered = answers(&mock);
+    let_it_save();
+    assert_eq!(answered, 1, "another folder's file held the answer back");
+}
+
+#[test]
+fn a_system_quit_still_waits_for_a_file_in_its_own_folder() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock, let_it_save) = system_quit_while_a_file_is_refused(true);
+    let answered = answers_while_the_save_is_refused(&app, &mock);
+    let_it_save();
+    assert_eq!(
+        answered, 0,
+        "the quit was answered before its file was saved"
+    );
+    pump_until_answered(&app, &mock);
+}
+
+fn answers_while_the_save_is_refused(app: &AppCoordinator, mock: &MockBrowserEngine) -> usize {
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(1));
+        app.pump();
+    }
+    answers(mock)
+}
+
+fn pump_until_answered(app: &AppCoordinator, mock: &MockBrowserEngine) {
+    let limit = Instant::now() + GIVE_UP;
+    while answers(mock) == 0 {
+        assert!(Instant::now() < limit, "the quit was never answered");
+        app.pump();
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn an_approval_still_waiting_to_be_saved_is_on_disk_before_a_system_quit_is_answered() {
+    use ardia_state::automation_rules::{APPROVALS_DOC, Approvals, HOOKS_FILE};
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let data = tempfile::tempdir().unwrap();
+    let config = data.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join(HOOKS_FILE),
+        r#"{"hooks": [{"name": "Ask", "on": "tab.opening", "match": ["*://ask.test/*"], "run": ["/bin/cat"]}]}"#,
+    )
+    .unwrap();
+    let mock = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(
+        Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::IdGen::with_launch("approval"),
+        )),
+        mock.clone(),
+        CoordinatorConfig {
+            data_dir: Some(data.path().to_owned()),
+            scratch: true,
+            ..CoordinatorConfig::default()
+        },
+    );
+    app.start();
+    app.pump();
+    let key = app.automation_rules_view().pending[0].key.clone();
+    let approvals = data.path().join(APPROVALS_DOC);
+    let refused = ardia_fs::durable::refuse_writes_to(&approvals);
+    app.approve_rule(&key);
+    mock.emit(terminate_requested(None));
+    app.pump();
+    let answered = answers_while_the_save_is_refused(&app, &mock);
+    drop(refused);
+    assert!(ardia_fs::durable::flush_path(&approvals, GIVE_UP));
+    assert_eq!(
+        answered, 0,
+        "the quit was answered before the approval was saved"
+    );
+    pump_until_answered(&app, &mock);
+    let saved = serde_json::from_slice(&std::fs::read(&approvals).unwrap()).unwrap();
+    assert!(Approvals::from_value(&saved).is_approved(&key));
+}

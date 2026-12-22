@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::time::Duration;
 
 use ardia_fs::durable::Ended;
@@ -16,40 +17,44 @@ pub(crate) fn finish_session(store: &BrowserStore) -> bool {
     store.flush_before_quit(SAVE_LIMIT)
 }
 
-pub(super) fn finish(store: &BrowserStore) -> bool {
+pub(super) fn finish(store: &BrowserStore, folder: Option<&Path>) -> bool {
     let session = finish_session(store);
-    let state_files = ardia_fs::durable::flush(SAVE_LIMIT);
+    let state_files =
+        folder.is_none_or(|folder| ardia_fs::durable::flush_folder(folder, SAVE_LIMIT));
     session && state_files
 }
 
-fn start(store: &BrowserStore) -> bool {
+fn start(store: &BrowserStore, folder: Option<&Path>) -> bool {
     let session = store.flush_before_quit(Duration::ZERO);
-    let state_files = ardia_fs::durable::flush(Duration::ZERO);
+    let state_files =
+        folder.is_none_or(|folder| ardia_fs::durable::flush_folder(folder, Duration::ZERO));
     session && state_files
 }
 
-fn finish_or_warn(store: &BrowserStore) {
-    if !finish(store) {
+fn finish_or_warn(store: &BrowserStore, folder: Option<&Path>) {
+    if !finish(store, folder) {
         log::warn!("the session didn't finish saving before quitting");
     }
 }
 
 pub(super) fn then_answer(app: &AppCoordinator, id: u64) {
-    if start(&app.store) {
+    let folder = app.config.data_dir.clone();
+    if start(&app.store, folder.as_deref()) {
         return app.answer_saved_quit(id);
     }
     let store = app.store.clone();
     let me = app.weak();
+    let own_folder = folder.clone();
     let waiting =
         crate::counted::thread_under("ardia-quit-save", crate::counted::token(), move || {
-            finish_or_warn(&store);
+            finish_or_warn(&store, own_folder.as_deref());
             if let Some(app) = me.upgrade() {
                 app.post(move |app| app.answer_saved_quit(id));
             }
         });
     if let Err(problem) = waiting {
         log::warn!("the quit waits for the session on the main thread: {problem}");
-        finish_or_warn(&app.store);
+        finish_or_warn(&app.store, folder.as_deref());
         app.answer_saved_quit(id);
     }
 }
