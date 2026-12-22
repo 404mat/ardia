@@ -1315,7 +1315,7 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
       release page. An `unsupported` install gets the release page.
   - **Telemetry.** `linux_update_checks`, `linux_update_check_failures`, `linux_update_downloads`,
     `linux_update_download_failures`, `linux_update_installs`, `linux_update_install_failures`,
-    `linux_update_install_password_failures`, `linux_update_install_cancels`, `linux_update_relaunches`,
+    `linux_update_install_password_failures`, `linux_update_install_cancels`,
     `linux_update_offers_<pacman|rpm|flatpak|nix|package>` (counted once the alert with that install's steps has opened,
     under the consent its check began with), `linux_update_arch_instructions_opens`,
     `linux_update_nix_instructions_opens`, `linux_update_release_page_opens`

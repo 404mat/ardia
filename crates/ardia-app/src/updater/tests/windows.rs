@@ -178,10 +178,10 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
     let attach =
         |build| platform::attach_for_test(Some(data.path().to_path_buf()), Some(installed(build)));
     attach(7300);
-    remember_install_failure(7400);
+    note_update_at_quit(7400);
     assert_eq!(
         platform::default_string(platform::INSTALL_FAILED_KEY).as_deref(),
-        Some("7400")
+        Some("7300 to 7400")
     );
     let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch("install-failed"),
@@ -209,6 +209,16 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
             .expect("a notice is shown")
     };
     platform::after_launch(&app);
+    let shown = app.store().snapshot();
+    assert!(
+        shown
+            .window_order
+            .iter()
+            .filter_map(|id| shown.window(id.as_str()))
+            .all(|window| window.chrome.toasts.is_empty()),
+        "it waits until a window is on screen"
+    );
+    app.window_became_visible();
     let failed = latest();
     assert_eq!(
         failed.message,
@@ -217,6 +227,10 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
     assert_eq!(platform::default_string(platform::INSTALL_FAILED_KEY), None);
     platform::after_launch(&app);
     assert_eq!(latest().id, failed.id, "it is told once");
+    assert!(
+        failed.expires_at.unwrap() - failed.created_at >= 10_000,
+        "it is still there once Ardia's window has opened and been looked at"
+    );
 
     let updates = data.path().join("Updates");
     std::fs::create_dir(&updates).unwrap();
@@ -227,7 +241,7 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
         )
         .unwrap();
     };
-    remember_install_failure(7400);
+    note_update_at_quit(7400);
     note(7399);
     note(7400);
     platform::after_launch(&app);
@@ -242,7 +256,7 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
     platform::after_launch(&app);
     assert_eq!(latest().id, told.id, "no older note is left to tell later");
 
-    remember_install_failure(7500);
+    note_update_at_quit(7500);
     note(7400);
     platform::after_launch(&app);
     let failed = latest();
@@ -252,11 +266,50 @@ fn an_installer_that_wouldnt_start_is_told_once_on_the_next_launch() {
         "an older build's note doesn't explain it"
     );
 
-    attach(7500);
-    remember_install_failure(7500);
-    note(7500);
+    let restart = |build| {
+        assert!(platform::flush_settings(std::time::Duration::from_secs(60)));
+        attach(build);
+    };
+    for (to, running, blocked, what) in [
+        (7400, 7400, false, "the update worked"),
+        (7400, 7500, false, "a newer build was installed by hand"),
+        (7400, 7200, false, "an older build was installed on purpose"),
+        (
+            7400,
+            7200,
+            true,
+            "an older build was installed after Windows blocked the update",
+        ),
+        (7200, 7200, false, "going back through an update worked"),
+    ] {
+        restart(7300);
+        note_update_at_quit(to);
+        if blocked {
+            note(to);
+        }
+        restart(running);
+        assert_eq!(
+            platform::default_string(platform::INSTALL_FAILED_KEY),
+            Some(format!("7300 to {to}")),
+            "the next start reads the note"
+        );
+        platform::after_launch(&app);
+        assert_eq!(latest().id, failed.id, "{what}");
+        assert_eq!(platform::default_string(platform::INSTALL_FAILED_KEY), None);
+    }
+
+    restart(7300);
+    note_update_at_quit(7200);
+    restart(7300);
     platform::after_launch(&app);
-    assert_eq!(latest().id, failed.id, "an installed build didn't fail");
-    assert_eq!(platform::default_string(platform::INSTALL_FAILED_KEY), None);
+    let told = latest();
+    assert_ne!(
+        told.id, failed.id,
+        "going back through an update was refused"
+    );
+    assert_eq!(
+        told.message,
+        crate::windows_updates::install_failure_notice()
+    );
     platform::attach_for_test(None, None);
 }

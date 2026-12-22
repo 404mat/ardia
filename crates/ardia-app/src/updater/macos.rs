@@ -52,7 +52,7 @@ pub(super) fn clear_staged_for_skip(build: String) {
 
 pub fn attach(_coordinator: &std::sync::Arc<crate::coordinator::AppCoordinator>) {}
 pub fn held_update_dropped() {}
-pub fn remember_install_failure(_build: u64) {}
+pub fn note_update_at_quit(_build: u64) {}
 pub fn after_launch(_coordinator: &crate::coordinator::AppCoordinator) {}
 pub fn flush_settings(_wait_at_most: std::time::Duration) -> bool {
     true

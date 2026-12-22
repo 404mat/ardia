@@ -1964,6 +1964,12 @@ def discover_selectors(package, root=REPO, *, platform="macos"):
             ("host_window::conformance", "native_bridge_conforms_for_absent_windows_and_current_capabilities"),
             ("popup_host::conformance", "native_host_matches_the_current_desktop"),
         })
+    if platform == "windows" and package == "ardia-app":
+        src_tests.update({
+            ("hosted_desktop::tests", "what_starts_after_a_quit_starts_once_the_session_is_saved"),
+            ("windows_updates::at_quit::tests", "an_installer_start_that_never_answers_ends_the_wait_and_forbids_a_second_try"),
+            ("windows_updates::at_quit::tests", "an_installer_start_is_tried_a_second_way_only_after_a_real_refusal"),
+        })
     targets = {package.replace("-", "_"): (src_prefixes, src_tests)}
     tests_dir = crate_dir / "tests"
     if tests_dir.exists():

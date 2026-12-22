@@ -5542,9 +5542,17 @@ function checkDesktopRestart(source) {
   assert.match(body(`${app}/boot.rs`, "hosted_coordinator"), /RelaunchTarget::current\(/);
   assert.match(body(`${app}/page_overlays.rs`, "page_overlay_of"), /\*can_restart\s*=\s*bridge\.relaunch\.is_some\(\)/);
   assert.match(body(`${ui}/window/page_overlays.rs`, "crashed_page"), /LaunchFailed\s*\{\s*can_restart:\s*true\s*\}[\s\S]*"Restart Ardia"/);
-  for (const [path, name] of [["boot/shutdown", "shut_down_or_exit"], ["hosted_desktop/mod", "let_go"]]) {
-    assert.match(body(`${app}/${path}.rs`, name), /relaunch::if_chosen\(/);
+  assert.match(body(`${app}/boot/shutdown.rs`, "shut_down_or_exit"), /relaunch::if_chosen\(/);
+  const hosted = `${app}/hosted_desktop/mod.rs`;
+  assert.match(body(hosted, "next_start"), /relaunch::chosen\(/);
+  for (const [path, name] of [["relaunch/mod", "chosen"], ["windows_updates/blocks", "reopen_after_refused_install"]]) {
+    assert.match(body(`${app}/${path}.rs`, name), /\.start_at_quit\(\)/);
+    assert.doesNotMatch(body(`${app}/${path}.rs`, name), /\.start\(\)/, "a restart that hangs after everything is saved must not keep Ardia open (#14494)");
   }
+  assert.match(body(hosted, "let_go"), /let_go_then\(hosted, next_start\)/);
+  assert.match(body(hosted, "let_go_then"), /choose_next\([\s\S]*save_profile_then_settings\([\s\S]*if drained \{[\s\S]*next\.take\(\)/,
+    "the restart and the update installer start only once everything is saved (#14494)");
+  assert.doesNotMatch(body(hosted, "let_go_then"), /if_chosen\(|install_after_saving\(/, "the restart and the update installer start only once everything is saved (#14494)");
   for (const path of rust(app)) {
     const code = production(source(path));
     if (code.includes("RelaunchTarget")) {
@@ -5568,6 +5576,9 @@ test("desktop restart follows the shared target and has no private launchers", (
   assert.throws(() => checkDesktopRestart((path) => path === `${app}/boot.rs`
     ? `${read(path)}\nfn restart() { RelaunchTarget::new(program, dir, false, false, &Default::default()); }`
     : read(path)), /current restart target/);
+  assert.throws(() => checkDesktopRestart((path) => path === `${app}/hosted_desktop/mod.rs`
+    ? read(path).replace("let LastSaves {\n        drained,", "crate::relaunch::if_chosen(&coordinator);\n    let LastSaves {\n        drained,")
+    : read(path)), /only once everything is saved/);
   const card = `${ui}/window/page_overlays.rs`;
   assert.throws(() => checkDesktopRestart((path) => path === card
     ? read(path).replace("if gone ==", 'if cfg!(target_os = "macos") && gone ==')

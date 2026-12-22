@@ -436,7 +436,6 @@
     "usage_counts.linux_update_offers_package": "Linux update alerts shown to an install another package manager owns but that names none Ardia knows, with generic steps",
     "usage_counts.linux_update_offers_pacman": "Linux update alerts shown for an ardia-bin install managed by pacman",
     "usage_counts.linux_update_offers_rpm": "Linux update alerts shown to an .rpm install, naming dnf or zypper only where Ardia's repository is enabled",
-    "usage_counts.linux_update_relaunches": "Relaunches started after a Linux update installed, once Ardia had quit",
     "usage_counts.linux_update_release_page_opens": "Release pages opened from a Linux update alert",
     "usage_counts.linux_wayland_fallback_x11": "Launches on Linux that started again on X11 (XWayland) because the native Wayland start failed",
     "usage_counts.linux_wayland_native_started": "Launches on Linux where the app and its pages started natively on Wayland, sharing one connection to the compositor",
@@ -604,8 +603,7 @@
     "usage_counts.windows_update_checks": "Windows update checks the GPUI app started against its channel's signed feed, scheduled or from Check Now, Update or a channel switch",
     "usage_counts.windows_update_download_failures": "Windows installer downloads that failed or whose size or SHA-256 didn't match the signed feed, so the file was deleted",
     "usage_counts.windows_update_downloads": "Windows installers downloaded and matched against the signed size and SHA-256, ready for Restart to Update",
-    "usage_counts.windows_update_install_failures": "Windows Update clicks whose verified installer changed on disk or didn't start, so the update was dropped",
-    "usage_counts.windows_update_installs": "Windows installers started silently with relaunch from the Update button, after which Ardia quits",
+    "usage_counts.windows_update_install_failures": "Windows Update clicks whose verified installer changed on disk, so the update was dropped",
     "$exception.crash_gpu_compositor_hang": "On a GPU helper crash report, true when the GPU process crashed itself because its compositor thread ran no task for at least one GPU watchdog timeout (25 s on macOS) while its main thread kept running, so the report also carries that thread's frames as a StalledCompositor entry"
   }
 }

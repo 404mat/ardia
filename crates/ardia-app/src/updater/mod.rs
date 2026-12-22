@@ -270,8 +270,8 @@ pub fn held_update_dropped() {
     platform::held_update_dropped();
 }
 
-pub fn remember_install_failure(build: u64) {
-    platform::remember_install_failure(build);
+pub fn note_update_at_quit(build: u64) {
+    platform::note_update_at_quit(build);
 }
 
 pub fn flush_settings(wait_at_most: Duration) -> bool {
