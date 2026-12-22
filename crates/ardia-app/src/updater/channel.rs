@@ -93,6 +93,11 @@ pub fn is_safe_feed(feed: &str) -> bool {
     })
 }
 
+pub fn accepted_test_feed(feed: &str, test_copy: bool) -> Option<String> {
+    let feed = feed.trim();
+    (test_copy && is_safe_feed(feed)).then(|| feed.to_owned())
+}
+
 pub fn is_test_copy(scratch: bool, debug: bool, bundle_id: Option<&str>) -> bool {
     scratch || debug || bundle_id.is_some_and(|id| id != crate::cli::RELEASE_BUNDLE_ID)
 }
@@ -138,6 +143,17 @@ mod tests {
         ] {
             assert_eq!(is_safe_feed(feed), safe, "{feed:?}");
         }
+    }
+
+    #[test]
+    fn an_accepted_test_feed_is_handed_on_without_the_spaces_around_it() {
+        let feed = "http://127.0.0.1:4390/";
+        for given in [feed, " http://127.0.0.1:4390/", "http://127.0.0.1:4390/ \n"] {
+            assert_eq!(accepted_test_feed(given, true).as_deref(), Some(feed));
+            assert_eq!(accepted_test_feed(given, false), None);
+        }
+        assert_eq!(accepted_test_feed(" http://ardia.dev/ ", true), None);
+        assert_eq!(accepted_test_feed(" ", true), None);
     }
 
     #[test]

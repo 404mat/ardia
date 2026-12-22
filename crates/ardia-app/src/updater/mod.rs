@@ -337,7 +337,7 @@ impl Updater {
     pub(crate) fn feed_override() -> Option<String> {
         std::env::var("ARDIA_UPDATE_FEED")
             .ok()
-            .filter(|feed| runs_as_test_copy() && is_safe_feed(feed))
+            .and_then(|feed| accepted_test_feed(&feed, runs_as_test_copy()))
     }
 
     fn configured_by_bundle(&self) -> bool {

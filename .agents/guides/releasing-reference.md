@@ -714,7 +714,7 @@ with the newest nightly, a stable with the newest stable. A React Native release
   engine, the GPUI-era tab, cookie and localStorage included. `signed-carryover.sh` (CI only, since it makes a
   throwaway keychain the default) repeats it on the real keychain: both apps re-signed with the Developer ID identity
   under one test bundle id and started as installed copies, the React Native app creates the Ardia Safe Storage item
-  and stores a cookie under it, and the GPUI app must decrypt it and send it back to the local server. Once the build it
+  and stores a cookie under it, and the GPUI app must decrypt it, send it back to the local server and ask the local update feed. Once the build it
   replaces and the newest stable are both the GPUI app, `carryover.sh --gpui-update` runs too: that build starts on a two-tab session and saves a persistent and a session cookie and
   localStorage in its active tab; this one restores that tab, reads them and adds its own; that build again restores
   it and reads everything back, each keeping both tabs in `session.json` and the persistent cookies in the engine
