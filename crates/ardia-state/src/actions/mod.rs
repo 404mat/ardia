@@ -596,7 +596,7 @@ impl<'a> Tx<'a> {
                 Ok(())
             }
             Action::CloseSyncedTabs { tabs } => {
-                self.close_tabs_recording(&tabs, false, false);
+                self.close_synced_tabs(&tabs);
                 Ok(())
             }
             Action::CloseTabsClosedElsewhere { tabs } => {

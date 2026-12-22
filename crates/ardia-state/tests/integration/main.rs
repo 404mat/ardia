@@ -49,6 +49,7 @@ mod profile_switch_chrome;
 mod react_native_rollback;
 mod recently_closed;
 mod reduce_scale;
+mod removed_tabs_reopen;
 mod requested_navigation;
 mod routing;
 mod runtime_bench;
