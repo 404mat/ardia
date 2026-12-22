@@ -100,7 +100,9 @@ a lost file never undoes your Off.
   can't be saved is shown on the plugin's row and never kept; turning off still stops the plugin and says
   the change won't last past a restart.
 - Grants live in `<data>/PluginsV3/grants.json` (tracking enabled state and manifest fingerprint for
-  Settings).
+  Settings). If it can't be read, changes are refused. If it is damaged, every plugin stays off until
+  the person turns it on again, and the damaged file is kept beside it. `grants.json.bak` is never
+  restored: it holds the state before the last change, so it could bring back access just removed.
 
 ## Host modules
 
