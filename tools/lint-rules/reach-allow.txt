@@ -14,10 +14,12 @@ crates/ardia-app/src/app_commands.rs::save_release_notes_in_background from main
 crates/ardia-app/src/automation_rules.rs::change_approvals from approve_rule save_later save_later hands the write to a worker; the caller writes only when no thread can start
 crates/ardia-app/src/automation_rules.rs::change_approvals from main save_later save_later hands the write to a worker; the caller writes only when no thread can start
 crates/ardia-app/src/automation_rules.rs::change_approvals from revoke_approved_rule save_later save_later hands the write to a worker; the caller writes only when no thread can start
-crates/ardia-app/src/automation_rules.rs::read_approvals from refresh read_recovering the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
-crates/ardia-app/src/automation_rules.rs::read_text from refresh open the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
+crates/ardia-app/src/automation_rules.rs::read_approvals from refresh_from read_recovering the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
+crates/ardia-app/src/automation_rules.rs::read_text from refresh_from open the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
+crates/ardia-app/src/automation_rules.rs::refresh from change_approvals hooks_file finds the hooks file with the same few metadata calls as stamp_of; the fix for #13392 moves it
+crates/ardia-app/src/automation_rules.rs::refresh from with_rules hooks_file finds the hooks file with the same few metadata calls as stamp_of; the fix for #13392 moves it
 crates/ardia-app/src/automation_rules.rs::stamp_of from change_approvals metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
-crates/ardia-app/src/automation_rules.rs::stamp_of from refresh metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
+crates/ardia-app/src/automation_rules.rs::stamp_of from refresh_from metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
 crates/ardia-app/src/automations.rs::recent_link_apps from crates/ardia-app/src/coordinator/ui_host.rs::recent_source_apps load_recent_apps+metadata the list of link senders, read again only after it changed, while Settings shows it (#13194)
 crates/ardia-app/src/automations.rs::recent_link_apps from main load_recent_apps+metadata the list of link senders, read again only after it changed, while Settings shows it (#13194)
 crates/ardia-app/src/bookmark_actions.rs::export_bookmarks_of from crates/ardia-app/src/coordinator/ui_host.rs::export_bookmarks write writes the bookmarks to the file the person picked, which can be on a network share (#13194)

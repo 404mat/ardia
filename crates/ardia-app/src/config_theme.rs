@@ -146,12 +146,8 @@ impl ConfigTheme {
         }
     }
 
-    fn with_linux_cli(mut self, config_home: Option<PathBuf>) -> Self {
-        let root = config_home
-            .filter(|path| path.is_absolute())
-            .map(|home| home.join("ardia"))
-            .unwrap_or_else(|| self.config_dir.clone());
-        self.cli_dir = Some(root.join("config"));
+    fn with_command_line_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.cli_dir = dir;
         self
     }
 
@@ -487,15 +483,18 @@ pub(crate) fn read_at_launch(theme: &ConfigTheme, coordinator: &Weak<AppCoordina
 
 pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<ConfigTheme> {
     let signal: Weak<AppCoordinator> = Arc::downgrade(coordinator);
-    let mut theme = ConfigTheme::new(config_dir, move || {
+    let command_line_dir = crate::plugins::folders::command_line_config_dir(
+        &config_dir,
+        coordinator.config.data_dir.as_deref(),
+    )
+    .filter(|_| !coordinator.config.scratch);
+    let theme = ConfigTheme::new(config_dir, move || {
         if let Some(c) = signal.upgrade() {
             c.theme_stale();
             c.signal.emit(HostTopics::PLUGINS);
         }
-    });
-    if ardia_platform::OsKind::current().is_linux() && !coordinator.config.scratch {
-        theme = theme.with_linux_cli(std::env::var_os("ARDIA_CONFIG_HOME").map(PathBuf::from));
-    }
+    })
+    .with_command_line_dir(command_line_dir);
     let theme = Arc::new(theme);
     let sizer: Weak<AppCoordinator> = Arc::downgrade(coordinator);
     theme.on_sidebar_width(move |width| {
@@ -608,7 +607,8 @@ mod tests {
         let _isolated = isolated_base_theme();
         let root = tempfile::tempdir().unwrap();
         let cli = root.path().join("config");
-        let theme = ConfigTheme::new(root.path().to_owned(), || {}).with_linux_cli(None);
+        let theme = ConfigTheme::new(root.path().to_owned(), || {})
+            .with_command_line_dir(Some(cli.clone()));
         let primary = root.path().join(CONFIG_FILE);
         std::fs::write(&primary, r#"{"settings":{}}"#).unwrap();
         assert!(!theme.reconcile());
