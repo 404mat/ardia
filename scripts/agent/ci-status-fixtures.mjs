@@ -28,7 +28,8 @@ case "$*" in "api graphql"*) [ -n "$FAKE_GH_GRAPHQL_DOWN" ] && { echo "gh: API r
 case "$*" in
   "api graphql"*"repo:other/repo"*) cat "$FAKE_GRAPHQL_OTHER" ;;
   "api graphql"*) cat "$FAKE_GRAPHQL"; [ -z "$(grep -F '"errors":[{' "$FAKE_GRAPHQL")" ] || { echo "gh: GraphQL answered with errors" >&2; exit 1; } ;;
-  *"actions/runs?per_page=100"*) cat "$FAKE_RUNS" ;;
+  *"actions/runs?status=queued&per_page=100"*) cat "$FAKE_DIR/runs-queued.json" ;;
+  *"actions/runs?status=in_progress&per_page=100"*) cat "$FAKE_DIR/runs-in_progress.json" ;;
   *"actions/runs/"[0-9]*) [ -n "$FAKE_GH_RUN_LIMIT" ] && { echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1; }; all="$*"; last=\${all% -i}; id=\${last##*/}; [ -f "$FAKE_DIR/run-$id.json" ] && cat "$FAKE_DIR/run-$id.json" || exit 1 ;;
   *) exit 1 ;;
 esac
@@ -86,7 +87,6 @@ export function fixture(t) {
     FAKE_GH_LOG: join(dir, "gh.log"),
     FAKE_GRAPHQL: join(dir, "graphql.json"),
     FAKE_GRAPHQL_OTHER: join(dir, "graphql-other.json"),
-    FAKE_RUNS: join(dir, "runs.json"),
   };
   const setPrsIn = (file, prs) =>
     writeJson(
@@ -105,7 +105,10 @@ export function fixture(t) {
     writeJson(env.FAKE_GRAPHQL, { data: { rateLimit: { cost: 1, remaining: 4999 }, recent: { nodes: prs }, repository: { ...known, ...missing } }, errors });
   };
   const setPrs = (...prs) => setPrsIn(env.FAKE_GRAPHQL, prs);
-  const setRuns = (...runs) => writeJson(env.FAKE_RUNS, { workflow_runs: runs });
+  const setRuns = (...runs) => {
+    for (const run of runs) writeJson(join(dir, `run-${run.id}.json`), run);
+    for (const status of ["queued", "in_progress"]) writeJson(join(dir, `runs-${status}.json`), { workflow_runs: runs.filter((run) => run.status === status) });
+  };
   const run = (args, extra = {}, cwd = undefined) => spawnSync(ciStatus, args, { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000, cwd });
   const calls = () => (existsSync(env.FAKE_GH_LOG) ? readFileSync(env.FAKE_GH_LOG, "utf8").split("\n").filter(Boolean) : []);
   t.after(() => rmSync(env.AC_CI_CACHE, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
