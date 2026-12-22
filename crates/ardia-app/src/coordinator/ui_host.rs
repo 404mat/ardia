@@ -823,8 +823,8 @@ impl UiHost for AppCoordinator {
         self.ask_in_window(&window_id, question)
     }
 
-    fn profile_data_stays(&self, profile: &ProfileId) -> Receiver<bool> {
-        self.profile_data_stays(profile)
+    fn data_deleted_with(&self, profile: &ProfileId) -> ardia_ui::settings::DeletedReply {
+        self.data_deleted_with(profile)
     }
 
     fn confirm_attached(

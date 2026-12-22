@@ -666,7 +666,7 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         let _ = (window_id, profile_id);
     }
 
-    fn profile_data_stays(&self, profile: &ProfileId) -> futures::channel::oneshot::Receiver<bool>;
+    fn data_deleted_with(&self, profile: &ProfileId) -> crate::settings::DeletedReply;
 
     fn confirm_attached(
         &self,
