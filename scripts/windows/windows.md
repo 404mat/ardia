@@ -72,7 +72,8 @@ anything when it is still running or another program keeps its files from being 
 starts it again. A program that only reads them and allows a replacement, such as a virus scanner, doesn't stop it: for a file
 somebody has open, it checks that Windows opens it for replacing and would delete a temporary second name for it, which
 Windows refuses for a running program, and it never marks the real file (#11298). Setup closes programs that use its files
-only when one of them blocks a program file. Before it replaces a file, every install
+only when one of them blocks a program file. When it stops, it opens Ardia again on the version it had, unless Windows
+is shutting down or Ardia's main process still runs from that folder, which it asks Windows (WMI) (#14181). Before it replaces a file, every install
 unpacks `Ardia.exe`, `ArdiaApp.dll`, `chrome_elf.dll` and `chrome.dll` to its temporary folder and opens each as an image
 section (`CreateFileMappingW` with `SEC_IMAGE`), which runs no code. If that fails with an app-control error (4551 and its
 siblings), nothing is changed, and an update starts the installed Ardia again unless Windows is shutting down. Files setup can't

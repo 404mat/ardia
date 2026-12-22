@@ -253,16 +253,44 @@ begin
   end;
 end;
 
-procedure ReopenAfterBlock(Block: Integer);
+function ArdiaRuns(Launcher: String): Boolean;
 var
+  Locator, Service, Found: Variant;
+begin
+  Result := True;
+  try
+    StringChangeEx(Launcher, '\', '\\', True);
+    StringChangeEx(Launcher, '''', '\''', True);
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\CIMV2');
+    Found := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE ExecutablePath = ''' + Launcher + ''' AND NOT CommandLine LIKE ''%Ardia.exe" --type=[a-z]%'' AND NOT CommandLine LIKE ''%Ardia.exe --type=[a-z]%''');
+    Result := Found.Count > 0;
+  except
+    Log('Whether Ardia still runs could not be checked: ' + GetExceptionMessage);
+  end;
+end;
+
+procedure ReopenArdia;
+var
+  Launcher: String;
   Code: Integer;
+begin
+  Launcher := ExpandConstant('{app}\Ardia.exe');
+  if GetSystemMetrics($2000) <> 0 then
+    Log('Windows is shutting down, so Ardia stays closed')
+  else if ArdiaRuns(Launcher) then
+    Log('Ardia still runs, so it is not opened again')
+  else if Exec(Launcher, '', '', SW_SHOWNORMAL, ewNoWait, Code) then
+    Log('Ardia opens again on the version it had')
+  else
+    Log('The installed Ardia did not reopen: ' + SysErrorMessage(Code));
+end;
+
+procedure ReopenAfterBlock(Block: Integer);
 begin
   if not SaveStringToFile(ExpandConstant('{srcexe}') + '.blocked', IntToStr(Block), False) then
     Log('The reason for the block could not be noted for Ardia');
-  if GetSystemMetrics($2000) <> 0 then
-    Log('Windows is shutting down, so Ardia stays closed')
-  else if not Exec(ExpandConstant('{app}\Ardia.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code) then
-    Log('The installed Ardia did not reopen: ' + SysErrorMessage(Code));
+  ReopenArdia;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -280,6 +308,7 @@ begin
   begin
     Log('Ardia was still running, or another program kept its files from being replaced, for 30 s, so the update stops without changing it');
     Result := 'Ardia is still running, or another program is using its files, so this update was not installed. Quit Ardia and update again.';
+    ReopenArdia;
     Exit;
   end;
   Block := NewFilesBlock;
