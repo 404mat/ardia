@@ -216,6 +216,9 @@ fn activate_summoned(window: &AnyObject) {
     if app.is_null() || app_in_front() {
         return;
     }
+    ardia_engine::macos::platform::bring_little_window_here(ardia_engine::NativeWindowHandle(
+        std::ptr::from_ref(window).cast_mut().cast(),
+    ));
     let now = Instant::now();
     with(|order| {
         order.shortcut_at = Some(now);

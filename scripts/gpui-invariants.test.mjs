@@ -5780,6 +5780,11 @@ test("a summoned Little Ardia asks which app is in front, never whether Ardia is
   assert.doesNotMatch(summon, /app_active\(\)/);
 });
 
+test("a summoned Little Ardia is brought to the Space being looked at before Ardia takes the front", () => {
+  const summon = functionBody(production(read(`${app}/link_activation/mac/mod.rs`)), "activate_summoned");
+  assert.match(summon, /bring_little_window_here\([^]*?activateIgnoringOtherApps/);
+});
+
 test("the hosted keyboard check rejects each way a window can drop typing or lose the key window", () => {
   const sources = hostedKeyboardSources();
   const broken = (key, from, to, nested) => {

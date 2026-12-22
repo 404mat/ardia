@@ -65,6 +65,46 @@ static void DrainMainQueue() {
 }
 @end
 
+@interface ACSummonedWindowStandIn : NSWindow
+@property(nonatomic) BOOL elsewhere;
+@property(nonatomic) BOOL panelWhenShown;
+@property(nonatomic) int hides;
+@property(nonatomic) int shows;
+@end
+
+@implementation ACSummonedWindowStandIn
+- (BOOL)isOnActiveSpace {
+  return !self.elsewhere;
+}
+- (void)orderOut:(id)sender {
+  self.hides++;
+}
+- (void)orderFrontRegardless {
+  self.shows++;
+  self.panelWhenShown = [self _isNonactivatingPanel];
+}
+@end
+
+static void CheckSummonedLittleWindow() {
+  ACSummonedWindowStandIn *little = [[ACSummonedWindowStandIn alloc] initWithContentRect:NSMakeRect(0, 0, 500, 350)
+                                                                               styleMask:NSWindowStyleMaskTitled
+                                                                                 backing:NSBackingStoreBuffered
+                                                                                   defer:NO];
+  little.releasedWhenClosed = NO;
+  const auto original = little.collectionBehavior;
+  ardia_bridge_bring_little_window_here((__bridge void *)little);
+  Expect(little.collectionBehavior == original && !little.hides && !little.shows && ![little _isNonactivatingPanel],
+         "a summoned window that is in sight stays as it is");
+  little.elsewhere = YES;
+  ardia_bridge_bring_little_window_here((__bridge void *)little);
+  Expect(little.hides == 1 && little.shows == 1 && little.panelWhenShown, "a summoned window out of sight is shown again over the full-screen app");
+  Expect((little.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary) &&
+             (little.collectionBehavior & NSWindowCollectionBehaviorMoveToActiveSpace) &&
+             !(little.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces),
+         "only the active Space gets the summoned window");
+  Expect(little.canBecomeKeyWindow && !ardia_pip::PreventsActivation(little), "a summoned window can take the keyboard");
+}
+
 static void CheckLittleLinkWindow() {
   ACMainWindowStandIn *main = [[ACMainWindowStandIn alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
                                                                     styleMask:NSWindowStyleMaskTitled
@@ -466,6 +506,7 @@ int main() {
     FakeChromeClasses();
     [NSApplication sharedApplication];
     ardia_pip::Install();
+    CheckSummonedLittleWindow();
     CheckLittleLinkWindow();
     CheckVideoCaptions();
     NSWindow *window = DocumentWindow();
