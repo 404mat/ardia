@@ -24,18 +24,20 @@ class MacosLintTest(unittest.TestCase):
     def test_only_warm_app_scopes_use_the_clippy_feature_unifier(self):
         packages = planner.cargo_packages()
         full = planner.plan(packages, [], full=True)
-        for platform, path, scoped in (
-            ("macos", "crates/ardia-webkit/src/lib.rs", "macos_lint_crates_csv"),
-            ("linux", "crates/ardia-app/src/lib.rs", "crates_csv"),
-            ("windows", "crates/ardia-app/src/windows/view.rs", "windows_lint_crates_csv"),
+        for platform, path, scoped, uses_unifier in (
+            ("macos", "crates/ardia-webkit/src/lib.rs", "macos_lint_crates_csv", False),
+            ("linux", "crates/ardia-app/src/lib.rs", "crates_csv", True),
+            ("windows", "crates/ardia-app/src/windows/view.rs", "windows_lint_crates_csv", True),
         ):
             warm = f"warm_{platform}_lint_crates_csv"
             partial = planner.plan(packages, [path], land=True)
             self.assertIn("ardia-app", partial[scoped].split(","))
-            self.assertEqual(partial[warm], partial[scoped] + ",ardia-test-features")
+            expected_warm = partial[scoped] + ",ardia-test-features" if uses_unifier else partial["main_macos_lint_crates_csv"]
+            self.assertEqual(partial[warm], expected_warm)
             self.assertEqual(full[warm], full[scoped])
             self.assertEqual(planner.plan(packages, [])[warm], "none")
         self.assertEqual(planner.warm_lint_crates_csv({"ardia-hotpatch"}, "all"), "all")
+        self.assertEqual(planner.warm_lint_crates_csv({"ardia-app"}, "ardia-app,ardia-webkit", unify_with_test_features=False), "ardia-app,ardia-webkit")
 
     def test_planner_changes_run_only_the_planner_and_preserve_mixed_scopes(self):
         paths = ["scripts/ci/gpui-plan.py", "scripts/ci/gpui-plan.test.py", "scripts/ci/gpui-tests.test.py"]
@@ -137,7 +139,8 @@ class MacosLintTest(unittest.TestCase):
             self.assertTrue(scope["run_linux_portable"] and scope["run_macos"])
             self.assertFalse(scope["macos_all_tests"])
             self.assertEqual(scope["macos_lint_crates_csv"], "ardia-app")
-            self.assertEqual(scope["warm_macos_lint_crates_csv"], "ardia-app,ardia-test-features")
+            self.assertEqual(scope["warm_macos_lint_crates_csv"], scope["main_macos_lint_crates_csv"])
+            self.assertNotIn("ardia-test-features", scope["warm_macos_lint_crates_csv"].split(","))
             unified = scope["macos_unify_crates_csv"].split(",")
             self.assertIn("ardia-app", unified)
             self.assertIn("gpui_macos", unified)
@@ -205,6 +208,22 @@ class MacosLintTest(unittest.TestCase):
         self.assertEqual(scope["macos_lint_crates_csv"], "ardia-app")
         self.assertEqual(scope["macos_crates_csv"], "ardia-app")
         self.assertEqual(scope["main_macos_lint_crates_csv"], "ardia-app,ardia-engine,ardia-hotpatch,ardia-webkit")
+        self.assertEqual(scope["warm_macos_lint_crates_csv"], scope["main_macos_lint_crates_csv"])
+
+    def test_warm_macos_lint_matches_main_cache_and_never_adds_test_features(self):
+        packages = planner.cargo_packages()
+        for path in (
+            "crates/ardia-app/src/view_mac.rs",
+            "crates/ardia-webkit/src/lib.rs",
+            "crates/ardia-engine/src/macos/view.mm",
+            "crates/ardia-hotpatch/src/lib.rs",
+        ):
+            scope = planner.plan(packages, [path], changes={path: {"macos"}})
+            self.assertTrue(scope["run_macos_lint"], path)
+            self.assertEqual(scope["warm_macos_lint_crates_csv"], scope["main_macos_lint_crates_csv"], path)
+            self.assertNotIn("ardia-test-features", scope["warm_macos_lint_crates_csv"].split(","), path)
+        empty = planner.plan(packages, ["crates/ardia-omnibox/src/lib.rs"])
+        self.assertEqual(empty["warm_macos_lint_crates_csv"], "none")
 
     def test_main_lint_scope_uses_only_current_workspace_members(self):
         del self.packages["crates/ardia-webkit"]
