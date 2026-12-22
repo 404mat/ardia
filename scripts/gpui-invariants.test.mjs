@@ -6338,3 +6338,18 @@ test("X11 pointer icons are read from disk by a worker, never inside mouse handl
   assert.match(client, /if \*current_style != style \{\s*state\.cursor_styles\.insert\(window\.x_window, style\);\s*if let Some\(cursor\) = state\.get_cursor_icon\(style\)/, "a blocked window remembers its arrow even before the shapes are loaded");
   assert.doesNotMatch(functionBody(client, "show_cursor"), /check_reply|\.reply\(|\.check\(/);
 });
+
+const writesStateUnchecked = /\bstore(?:\(\))?\s*\.\s*replace(?:_settled)?\s*\(/g;
+
+test("shipped code changes the browser state from the state it read, never over a newer one (#14053)", () => {
+  const found = [state, sync, app, ui].flatMap((dir) => rust(dir))
+    .filter((path) => !/(?:regressions|_invariants)\.rs$/.test(path))
+    .flatMap((path) => (production(read(path)).match(writesStateUnchecked) ?? []).map(() => path));
+  assert.deepEqual(found, [], "use BrowserStore::edit: replace and replace_settled drop whatever changed since the read");
+  for (const call of ["self.store.replace(next);", "c.store().replace(next);", "store\n    .replace_settled(next);"]) {
+    assert.equal(call.match(writesStateUnchecked)?.length, 1, call);
+  }
+  for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)"]) {
+    assert.equal(call.match(writesStateUnchecked), null, call);
+  }
+});
