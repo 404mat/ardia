@@ -186,6 +186,7 @@ chromium chromium-extension-tab-activation.patch linux
 chromium chromium-user-script-listener-per-profile.patch
 chromium chromium-hidden-window-navigate.patch
 chromium chromium-hosted-link-preview.patch linux
+chromium chromium-linux-dma-buf-modifier-bits.patch linux
 chromium chromium-idle-timers-off.patch mac,linux
 chromium chromium-isolated-world-trusted-events.patch linux,win
 chromium chromium-lazy-subframe-input-hook.patch linux,win
