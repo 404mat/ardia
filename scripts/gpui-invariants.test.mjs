@@ -6475,3 +6475,12 @@ test("a message in a sheet is announced to screen readers, never only drawn", ()
     .filter((path) => /\bsheet_note\(\s*(?!p\.text_secondary\))/.test(read(path)));
   assert.deepEqual(drawn, [], "use sheet_message");
 });
+
+test("the app renames the very file in which Windows' launch guard counts starts, and the guard reads a missing one as 0", () => {
+  const guard = read("scripts/windows/engine/src/ardia/win/launch_guard.cc");
+  const app = read("crates/ardia-state/src/launch_rescue/sign_out.rs");
+  const counted = guard.match(/kStartsFile\[\] = L"([^"]+)"/)?.[1];
+  assert.ok(counted, "launch_guard.cc names no file for its count");
+  assert.equal(app.match(/UNFINISHED_STARTS: &str = "([^"]+)"/)?.[1], counted);
+  assert.match(guard, /int ReadUnfinishedStarts\([^)]*\) \{\s*FILE\* file = nullptr;\s*if \(_wfopen_s\(&file, path\.c_str\(\), L"rb"\) != 0 \|\| !file\) \{\s*return 0;/);
+});
