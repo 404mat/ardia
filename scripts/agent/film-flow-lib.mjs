@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { INJECTION_ENTITLEMENTS, markAppCopyForgotten, prepareApp } from "../lib/app-copy.mjs";
 import { waitForStart } from "../lib/control-start.mjs";
+import { testCopyArgs } from "../lib/launchEnv.mjs";
 import { installedCopy } from "../lib/launchservices.mjs";
 import { appStatus, resolveSha } from "./warm-main-lib.mjs";
 
@@ -1328,11 +1329,13 @@ export function buildLaunchEnv({ dataDir, frameTapDir, extraEnv = {} }) {
   };
 }
 
+const openWith = (args) => (args.length ? ["--args", ...args] : []);
+
 export function buildOpenArgs({ appCopy, env, logPath }) {
   const restEnv = Object.entries(env)
     .filter(([key, value]) => key !== "ARDIA_BACKGROUND" && value !== undefined && value !== null)
     .flatMap(([key, value]) => ["--env", `${key}=${value}`]);
-  return ["-g", "-n", "--env", "ARDIA_BACKGROUND=1", ...restEnv, "--stdout", logPath, "--stderr", logPath, appCopy];
+  return ["-g", "-n", "--env", "ARDIA_BACKGROUND=1", ...restEnv, "--stdout", logPath, "--stderr", logPath, appCopy, ...openWith(testCopyArgs([], { env }))];
 }
 
 export function buildSessionSeed({ scenario, mode }) {
@@ -1935,19 +1938,10 @@ export function defaultDeps() {
       return start();
     },
     prepareAppCopy: (sourceApp, copyDir) => prepareApp(sourceApp, copyDir, { adhoc: true, entitlements: INJECTION_ENTITLEMENTS }),
-    launchApp: ({ appCopy, env, logPath }) => {
-      const restEnv = Object.entries(env)
-        .filter(([key, value]) => key !== "ARDIA_BACKGROUND" && value !== undefined && value !== null)
-        .flatMap(([key, value]) => ["--env", `${key}=${value}`]);
-      return new Promise((done, fail) => {
-        execFile(
-          "open",
-          ["-g", "-n", "--env", "ARDIA_BACKGROUND=1", ...restEnv, "--stdout", logPath, "--stderr", logPath, appCopy],
-          { timeout: 30_000 },
-          (error) => (error ? fail(error) : done()),
-        );
-      });
-    },
+    launchApp: ({ appCopy, env, logPath }) =>
+      new Promise((done, fail) => {
+        execFile("open", buildOpenArgs({ appCopy, env, logPath }), { timeout: 30_000 }, (error) => (error ? fail(error) : done()));
+      }),
     connectSocket: connectControlSocket,
     listPids: (appCopy) => appPids(executableOf(appCopy)),
     killPid: (pid, signal) => {
