@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
@@ -51,13 +51,31 @@ pub enum Outcome {
     Deny,
     Unshown,
     Timeout,
+    TimeoutWithoutPause,
     Left,
     Stopped,
     Full,
     Quiet,
-    QuietTimeout,
+    Replaced,
+    Unanswered { why: Unanswered, seconds_left: u32 },
     Unsaved,
     Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unanswered {
+    Timeout,
+    Replaced,
+    WindowClosed,
+}
+
+impl Unanswered {
+    pub const fn paused(self) -> Outcome {
+        Outcome::Unanswered {
+            why: self,
+            seconds_left: QUIET_AFTER_REFUSAL as u32,
+        }
+    }
 }
 
 pub fn doorbell_outcome_field(outcome: Outcome) -> Option<&'static str> {
@@ -67,21 +85,50 @@ pub fn doorbell_outcome_field(outcome: Outcome) -> Option<&'static str> {
         Outcome::Always => "cli_socket_doorbell_always",
         Outcome::Deny => "cli_socket_doorbell_deny",
         Outcome::Unshown => "cli_socket_doorbell_unshown",
-        Outcome::Timeout => "cli_socket_doorbell_timeout",
+        Outcome::Timeout | Outcome::TimeoutWithoutPause => "cli_socket_doorbell_timeout",
         Outcome::Left => "cli_socket_doorbell_left",
         Outcome::Stopped => "cli_socket_doorbell_stopped",
         Outcome::Unsaved => "cli_socket_doorbell_unsaved",
-        Outcome::Full | Outcome::Quiet | Outcome::QuietTimeout | Outcome::Off => return None,
+        Outcome::Full
+        | Outcome::Quiet
+        | Outcome::Replaced
+        | Outcome::Unanswered { .. }
+        | Outcome::Off => return None,
     })
 }
 
-pub fn refusal(outcome: Outcome) -> &'static str {
+fn unanswered(why: Unanswered, seconds_left: u32) -> String {
+    let unit = if seconds_left == 1 {
+        "second"
+    } else {
+        "seconds"
+    };
+    let wait = format!("{seconds_left} {unit}");
+    match why {
+        Unanswered::Timeout => format!(
+            "Ardia asked whether this program may control it, and nobody answered in time. Try again in {wait}, and Ardia will ask again."
+        ),
+        Unanswered::Replaced => format!(
+            "Ardia's question about this program closed before anyone answered. Try again in {wait}, and Ardia will ask again."
+        ),
+        Unanswered::WindowClosed => {
+            format!("Ardia's window closed before anyone answered. Ardia can ask again in {wait}.")
+        }
+    }
+}
+
+pub fn refusal(outcome: Outcome) -> String {
     match outcome {
+        Outcome::Timeout => return unanswered(Unanswered::Timeout, QUIET_AFTER_REFUSAL as u32),
+        Outcome::Unanswered { why, seconds_left } => return unanswered(why, seconds_left),
+        Outcome::TimeoutWithoutPause => {
+            "Ardia asked whether this program may control it, and nobody answered in time."
+        }
+        Outcome::Replaced => {
+            "Ardia's question about this program closed before anyone answered. Try again, and Ardia will ask again."
+        }
         Outcome::Deny | Outcome::Quiet => {
             "You chose Don't Allow when Ardia asked whether this program may control it."
-        }
-        Outcome::Timeout | Outcome::QuietTimeout => {
-            "Ardia asked whether this program may control it, and nobody answered in time."
         }
         Outcome::Unshown => {
             "Ardia has to ask before this program may control it, and nobody can see the question (no Ardia window is on screen, or Ardia runs in the background)."
@@ -92,6 +139,7 @@ pub fn refusal(outcome: Outcome) -> &'static str {
         Outcome::Stopped => "Control was turned off before anyone answered.",
         _ => "Ardia didn't let this program control it.",
     }
+    .to_owned()
 }
 
 pub fn refusal_line(outcome: Outcome) -> serde_json::Value {
@@ -126,6 +174,24 @@ struct Ask {
     asked_under: crate::counted::Carried,
 }
 
+fn pause_name(key: Option<&str>, process: &str) -> String {
+    key.map_or_else(|| format!("process:{process}"), str::to_owned)
+}
+
+impl Ask {
+    fn pause_name(&self) -> String {
+        pause_name(self.key.as_deref(), &self.process)
+    }
+
+    fn timed_out(&self) -> Outcome {
+        if self.key.is_some() {
+            Outcome::Timeout
+        } else {
+            Outcome::TimeoutWithoutPause
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ended {
     pub ask: u64,
@@ -148,6 +214,7 @@ pub struct Doorbell {
     asks: BTreeMap<u64, Ask>,
     waiting: HashMap<u64, u64>,
     quiet: HashMap<String, (f64, Outcome)>,
+    replaced: HashSet<String>,
     next: u64,
 }
 
@@ -161,13 +228,13 @@ impl Doorbell {
         now: f64,
     ) -> Ring {
         self.quiet.retain(|_, (until, _)| *until > now);
-        if let Some(&(_, outcome)) = key.as_ref().and_then(|key| self.quiet.get(key)) {
-            return Ring::Refused(outcome);
+        let process = token.process();
+        if let Some(&(until, ended)) = self.quiet.get(&pause_name(key.as_deref(), &process)) {
+            return Ring::Refused(still_paused(ended, (until - now).ceil() as u32));
         }
         if self.waiting.len() >= MAX_WAITING {
             return Ring::Refused(Outcome::Full);
         }
-        let process = token.process();
         if let Some(shared) = self
             .asks
             .values_mut()
@@ -221,7 +288,13 @@ impl Doorbell {
         let mut out = Vec::new();
         let answerable = matches!(
             outcome,
-            Outcome::Once | Outcome::HalfHour | Outcome::Always | Outcome::Deny | Outcome::Unshown
+            Outcome::Once
+                | Outcome::HalfHour
+                | Outcome::Always
+                | Outcome::Deny
+                | Outcome::Unshown
+                | Outcome::Replaced
+                | Outcome::Unanswered { .. }
         );
         let Some(ask) = self.asks.get(&id).cloned().filter(|_| answerable) else {
             return (false, out);
@@ -231,7 +304,7 @@ impl Doorbell {
             return (false, out);
         }
         if ask.deadline <= now {
-            out.extend(self.end(id, Outcome::Timeout, false, Grant::default()));
+            out.extend(self.end(id, ask.timed_out(), false, Grant::default()));
             self.quiet_all(ask.key.as_deref(), Outcome::Timeout, now, &mut out);
             return (false, out);
         }
@@ -243,6 +316,23 @@ impl Doorbell {
             }
             Outcome::Unshown => {
                 out.extend(self.end(id, Outcome::Unshown, false, Grant::default()));
+                return (true, out);
+            }
+            Outcome::Replaced => {
+                if self.replaced.insert(ask.pause_name()) {
+                    out.extend(self.end(id, Outcome::Replaced, false, Grant::default()));
+                } else {
+                    self.pause(
+                        ask.pause_name(),
+                        Unanswered::Replaced.paused(),
+                        now,
+                        &mut out,
+                    );
+                }
+                return (true, out);
+            }
+            Outcome::Unanswered { .. } => {
+                self.pause(ask.pause_name(), outcome, now, &mut out);
                 return (true, out);
             }
             Outcome::Once => {
@@ -317,7 +407,7 @@ impl Doorbell {
             if ask.connections.is_empty() || !alive(&ask.token) {
                 out.extend(self.end(ask.id, Outcome::Left, false, Grant::default()));
             } else if ask.deadline <= now {
-                out.extend(self.end(ask.id, Outcome::Timeout, false, Grant::default()));
+                out.extend(self.end(ask.id, ask.timed_out(), false, Grant::default()));
                 self.quiet_all(ask.key.as_deref(), Outcome::Timeout, now, &mut out);
             }
         }
@@ -336,26 +426,25 @@ impl Doorbell {
             .collect();
         self.waiting.clear();
         self.quiet.clear();
+        self.replaced.clear();
         out
     }
 
     fn quiet_all(&mut self, key: Option<&str>, outcome: Outcome, now: f64, out: &mut Vec<Ended>) {
-        let Some(key) = key else {
-            return;
-        };
-        let retry = if outcome == Outcome::Timeout {
-            Outcome::QuietTimeout
-        } else {
-            Outcome::Quiet
-        };
-        self.quiet
-            .insert(key.to_owned(), (now + QUIET_AFTER_REFUSAL, retry));
+        if let Some(key) = key {
+            self.pause(key.to_owned(), outcome, now, out);
+        }
+    }
+
+    fn pause(&mut self, name: String, outcome: Outcome, now: f64, out: &mut Vec<Ended>) {
         let same: Vec<u64> = self
             .asks
             .values()
-            .filter(|a| a.key.as_deref() == Some(key))
+            .filter(|a| a.pause_name() == name)
             .map(|a| a.id)
             .collect();
+        self.quiet
+            .insert(name, (now + QUIET_AFTER_REFUSAL, outcome));
         for id in same {
             out.extend(self.end(id, outcome, false, Grant::default()));
         }
@@ -363,6 +452,12 @@ impl Doorbell {
 
     fn end(&mut self, id: u64, outcome: Outcome, admit: bool, grant: Grant) -> Option<Ended> {
         let ask = self.asks.remove(&id)?;
+        if !matches!(
+            outcome,
+            Outcome::Replaced | Outcome::Left | Outcome::Unshown
+        ) {
+            self.replaced.remove(&ask.pause_name());
+        }
         let counted_under = if ends_by_itself(outcome) {
             ask.asked_under.clone()
         } else {
@@ -384,8 +479,27 @@ impl Doorbell {
     }
 }
 
+fn still_paused(ended: Outcome, seconds_left: u32) -> Outcome {
+    match ended {
+        Outcome::Timeout => Outcome::Unanswered {
+            why: Unanswered::Timeout,
+            seconds_left,
+        },
+        Outcome::Unanswered { why, .. } => Outcome::Unanswered { why, seconds_left },
+        _ => Outcome::Quiet,
+    }
+}
+
 fn ends_by_itself(outcome: Outcome) -> bool {
-    matches!(outcome, Outcome::Timeout | Outcome::Left | Outcome::Unshown)
+    matches!(
+        outcome,
+        Outcome::Timeout
+            | Outcome::TimeoutWithoutPause
+            | Outcome::Left
+            | Outcome::Unshown
+            | Outcome::Replaced
+            | Outcome::Unanswered { .. }
+    )
 }
 
 pub enum Admission {
