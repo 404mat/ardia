@@ -41,6 +41,7 @@ mod library;
 mod listed_icons;
 mod logging;
 mod omnibox;
+mod ranked_tabs;
 mod remote;
 mod remote_suggestions;
 mod site_searches;

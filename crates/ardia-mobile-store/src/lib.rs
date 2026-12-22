@@ -245,6 +245,12 @@ impl Store {
         f(&self.tabs.read())
     }
 
+    #[cfg(feature = "lock-probe")]
+    #[must_use]
+    pub fn tabs_are_locked(&self) -> bool {
+        self.tabs.is_locked()
+    }
+
     #[must_use]
     pub fn database(&self) -> &Database {
         &self.db
