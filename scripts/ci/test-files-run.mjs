@@ -242,17 +242,24 @@ function readShell(shell, block, start) {
   finish();
 }
 
-const commandsIn = perText((shell) => {
+const commandsFrom = (shell, dir) => {
   const block = [];
-  readShell(shell, block, ".");
+  readShell(shell, block, dir);
   block.forEach((entry, at) => Object.assign(entry, { shell, at }));
   return block;
-});
+};
+const commandsIn = perText((shell) => commandsFrom(shell, "."));
 
 const words = perText((command) => command.match(/[^\s'"`(){}<>=,]+/g) ?? []);
 const nodeNames = perText((text) => [...new Set(text.match(NODE_NAMES) ?? [])]);
 const startsNodeTests = perText((text) => /["']node["'][\s\S]*["']--test["']/.test(text));
-const startedByNode = perText((text) => [...text.matchAll(/["'](?:bash|sh|python3)["'],\s*\[[^\]]*/g)].flatMap(([call]) => [...call.matchAll(/["']([^"'\s]+)["']/g)].map(([, word]) => word)));
+const NOT_THE_FILE = { bash: /^-\w*[nc]/, sh: /^-\w*[nc]/, python3: /^-[mc]/ };
+const startedByNode = perText((text) => [...text.matchAll(/["'](bash|sh|python3)["'],\s*\[([^\]]*)/g)].flatMap(([, program, list]) => {
+  const args = (list.match(/(?:[^,(]|\([^)]*\))+/g) ?? []).map((arg) => arg.trim());
+  const file = args.findIndex((arg) => !/^["']-/.test(arg));
+  if (file < 0 || args.slice(0, file).some((arg) => NOT_THE_FILE[program].test(arg.slice(1)))) return [];
+  return [...args[file].matchAll(/["']([^"'\s]+)["']/g)].map(([, word]) => word);
+}));
 const nativeNames = perText((text) => [...new Set(text.match(NATIVE_NAMES) ?? [])]);
 const startsCompiler = perText((text) => STARTS_A_PROCESS.test(text) && NAMES_A_COMPILER.test(text));
 const importedModules = perText((text) => [...text.matchAll(/^\s*(?:from|import)\s+(\w+)/gm)].map(([, module]) => module));
@@ -285,11 +292,19 @@ function dropsItsCommand({ command, shell }) {
   return Boolean(wrapper) && !wrapperBody(shell, wrapper).some((inner) => /^\s*"\$@"/.test(inner.command));
 }
 
+const TAKES_A_VALUE = /^(?:--import|--require|-r|--loader|--experimental-loader|--env-file|--env-file-if-exists|--conditions|-C|--input-type|--test-concurrency|--test-timeout|--test-shard|--test-reporter|--test-reporter-destination|--test-global-setup)$/;
+
+function nodeFiles(args) {
+  let at = 0;
+  while (args[at]?.startsWith("-")) at += TAKES_A_VALUE.test(args[at]) ? 2 : 1;
+  if (args.slice(0, at).includes("--test")) return args.slice(at).filter((arg) => !arg.startsWith("-"));
+  return at === 0 && args.length === 1 ? args : [];
+}
+
 function nodeTestsRunBy(entry, tests) {
   const args = entry.command.match(NODE)?.[1].trim().split(/\s+/).map((word) => word.replace(/["']/g, ""));
   if (!args || dropsItsCommand(entry) || args.some((arg) => /^--test-(?:name-pattern|skip-pattern|only)\b/.test(arg))) return [];
-  const listed = args.includes("--test") ? args.filter((arg) => !arg.startsWith("-")) : args.length === 1 ? args : [];
-  const globs = listed.map((word) => globToRegExp(posix.join(entry.dir, word)));
+  const globs = nodeFiles(args).map((word) => globToRegExp(posix.join(entry.dir, word)));
   return tests.filter((path) => globs.some((glob) => glob.test(path)));
 }
 
@@ -371,7 +386,7 @@ function scriptRunBy({ command, dir }, files) {
 }
 
 const pullRequestsStart = (yaml) => {
-  const on = yaml.match(/^on:.*\n(?:[ \t].*\n|\n)*/m)?.[0];
+  const on = yaml.match(/^(?:on|"on"|'on'):.*\n(?:[ \t].*\n|\n)*/m)?.[0];
   return !on || /\bpull_request/.test(on);
 };
 
@@ -381,13 +396,15 @@ const reachedCommands = (repo) => {
   const commands = usedActions(repo, workflows).flatMap((path) => runBlocks(read(path)).flatMap(commandsIn));
   const scripts = new Set();
   const packageScripts = new Set();
+  const isFolder = (dir) => [...files].some((path) => path.startsWith(`${dir}/`));
   for (const entry of commands) {
     commands.push(...packageCommands(entry, repo, packageScripts));
     const path = scriptRunBy(entry, files);
-    if (!path || scripts.has(path) || (posix.extname(path) && !path.endsWith(".sh"))) continue;
+    const dir = path && entry.dir !== "." && isFolder(entry.dir) ? entry.dir : ".";
+    if (!path || scripts.has(`${dir} ${path}`) || (posix.extname(path) && !path.endsWith(".sh"))) continue;
     if (!path.endsWith(".sh") && !/^#!.*\b(?:ba|z)?sh\b/.test(read(path))) continue;
-    scripts.add(path);
-    commands.push(...commandsIn(read(path)));
+    scripts.add(`${dir} ${path}`);
+    commands.push(...commandsFrom(read(path), dir));
   }
   return commands;
 };

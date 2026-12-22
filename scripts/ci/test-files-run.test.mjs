@@ -162,21 +162,37 @@ test("a Node or shell test runs only when a pull request reaches a command that 
   const shell = "apps/tool/thing.test.sh";
   const manifest = JSON.stringify({ scripts: { test: "node --test 'test/*.test.ts'" } });
   const unrun = (workflow, more = {}) => testFilesNothingRuns(fixture({ [node]: "", "apps/tool/package.json": manifest, ...more, ".github/workflows/a.yml": workflow }));
-  for (const run of [`node --no-warnings --test ${node}`, `node ${node}`, 'node --test "apps/**/*.test.ts"', "cd apps/tool && node --import tsx --test test/*.test.ts", "pnpm -C apps/tool test", "|\n          cd apps/tool\n          pnpm run test"]) {
+  for (const run of [`node --no-warnings --test ${node}`, `node ${node}`, 'node --test "apps/**/*.test.ts"', "cd apps/tool && node --import tsx --test test/*.test.ts", `node --test --test-reporter spec ${node}`, "pnpm -C apps/tool test", "|\n          cd apps/tool\n          pnpm run test"]) {
     assert.deepEqual(unrun(step(run)), [], run);
   }
-  for (const run of [`node --check ${node}`, `echo node --test ${node}`, `node --test --test-name-pattern=one ${node}`, "node --test 'apps/*.test.ts'", "pnpm -C apps/tool install", "pnpm test", `cat ${node}`]) {
+  for (const run of [`node --check ${node}`, `echo node --test ${node}`, `node --test --test-name-pattern=one ${node}`, "node --test 'apps/*.test.ts'", "pnpm -C apps/tool install", "pnpm test", `cat ${node}`, `node runner.mjs --test ${node}`, `node --import tsx runner.mjs --test ${node}`]) {
     assert.deepEqual(unrun(step(run)), [node], run);
   }
   const inFolder = "jobs:\n  a:\n    steps:\n      - run: pnpm test\n        working-directory: apps/tool\n";
   assert.deepEqual(unrun(inFolder), []);
   assert.deepEqual(unrun(inFolder.replace("        working", "      - working")), [node], "another step's folder doesn't count");
   for (const on of ["on:\n  push:\n    branches: [main]\n", "on:\n  schedule:\n    - cron: 0 0 * * *\n", "on: workflow_dispatch\n"]) assert.deepEqual(unrun(on + inFolder), [node], on);
-  for (const on of ["on: [push, pull_request]\n", "on:\n  pull_request:\n  push:\n"]) assert.deepEqual(unrun(on + inFolder), [], on);
+  for (const on of ["'on': push\n", '"on": workflow_dispatch\n']) assert.deepEqual(unrun(on + inFolder), [node], on);
+  for (const on of ["'on': pull_request\n", '"on":\n  pull_request:\n', "on: [push, pull_request]\n", "on:\n  pull_request:\n  push:\n"]) assert.deepEqual(unrun(on + inFolder), [], on);
   assert.deepEqual(unrun(step(shell), { [shell]: "" }), [node]);
   assert.deepEqual(unrun(step(`bash -n ${shell}`), { [shell]: "" }), [node, shell]);
   assert.deepEqual(unrun(step(`node ${node}`), { [shell]: "", [node]: `spawnSync("bash", ["${shell}"])` }), []);
   assert.deepEqual(unrun(step(`node ${node}`), { [shell]: "", [node]: `readFileSync("${shell}")` }), [shell]);
+  for (const args of [`"-eu", "${shell}", "one"`, `"${shell}", "-n"`, `"-e", join(root, "${shell}"), "one"`]) assert.deepEqual(unrun(step(`node ${node}`), { [shell]: "", [node]: `spawnSync("bash", [${args}])` }), [], args);
+  for (const args of [`"-n", "${shell}"`, `"-c", "${shell}"`, `"other.sh", "${shell}"`, `script, "${shell}"`, `join(root, "other.sh"), "${shell}"`]) assert.deepEqual(unrun(step(`node ${node}`), { [shell]: "", [node]: `spawnSync("bash", [${args}])` }), [shell], args);
+});
+
+test("a script's commands start in the folder it was called from", () => {
+  const node = "apps/tool/test/thing.test.ts";
+  const unrun = (run, script, dir = "apps/tool") =>
+    testFilesNothingRuns(fixture({ [node]: "", "apps/tool/check.sh": script, "apps/tool/outer.sh": "bash check.sh\n", ".github/workflows/a.yml": `jobs:\n  a:\n    steps:\n      - run: ${run}\n        working-directory: ${dir}\n` }));
+  const tests = 'node --test "test/*.test.ts"\n';
+  assert.deepEqual(unrun("bash check.sh", tests), []);
+  assert.deepEqual(unrun("bash outer.sh", tests), []);
+  assert.deepEqual(unrun("bash tool/check.sh", tests, "apps"), [node], "it was called from apps");
+  assert.deepEqual(unrun("bash check.sh", `cd "$root"\n${tests}`), [node], "the script went to the root first");
+  assert.deepEqual(unrun("bash check.sh", `cd "$root"\nnode --test ${node}\n`), []);
+  assert.deepEqual(unrun("bash check.sh", "cd test\nbash ../check.sh\n"), [node], "a script that calls itself ends");
 });
 
 test("a test runs through a script only while a workflow reaches that script", () => {
