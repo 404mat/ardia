@@ -196,6 +196,7 @@ pub(crate) fn start_for(coordinator: &std::sync::Arc<crate::coordinator::AppCoor
     });
     let scratch = coordinator.config.scratch;
     let background = coordinator.config.background;
+    note_test_copy(scratch);
     coordinator.after_first_windows(move |coordinator| {
         platform::after_launch(coordinator);
         apply_test_pending_update(scratch);
@@ -336,7 +337,7 @@ impl Updater {
     pub(crate) fn feed_override() -> Option<String> {
         std::env::var("ARDIA_UPDATE_FEED")
             .ok()
-            .filter(|feed| !feed.is_empty())
+            .filter(|feed| runs_as_test_copy() && is_safe_feed(feed))
     }
 
     fn configured_by_bundle(&self) -> bool {
