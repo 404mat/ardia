@@ -2187,6 +2187,7 @@
  "The first rule that matches a link decides where it opens. Drag to reorder.": "链接将在首条匹配规则指定的位置打开。拖移以重新排序。",
  "The first space goes into your selected profile and the others become new profiles. If Personal is your only profile and you haven't changed it, it takes the first space's name, emoji and color instead.": "第一个空间会并入选中的个人资料，其余空间会分别创建为新的个人资料。如果你只有一个未修改的“个人”资料，它会采用第一个空间的名称、表情符号和颜色。",
  "The group these links join.": "这些链接会加入的标签页组。",
+ "The name can't contain a card number.": "姓名中不能包含卡号。",
  "The old page stays up until the other engine draws it, up to 3 seconds.": "在另一引擎绘制出网页前保留旧画面，最多保留 3 秒。",
  "The recording couldn't be saved.": "无法保存录制内容。",
  "The room between the page and the window. Change it any time in Settings › Appearance.": "调整网页与窗口之间的留白。随时在“设置 › 外观”中更改。",
