@@ -366,7 +366,10 @@ test("a PR waiting to land needs a merge check that really ran on its head", () 
   const skipped = mergeCheck({ id: 80, suiteId: 80, conclusion: "SKIPPED" });
   for (const checks of [[], [skipped], [older, skipped], [{ ...mergeCheck(), app: "someone-else" }], [run(gate.MERGE_CHECK.workflow, "gate")]]) {
     assert.equal(verdict(...checks).state, "pending");
-    assert.match(verdict(...checks).reasons.join("\n"), /Merge check hasn't tested this head/);
+    const reason = verdict(...checks).reasons.join("\n");
+    assert.match(reason, /Merge check hasn't tested this head/);
+    assert.match(reason, /update the branch from `main` or push a new commit/);
+    assert.doesNotMatch(reason, /remove `land` and add it again/);
   }
   assert.deepEqual([verdict(older).state, verdict(mergeCheck({ status: "IN_PROGRESS", conclusion: "" })).state, verdict(older, mergeCheck({ id: 90, suiteId: 90 })).state], ["failure", "pending", "success"]);
   assert.doesNotMatch(evalGate({ contexts: others, optedIn: false }).reasons.join("\n"), /Merge check/);
