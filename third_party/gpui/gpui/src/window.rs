@@ -14107,6 +14107,7 @@ mod tests {
     enum Typing {
         PlatformKeys,
         InputMethodText,
+        MenuCommands,
     }
 
     fn type_for(
@@ -14117,7 +14118,7 @@ mod tests {
         keys: u32,
     ) {
         let mut text = match typing {
-            Typing::PlatformKeys => None,
+            Typing::PlatformKeys | Typing::MenuCommands => None,
             Typing::InputMethodText => Some(
                 cx.update_window(window, |_, window, cx| {
                     crate::PlatformInputHandler::new(window.to_async(cx), Box::new(TextTarget))
@@ -14129,6 +14130,9 @@ mod tests {
             cx.executor().advance_clock(Duration::from_millis(16));
             match &mut text {
                 Some(handler) => handler.replace_text_in_range(None, "a"),
+                None if matches!(typing, Typing::MenuCommands) => {
+                    cx.update(|cx| cx.dispatch_menu_action(&crate::NoAction));
+                }
                 None => {
                     platform_window
                         .simulate_dispatch(PlatformInput::KeyDown(KeyDownEvent {
@@ -14240,6 +14244,40 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         given_up_presents_recover(cx, Typing::PlatformKeys);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_frame_requests_are_swallowed_recovers_once_menu_commands_keep_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        swallowed_requests_recover(cx, Typing::MenuCommands);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_presents_were_given_up_recovers_once_menu_commands_keep_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        given_up_presents_recover(cx, Typing::MenuCommands);
+    }
+
+    #[gpui::test]
+    fn an_idle_window_stays_idle_while_menu_commands_arrive(cx: &mut TestAppContext) {
+        let (window, mut platform_window) = stall_test_window(cx);
+        type_for(cx, window, &mut platform_window, Typing::MenuCommands, 200);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            0,
+            "nothing was restarted"
+        );
+        assert!(
+            !platform_window.frame_scheduled(),
+            "nothing asked for a frame"
+        );
+        assert_eq!(platform_window.take_presents(), 0, "nothing was presented");
+        cx.update_window(window, |_, window, _| {
+            assert!(!window.invalidator.is_dirty(), "nothing was dirtied");
+        })
+        .expect("inspect the window");
     }
 
     #[gpui::test]

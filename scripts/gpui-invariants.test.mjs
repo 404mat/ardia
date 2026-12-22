@@ -182,6 +182,11 @@ test("every way input reaches a GPUI window runs the frame-stall recovery once i
   const platform = production(read(`${gpui}/platform.rs`));
   const handler = platform.slice(platform.indexOf("impl PlatformInputHandler {"));
   const methods = rustFns(handler.slice(0, handler.indexOf("\n}\n")));
+  const menu = production(read(`${gpui}/platform/app_menu.rs`));
+  assert.match(menu, /on_app_menu_action[\s\S]*?\.dispatch_menu_action\(/, "a menu command never reaches the window as input, so it dispatches through dispatch_menu_action");
+  assert.doesNotMatch(menu, /on_app_menu_action[\s\S]*?\.dispatch_action\(/, "a menu command that dispatches with dispatch_action skips recover_stalled_frames");
+  const app = rustFns(production(read(`${gpui}/app.rs`))).find((fn) => fn.name === "dispatch_menu_action")?.body ?? "";
+  assert.match(app, /\.dispatch_action\([\s\S]*\brecover_stalled_frames\s*\(/, "dispatch_menu_action checks every window for a stalled frame after the command");
   for (const name of ["replace_text_in_range", "replace_and_mark_text_in_range", "unmark_text", "paste"]) {
     const method = methods.find((fn) => fn.name === name);
     assert.ok(method, `PlatformInputHandler::${name}`);

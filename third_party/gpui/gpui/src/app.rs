@@ -3554,6 +3554,13 @@ impl App {
         self.platform.update_jump_list(menus, entries)
     }
 
+    pub(crate) fn dispatch_menu_action(&mut self, action: &dyn Action) {
+        self.dispatch_action(action);
+        for window in self.windows() {
+            let _ = window.update(self, |_, window, cx| window.recover_stalled_frames(cx));
+        }
+    }
+
     /// Dispatch an action to the currently active window or global action handler
     /// See [`crate::Action`] for more information on how actions work
     pub fn dispatch_action(&mut self, action: &dyn Action) {
