@@ -130,8 +130,23 @@ export function affectedSuites(changed, root = REPO) {
 
 export function ciJobs(suites) {
   const jobs = new Map();
-  for (const { name, batch = name } of suites) jobs.set(batch, [...(jobs.get(batch) ?? []), name]);
-  return [...jobs].map(([name, names]) => ({ name, suites: names.join(" ") }));
+  for (const suite of suites) {
+    const batch = suite.batch ?? suite.name;
+    const entry = jobs.get(batch) ?? { name: batch, names: [], targetCache: null };
+    entry.names.push(suite.name);
+    if (suite.targetCache) {
+      if (entry.targetCache && entry.targetCache !== suite.targetCache) {
+        throw new Error(`Kani batch ${batch} mixes targetCache ${entry.targetCache} and ${suite.targetCache}`);
+      }
+      entry.targetCache = suite.targetCache;
+    }
+    jobs.set(batch, entry);
+  }
+  return [...jobs.values()].map(({ name, names, targetCache }) => ({
+    name,
+    suites: names.join(" "),
+    ...(targetCache ? { target_cache: targetCache, save_target_cache: name === targetCache } : {}),
+  }));
 }
 
 export function kaniCommand(suite, { harness, exact, targetDir = suite.targetDir ?? `target/kani/${suite.name}` } = {}) {

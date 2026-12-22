@@ -249,21 +249,37 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   const kaniCache = proveSteps.find((step) => step.id === "kani-cache");
   assert.equal(kaniCache.with.key, "kani-tool-v1-Linux-X64-${{ env.KANI_VERSION }}");
   const targetCache = proveSteps.find((step) => step.id === "target-cache");
-  assert.equal(targetCache.with.path, "target/kani/state");
-  assert.equal(targetCache.if, "matrix.job.name == 'state' || matrix.job.name == 'state-windows'");
-  const targetSave = proveSteps.find((step) => String(step.uses).startsWith("actions/cache/save@") && step.with?.path === "target/kani/state");
-  assert.ok(targetSave, "state job saves the shared target/kani/state cache on main");
-  assert.match(String(targetSave.if), /matrix\.job\.name == 'state'/);
+  assert.equal(targetCache.with.path, "target/kani/${{ matrix.job.target_cache }}");
+  assert.equal(targetCache.if, "matrix.job.target_cache != ''");
+  const targetSave = proveSteps.find((step) => String(step.uses).startsWith("actions/cache/save@") && step.with?.path === "target/kani/${{ matrix.job.target_cache }}");
+  assert.ok(targetSave, "configured suites save their lean target cache on main");
+  assert.match(String(targetSave.if), /matrix\.job\.save_target_cache/);
   assert.match(String(targetSave.if), /github\.ref == 'refs\/heads\/main'/);
   const install = proveSteps.find((step) => step.name === "Install Kani");
   assert.equal(install.if, "steps.kani-cache.outputs.cache-hit != 'true'");
-  const stateSuite = readRegistry().suites.find((suite) => suite.name === "state");
-  const stateWindowsSuite = readRegistry().suites.find((suite) => suite.name === "state-windows");
+  const suites = readRegistry().suites;
   const targetArg = (suite) => {
     const { args } = kaniCommand(suite);
     return args[args.indexOf("--target-dir") + 1];
   };
+  const stateSuite = suites.find((suite) => suite.name === "state");
+  const stateWindowsSuite = suites.find((suite) => suite.name === "state-windows");
   assert.equal(targetArg(stateWindowsSuite), targetArg(stateSuite));
+  const jobsByName = new Map(ciJobs(suites).map((job) => [job.name, job]));
+  assert.equal(jobsByName.get("state").target_cache, "state");
+  assert.equal(jobsByName.get("state").save_target_cache, true);
+  assert.equal(jobsByName.get("state-windows").target_cache, "state");
+  assert.equal(jobsByName.get("state-windows").save_target_cache, false);
+  assert.equal(jobsByName.get("sync-adapters").target_cache, "sync-adapters");
+  assert.equal(jobsByName.get("sync-adapters").save_target_cache, true);
+  assert.equal(jobsByName.get("webkit").target_cache, "webkit");
+  assert.equal(jobsByName.get("webkit").save_target_cache, true);
+  assert.throws(() => ciJobs([{ name: "a", batch: "x", targetCache: "one" }, { name: "b", batch: "x", targetCache: "two" }]), /mixes targetCache/);
+  const cachesWorkflow = readFileSync(join(REPO, ".github/workflows/caches.yml"), "utf8");
+  for (const suite of suites.filter((entry) => entry.targetCache)) {
+    assert.equal(targetArg(suite), `target/kani/${suite.targetCache}`, `${suite.name} targetDir matches targetCache`);
+    assert.ok(cachesWorkflow.includes(`--newest-only kani-target-v1-Linux-X64-${suite.targetCache}-`), `caches.yml retains ${suite.targetCache}`);
+  }
 });
 
 test("each suite builds one command, and only its own scope", () => {

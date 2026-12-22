@@ -528,6 +528,8 @@ function expandKeyTemplate(template, ctx, depth = 0) {
   } else if (/^matrix\.([A-Za-z0-9_]+)$/.test(expr)) {
     const values = matrixValuesOf(ctx.job, expr.slice(7));
     choices = values.length ? values : ["X"];
+  } else if (ctx.matrixValues && Object.hasOwn(ctx.matrixValues, expr)) {
+    choices = ctx.matrixValues[expr];
   } else if (expr.includes("||")) {
     const parts = expr.split("||").map((part) => part.split("&&").pop().trim());
     const expanded = [];
@@ -567,7 +569,7 @@ function resolveSaveTemplates(step, steps, jobId) {
   return [raw];
 }
 
-function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes) {
+function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes, workflowMatrixValues = {}) {
   const isCovered = (key) => coveredPrefixes.some((prefix) => matchesPrefix(key, prefix));
   const problems = [];
   for (const [name, doc] of Object.entries(workflows)) {
@@ -577,6 +579,7 @@ function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes) {
       if (!githubLabels.length) continue;
       const steps = Array.isArray(job.steps) ? job.steps : [];
       const mergedEnv = { ...(doc.env && typeof doc.env === "object" ? doc.env : {}), ...(job.env && typeof job.env === "object" ? job.env : {}) };
+      const matrixValues = workflowMatrixValues[name];
       for (const step of steps) {
         const uses = typeof (step && step.uses) === "string" ? step.uses.trim() : "";
         if (/^actions\/setup-node@/i.test(uses) && step.with && step.with.cache) {
@@ -588,7 +591,7 @@ function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes) {
           const prefix = rustEnv && rustEnv.with && rustEnv.with.cache_prefix ? String(rustEnv.with.cache_prefix) : "";
           if (prefix) {
             for (const label of githubLabels) {
-              const ctx = { ...runnerContextOf(label), env: mergedEnv, job };
+              const ctx = { ...runnerContextOf(label), env: mergedEnv, job, matrixValues };
               for (const key of expandKeyTemplate(`${prefix}-X`, ctx)) {
                 if (!isCovered(key)) problems.push(`${name} :: ${jobId} (${label}): ${key} is not covered by caches.yml`);
               }
@@ -599,7 +602,7 @@ function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes) {
         if (!/^actions\/cache(?:\/save)?@/i.test(uses)) continue;
         const templates = resolveSaveTemplates(step, steps, jobId);
         for (const label of githubLabels) {
-          const ctx = { ...runnerContextOf(label), env: { ...mergedEnv, ...(step.env && typeof step.env === "object" ? step.env : {}) }, job };
+          const ctx = { ...runnerContextOf(label), env: { ...mergedEnv, ...(step.env && typeof step.env === "object" ? step.env : {}) }, job, matrixValues };
           for (const template of templates) {
             for (const key of expandKeyTemplate(template, ctx)) {
               if (!isCovered(key)) problems.push(`${name} :: ${jobId} (${label}): ${key} is not covered by caches.yml`);
@@ -653,7 +656,9 @@ test("every GitHub-hosted actions/cache save across workflows and actions is cov
     const file = join(actionsDir, dir, "action.yml");
     if (existsSync(file)) actions[dir] = YAML.parse(readFileSync(file, "utf8"));
   }
-  assert.deepEqual(uncoveredGithubCacheSaves(workflows, actions, covered), []);
+  const kaniRegistry = JSON.parse(readFileSync(join(REPO, "scripts/ci/kani-suites.json"), "utf8"));
+  const kaniTargetCaches = [...new Set(kaniRegistry.suites.map((suite) => suite.targetCache).filter(Boolean))];
+  assert.deepEqual(uncoveredGithubCacheSaves(workflows, actions, covered, { "kani.yml": { "matrix.job.target_cache": kaniTargetCaches } }), []);
   const synthetic = {
     "ci.yml": {
       jobs: {

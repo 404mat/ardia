@@ -165,6 +165,8 @@ jobs:
           --main-only kani-target-v1-
           --prefer-main kani-target-v1-
           --newest-only kani-target-v1-Linux-X64-state-
+          --newest-only kani-target-v1-Linux-X64-sync-adapters-
+          --newest-only kani-target-v1-Linux-X64-webkit-
           --prefer-main pdd-kit-verus-v1-Linux-X64-
           --newest-only pdd-kit-verus-v1-Linux-X64-
           --prefer-main verus-cargo-v1-Linux-X64-
