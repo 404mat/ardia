@@ -195,6 +195,7 @@ chromium chromium-selector-token-collector-fast-path.patch
 chromium chromium-html-fastpath-character-references.patch
 chromium chromium-viz-compositor-hang-watchdog.patch
 chromium chromium-regexp-interpreter-fallback.patch
+chromium chromium-console-flood-limit.patch
 
 layer engine/chromium
 layer engine/ardiacore mac
