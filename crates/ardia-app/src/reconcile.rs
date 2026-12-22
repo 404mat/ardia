@@ -6459,6 +6459,65 @@ mod tests {
     }
 
     #[test]
+    fn a_clicked_new_tab_link_peeks_on_windows_only_when_the_engine_saw_the_click() {
+        const ELSEWHERE: &str = "https://elsewhere.example/";
+        for (opens_in, pinned, clicked, peeks) in [
+            ("peek", false, true, true),
+            ("tab", true, true, true),
+            ("tab", false, true, false),
+            ("peek", true, false, false),
+        ] {
+            let case = format!("opens in {opens_in}, pinned {pinned}, clicked {clicked}");
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let h = SlotApp::build(EngineBackend::Windows, false);
+            h.slots(Vec::new());
+            h.app
+                .dispatch_action(ardia_state::Action::UpdateSettings {
+                    patch: ardia_state::settings::SettingsPatch::new()
+                        .set("newTabLinksOpenIn", opens_in),
+                    from_sync: false,
+                })
+                .expect("the setting is saved");
+            if pinned {
+                h.app
+                    .dispatch_action(ardia_state::Action::SetPin {
+                        tab: h.tab.clone(),
+                        pin: Some(ardia_state::model::TabPin::Row),
+                    })
+                    .expect("the tab is pinned");
+            }
+            let page = h.calls_of("tab.create")[0]["key"]
+                .as_str()
+                .expect("the first tab has a key")
+                .to_owned();
+            let peek = |h: &SlotApp| {
+                let state = h.app.store().snapshot();
+                state
+                    .shown_peek(h.window.as_str())
+                    .and_then(|peek| peek.source_tab_id.clone())
+            };
+            let listed = |h: &SlotApp| {
+                let state = h.app.store().snapshot();
+                state
+                    .window(h.window.as_str())
+                    .map_or(0, |window| window.tab_ids.len())
+            };
+            let before = listed(&h);
+            crate::peek_links::note_mouse_up(0, Instant::now());
+            h.engine_sends(
+                "tab.opened",
+                json!({
+                    "adopt": "ardiacore:81", "url": ELSEWHERE, "foreground": true,
+                    "window": false, "profile": "", "opener": page, "parent": "0",
+                    "fromClick": clicked
+                }),
+            );
+            h.wait_until(|h| peek(h).is_some() || listed(h) > before);
+            assert_eq!(peek(&h), peeks.then(|| h.tab.clone()), "{case}");
+        }
+    }
+
+    #[test]
     fn a_tab_chromium_opens_on_its_own_joins_ardias_tabs_on_linux() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let h = SlotApp::build(EngineBackend::Linux, false);
