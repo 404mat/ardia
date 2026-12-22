@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -21,12 +21,34 @@ test("readers queued behind other watched runs wait for their turn instead of gi
   assert.deepEqual(await Promise.all(waits), ids.map(() => 0), "every queued reader got its answer, none gave up with 2");
 });
 
+test("a reader goes on when the poller drops its finished run while it is being marked as watched", (t) => {
+  const { env, dir } = fixture(t);
+  const marking = `import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("ci_status", sys.argv[1])
+script = importlib.util.module_from_spec(importlib.util.spec_from_loader("ci_status", loader))
+loader.exec_module(script)
+set_time = os.utime
+def after_the_poller_dropped_it(target, times=None):
+    os.unlink(sys.argv[2])
+    set_time(target, times)
+os.utime = after_the_poller_dropped_it
+script.touch(sys.argv[2])`;
+  const marked = spawnSync("python3", ["-c", marking, ciStatus, join(dir, "watch", "run-301")], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(marked.status, 0, marked.stderr);
+});
+
+test("an error in the script answers 2, never the 1 of a run that failed", (t) => {
+  const { dir, run } = fixture(t);
+  const broken = run(["--run", "301", "--wait"], { AC_CI_CACHE: join(dir, "graphql.json") });
+  assert.equal(broken.status, 2, broken.stderr);
+  assert.match(broken.stderr, /NotADirectoryError/);
+});
+
 test("one --deadline covers the first read too", (t) => {
-  const { run } = fixture(t);
-  const started = Date.now();
-  const late = run(["--wait", "7", "--until", "green", "--deadline", "0.5"], { FAKE_GH_SLOW: "3" });
+  const { env, run } = fixture(t);
+  const late = run(["--wait", "7", "--until", "green", "--deadline", "0.5"], { FAKE_GH_SLOW: "20" });
   assert.equal(late.status, 124, late.stderr);
-  assert.ok(Date.now() - started < 5000, `returned after ${Date.now() - started} ms`);
+  assert.equal(existsSync(join(cacheOf(env), "status.json")), false, "it waited for the first read to finish");
 });
 
 test("a run is read from the cache, and an older one is fetched once it's watched", (t) => {

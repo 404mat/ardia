@@ -37,7 +37,7 @@ plus three completed polls while the poller keeps writing.
 
 Exits: 0 when the PR or run is found (or the wait is met); 1 when a wait ends the other way (red while waiting for
 green, a run that didn't succeed); 2 when the cache can't answer (gh not signed in here, GitHub unreachable, a record
-older than three polls, a pull request number GitHub doesn't know, a wait whose record goes unrefreshed as above, such as under a poller left running from older
+older than three polls, an error in this script, a pull request number GitHub doesn't know, a wait whose record goes unrefreshed as above, such as under a poller left running from older
 code, or a plain read while the API it needs is spent); 124 at the deadline.
 """
 import argparse
@@ -49,6 +49,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 
 CACHE_ROOT = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
 with open(os.path.abspath(__file__), "rb") as own_source:
@@ -132,8 +133,8 @@ def graphql(text):
 
 def touch(path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a"):
-        os.utime(path, None)
+    with open(path, "a") as file:
+        os.utime(file.fileno(), None)
 
 
 def watched(paths, kind):
@@ -657,4 +658,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    except Exception:
+        traceback.print_exc()
+        code = 2
+    sys.exit(code)
