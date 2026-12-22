@@ -938,7 +938,7 @@ so its `chromium` may lag the others until a Windows engine is built from the ne
 to match the `[chromium] version` in `scripts/windows/engine/helium-pins.ini` at its own `source` commit; `--check`
 reads that commit with `git show` and only warns when the clone doesn't have it.
 
-The Upstream pins workflow (`.github/workflows/upstream.yml`) runs every Monday and compares the pins with the latest
+The Upstream pins workflow (`.github/workflows/upstream.yml`) runs every day and compares the pins with the latest
 published releases of helium-chromium, helium-macos, helium-linux and helium-windows and with `chromium_version.txt` at
 the newest helium-chromium release, with Chromium stable from chromiumdash as context. The published Windows engine
 gets its own line: the helium-windows that `helium-pins.ini` pins at `prebuilt.json`'s `source` commit, held to the
