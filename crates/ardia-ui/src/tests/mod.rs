@@ -188,6 +188,7 @@ mod split_pane_replace;
 mod split_toggle;
 mod split_unsplit_origins;
 mod split_zero_frame;
+mod split_zoom_bubble;
 mod stationary_dock;
 mod stationary_strip;
 mod stepped_folders;

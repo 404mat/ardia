@@ -5791,7 +5791,7 @@ impl BrowserWindowView {
         }
         self.sync_toolbar_field_hover(toolbar_address_visible, &shown_tabs, window, cx);
         let report_sheet = self.report_sheet(window, cx);
-        self.ui.zoom_bubble = self.site.zoom_bubble();
+        self.note_zoom_owner();
         self.ui.note_window(window);
         let ui = &self.ui;
         let kept = self.sidebar_state.clone();
@@ -5900,7 +5900,7 @@ impl BrowserWindowView {
         let site_panels = crate::popovers::closing::site_panels(
             self.window_id.as_str(),
             presentation.gpui,
-            active.as_ref().map(|tab| &tab.id),
+            self.panel_owner(presentation.gpui, active_id.as_ref()),
             presentation.gpui.and_then(site_anchor),
             self.site
                 .panel_animation(presentation.gpui, presentation.immediate),
