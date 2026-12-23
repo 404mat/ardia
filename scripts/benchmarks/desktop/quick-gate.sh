@@ -158,14 +158,24 @@ code=12
 in_own_group "$out/prep.log" "${bench[@]}" --adhoc --only prepare --app "$cand_app" --control "$ctrl_app" "${labels[@]}" --out "$out/prep" ||
   die "the prepare failed ($out/prep.log)"
 rounds=()
+notes=()
 for r in 1 2; do
   dir="$out/round$r"
   rm -rf "$dir"
+  in_own_group "$dir.quiet.log" node "$here/quiet-mac.mjs" wait "$dir.quiet.json" || echo "couldn't check whether this Mac is quiet ($dir.quiet.log)" >> "$dir.quiet.log"
+  note="quick-gate: round $r: $(tail -1 "$dir.quiet.log")"
+  echo "$note"
+  notes+=("$note")
   if ! in_own_group "$dir.log" caffeinate -d -i "${bench[@]}" --prepared --app "$out/prep/candidate/app/Ardia.app" \
     --control "$out/prep/control/app/Ardia.app" "${labels[@]}" --out "$dir"; then
     code=$((12 + r)) die "round $r failed ($dir.log)"
   fi
   echo "quick-gate: round $r done"
+  disturbed="$(node "$here/quiet-mac.mjs" round "$dir.quiet.json" 2>&1 | tail -1)"
+  if [ -n "$disturbed" ]; then
+    echo "quick-gate: round $r: $disturbed"
+    notes+=("quick-gate: round $r: $disturbed")
+  fi
   rounds+=("$dir")
 done
 verdict="$(node "$here/gate-verdict.mjs" --quick --control control --candidate candidate --json "$out/verdict.json" "${rounds[@]}")"
@@ -173,5 +183,5 @@ status=$?
 printf '%s\n' "$verdict"
 grep -q '^gate: ' <<<"$verdict" || code=15 die "gate-verdict.mjs printed no verdict (exit $status)"
 rm -f "$out/verdict.md"
-printf '%s\n' "$verdict" > "$out/verdict.md" || code=15 die "couldn't save the verdict to $out/verdict.md"
+printf '%s\n' "$verdict" ${notes[@]+"${notes[@]}"} > "$out/verdict.md" || code=15 die "couldn't save the verdict to $out/verdict.md"
 exit "$status"

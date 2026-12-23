@@ -386,6 +386,11 @@ of a share of the control's median and an absolute floor, `QUICK_GATE_ROWS` in `
 a side a round, the stable gate's separated-ranges rule fails a build against itself about one row in six. Exit 0
 pass, 1 a row fails, 2 a round is invalid; the publish waits for 0 unless the owner overrides.
 
+**A quiet Mac:** iCloud's `fileproviderd` can keep one core busy for minutes after a sync. Before each round, both gates
+wait up to 10 minutes until it has been still for a minute and say how long they waited (`quiet-mac.mjs`). A round it
+worked in for more than 5 s of processor time is marked **DISTURBED**, on screen and in `verdict.md`. The result doesn't
+change: repeat a disturbed round yourself if a row is close. `GATE_STILL_SECONDS=0` skips the wait and says so.
+
 ## The ratchet
 
 Wall-clock can't gate a release by itself: the same build moves ±20% between runs on a busy Mac, and a gate that cries

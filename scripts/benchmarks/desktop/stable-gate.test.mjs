@@ -12,6 +12,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const macOnly = { skip: process.platform !== "darwin" && "stable-gate.sh unpacks with ditto and reads plists with PlistBuddy" };
 
 const BENCH_STUB = `#!/bin/sh
+case "$*" in
+  *"/quiet-mac.mjs wait"*) echo "waited 60 s until fileproviderd was still"; exit 0 ;;
+  *"/quiet-mac.mjs round"*) [ -z "$SG_DISTURBED" ] || echo "$SG_DISTURBED"; exit 0 ;;
+esac
 printf '%s\\n' "$*" >> "$SG_CALLS"
 case "$1" in
   */gate-verdict.mjs) printf '%s' "$SG_VERDICT"; exit "\${SG_VERDICT_STATUS:-0}" ;;
@@ -165,7 +169,12 @@ test("the rounds run the full launch, session and windows phases, interleaved, a
     }
     assert.match(calls[3], /gate-verdict\.mjs --control control --candidate candidate --launch-runs 6 --runs 2 --json .*\/o\/verdict\.json .*\/o\/round1 .*\/o\/round2$/);
     assert.doesNotMatch(calls[3], /--quick/);
-    assert.equal(readFileSync(join(out, "verdict.md"), "utf8"), `${verdict}\n`);
+    assert.equal(readFileSync(join(out, "verdict.md"), "utf8"), `${verdict}\n${[1, 2].map((r) => `stable-gate: round ${r}: waited 60 s until fileproviderd was still\n`).join("")}`);
+  });
+  const disturbed = "DISTURBED: fileproviderd used 42 s of processor time during it";
+  withGate({ control: ["0.2.51", true], candidate: ["0.2.52", true], env: { SG_VERDICT: verdict, SG_DISTURBED: disturbed }, args: (c) => [c.candidate, "--control", c.control, "--out", c.out] }, ({ run, out, log }) => {
+    assert.equal(run.status, 0, log);
+    for (const text of [run.stdout, readFileSync(join(out, "verdict.md"), "utf8")]) assert.ok(text.includes(`stable-gate: round 2: ${disturbed}\n`), text);
   });
   withGate({ control: ["0.2.51", true], candidate: ["0.2.52", true], env: { SG_ROUND_STATUS: "1" }, args: (c) => [c.candidate, "--control", c.control, "--out", c.out] }, ({ run, log }) => {
     assert.equal(run.status, 13, log);
