@@ -7,6 +7,8 @@ use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
+
 use crate::boot::{SESSION_END_DRAIN, TELEMETRY_SNAPSHOT_WAIT};
 use crate::coordinator::AppCoordinator;
 use crate::coordinator::quit::saving::save_everything_by;
@@ -20,6 +22,7 @@ const STOPPED: u8 = 4;
 
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 static OWNER: AtomicI32 = AtomicI32::new(0);
+static SESSION_NOTE: Mutex<()> = Mutex::new(());
 
 type Job = Box<dyn FnOnce() + Send>;
 type Mark = fn(&AppCoordinator, Instant);
@@ -70,7 +73,7 @@ pub(crate) fn save_for_an_announced_end(app: &Weak<AppCoordinator>) {
 }
 
 fn note_the_end(app: &AppCoordinator, deadline: Instant) {
-    let _one_at_a_time = app.session_note.lock();
+    let _one_at_a_time = SESSION_NOTE.lock();
     if app.session_ending.load(Ordering::Acquire) {
         ardia_telemetry::expect_session_end(true, deadline);
     }
@@ -80,7 +83,7 @@ pub(crate) fn session_goes_on(app: &Weak<AppCoordinator>) {
     let Some(app) = app.upgrade() else {
         return;
     };
-    let _one_at_a_time = app.session_note.lock();
+    let _one_at_a_time = SESSION_NOTE.lock();
     app.session_ending.store(false, Ordering::Release);
     ardia_telemetry::expect_session_end(false, Instant::now() + LIMIT);
 }
