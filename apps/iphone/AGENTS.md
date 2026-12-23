@@ -48,6 +48,8 @@ errors, iOS 26 minimum, iPhone only.
     panel) and the open Duo's tab rail in the status strip. `ScreenSpace`, `ScreenLayout`, `DuoCanvas`, the hinge,
     division and occlusion probes and `DuoMetrics` live in `ArdiaDesign/Screen` because search and the app read them too.
     The occlusion probe ignores the safe area on purpose: inside it, an open Duo reports no status area (#14743).
+    `BarStrip` lives there too: on the closed Duo the page, start and deck bars put their side buttons in the status
+    strip, and only the deck goes back to one row while its keyboard is up, so no button rides up under the clock (#14744).
   - `ArdiaSearch`: the search stage, field, rows and voice.
   - `ArdiaStart`, `ArdiaDeck`, `ArdiaLibrary`, `ArdiaPageMenu`, `ArdiaSettings`, `ArdiaOnboarding`: one screen each.
   - Feature modules depend only on `ArdiaDesign` and `ArdiaShell`. Only three more edges exist: `ArdiaBrowsing` and
