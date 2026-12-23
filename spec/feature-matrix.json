@@ -369,6 +369,13 @@
       "iphone": "desktop-only:desktop-sidebar-and-toolbar-layout",
       "android": "desktop-only:desktop-sidebar-and-toolbar-layout"
     },
+    "bangs": {
+      "macos": "implemented",
+      "windows": "implemented",
+      "linux": "implemented",
+      "iphone": "tracked:#11986",
+      "android": "tracked:#11986"
+    },
     "batterySaverWhen": {
       "macos": "implemented",
       "windows": "implemented",
