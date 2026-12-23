@@ -1317,7 +1317,7 @@ export function latestViewport(reports) {
 
 const settledKeys = (...keys) => ["-k", "Shift_L", "-s", "200", ...keys, "-s", "200"];
 export const CLOSE_TAB_KEYS = settledKeys("-M", "ctrl", "-k", "w", "-m", "ctrl");
-export const TYPE_KEYS = settledKeys("-k", "a");
+export const TYPE_KEYS = settledKeys("-k", "Shift_R", "-k", "a");
 
 export async function verifyPagesAfterLeavePage({ server, control, locate, click, keys, wheel, exited, results, stageTimeoutMs = 10_000, clock = monotonicClock }) {
   const count = (type, page) => server.events(type, page).length;
