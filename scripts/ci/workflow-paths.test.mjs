@@ -5726,6 +5726,9 @@ test("Engine CI and PGO blobless checkouts use sparse checkout covering every en
     assert.equal(step.with["sparse-checkout-cone-mode"], false, name);
     assert.deepEqual(selected(name, [...required, ...excluded]), required, name);
   }
+  const checksCheckout = engineCi.jobs.checks.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
+  assert.equal(checksCheckout.with.filter, undefined, "engine-ci.yml:checks");
+  assert.equal(checksCheckout.with["sparse-checkout"], undefined, "engine-ci.yml:checks");
   const pgoSteps = enginePgo.jobs.build.steps;
   assert.match(pgoSteps[0].run ?? "", /git config --global checkout\.workers 0/);
   const pgoMacRestore = pgoSteps.find((s) => s.run?.includes("artifact_store.py fetch-tree"));
