@@ -220,7 +220,7 @@ mod tests {
         let entry = |url: &str, current: bool, committed: bool| ardia_engine::NavigationEntry {
             url: url.into(),
             title: String::new(),
-            committed,
+            last_committed: committed,
             current,
         };
         let steps = super::navigation_steps(vec![

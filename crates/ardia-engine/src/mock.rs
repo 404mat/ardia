@@ -268,7 +268,7 @@ impl MockState {
             tab.history.push(NavigationEntry {
                 url: url.to_owned(),
                 title: title_for(url),
-                committed: true,
+                last_committed: true,
                 current: true,
             });
         }
@@ -328,6 +328,7 @@ impl MockState {
         };
         for (n, item) in tab.history.iter_mut().enumerate() {
             item.current = n == tab.index;
+            item.last_committed = item.current;
         }
         tab.info.loading = true;
         out.push(EngineEvent::LoadingChanged {
@@ -1759,7 +1760,7 @@ impl BrowserEngine for MockBrowserEngine {
                 .map(|url| NavigationEntry {
                     url: url.clone(),
                     title: title_for(url),
-                    committed: true,
+                    last_committed: false,
                     current: false,
                 })
                 .collect();
@@ -1991,7 +1992,7 @@ impl BrowserEngine for MockBrowserEngine {
                     entry.history.push(NavigationEntry {
                         url: url.clone(),
                         title: title_for(url),
-                        committed: true,
+                        last_committed: true,
                         current: true,
                     });
                     entry.index = entry.history.len() - 1;
