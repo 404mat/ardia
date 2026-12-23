@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir, userInfo } from "node:os";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { hostname, userInfo } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const skill = ".agents/skills/release/scripts";
@@ -119,7 +120,7 @@ function ciTimeout(dir) {
 }
 const made = [];
 function setUp({ old = "gpui", item = false, hasTimeout = Boolean(realPath("timeout")) } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "signed-carry-"));
+  const dir = testFolder("signed-carry-");
   made.push(dir);
   const repo = join(dir, "repo");
   mkdirSync(join(repo, skill, "lib"), { recursive: true });
