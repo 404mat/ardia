@@ -1124,6 +1124,65 @@ fn logpoint_engine(engine: &MockBrowserEngine) {
 }
 
 #[test]
+fn an_inspection_that_lost_events_says_its_answer_is_truncated() {
+    const UNKNOWN: i64 = -1;
+    for dropped in [0, 3, UNKNOWN] {
+        let r = running();
+        let tab = r.open(&r.main_window(), "http://127.0.0.1/lossy");
+        logpoint_engine(&r.engine);
+        let engine = r.engine.clone();
+        let emitter = r.engine.clone();
+        engine.set_service_handler("ac_cli_devtools_send", move |_, args| {
+            let result = match args["method"].as_str().unwrap_or_default() {
+                "Audits.enable" | "Debugger.enable" if dropped == UNKNOWN => {
+                    emitter.emit(EngineEvent::EventsDropped {
+                        count: 1,
+                        resync: false,
+                    });
+                    json!({})
+                }
+                "Audits.enable" | "Debugger.enable" => {
+                    emitter.emit(service(
+                        "cliDevTools",
+                        json!({ "session": args["session"], "method": "Page.noise", "params": {}, "dropped": dropped }),
+                    ));
+                    json!({})
+                }
+                "Debugger.setBreakpointByUrl" => json!({ "breakpointId": "bp" }),
+                _ => json!({}),
+            };
+            Ok(json!({ "result": result }))
+        });
+        let replies = r.talk(move |c| {
+            let tab = tab.as_str();
+            [
+                c.call("devtools.issues", json!({ "tab": tab, "waitMs": 200 })),
+                c.call("devtools.logpoint", json!({ "tab": tab, "url": "http://127.0.0.1/app.js", "line": 1, "expression": "1" })),
+            ]
+        });
+        let count = match dropped {
+            0 => None,
+            UNKNOWN => Some(Value::Null),
+            counted => Some(json!(counted)),
+        };
+        let truncated = count.as_ref().map(|_| json!(true));
+        for reply in replies {
+            assert!(reply.get("error").is_none(), "{reply}");
+            assert_eq!(
+                reply["result"].get("truncated"),
+                truncated.as_ref(),
+                "{reply}"
+            );
+            assert_eq!(
+                reply["result"].get("eventsDropped"),
+                count.as_ref(),
+                "{reply}"
+            );
+        }
+    }
+}
+
+#[test]
 fn logpoints_end_with_their_inspection_and_free_the_connections_limit() {
     let r = running();
     let tab = r.open(&r.main_window(), "http://127.0.0.1/logpoints");
