@@ -22,12 +22,15 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-class DownloadCenter(
+class DownloadCenter internal constructor(
     private val context: Context,
-    private val store: CoreStore,
+    private val save: suspend (DownloadRecord) -> Unit,
     engine: () -> PageEngine?,
     private val scope: CoroutineScope,
 ) {
+    constructor(context: Context, store: CoreStore, engine: () -> PageEngine?, scope: CoroutineScope) :
+        this(context, { record -> store.downloads.put(record) }, engine, scope)
+
     private val system = SystemDownloads(context, engine)
     private val records = ConcurrentHashMap<Long, DownloadRecord>()
     private val countWindows = ConcurrentHashMap<Long, Long>()
@@ -98,7 +101,7 @@ class DownloadCenter(
     }
 
     private fun put(record: DownloadRecord) {
-        scope.launch { runCatching { store.downloads.put(record) } }
+        scope.launch { runCatching { save(record) } }
     }
 }
 
