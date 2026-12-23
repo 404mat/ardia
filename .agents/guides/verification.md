@@ -48,6 +48,10 @@ Or directly: `<app>/Contents/MacOS/ardia --background --data-dir ~/scratch/data`
 - **Scratch copies leave LaunchServices on exit**: launching, unpacking, mounting or signing a `com.ardia.browser` copy registers it, and macOS may then open https links and OAuth callbacks in that copy instead of `/Applications/Ardia.app`. Any script that does so sources `scripts/lib/launchservices.sh` and calls `ardia_ls_forget <app or scratch dir>` right before every deletion of the copy, mid-run as well as in its `EXIT` trap, since it only finds bundles still on disk (Node scripts use `forgetApps` from `scripts/lib/launchservices.mjs`); it unregisters the copies and re-registers `/Applications/Ardia.app`. `scripts/lib/launchservices.sh sweep --dry-run` lists stray scratch registrations under `~/ardia-scratch`, `/tmp`, the temp folders and `target/`, and `sweep` removes them.
 - **Camera/mic tests**: use Chrome's fake devices on a copy signed ad hoc without device entitlements so macOS never raises a real consent dialog.
 
+## Killing Ardia While It Deletes a Profile
+
+`node scripts/agent/kill-while-deleting.mjs --app <Ardia.app or Linux ardia binary>` deletes made-up profiles in a hidden scratch instance, sends SIGKILL after the question is confirmed, during the save and while the data goes, then starts Ardia again and checks that neither the name nor the data is left and that a neighbour sharing the data keeps its own. Run it before a stable release and after changing `crates/ardia-app/src/idle_profiles/deletion.rs`. The question is answered through `ARDIA_TEST=appDialog`, which a build signed for distribution refuses, so use an ad-hoc signed build on a Mac. `--help` lists the kill points and exit statuses.
+
 ## Driving a Hidden GPUI Build
 
 - **Control socket**: `<data dir>/ArdiaControl.sock` accepts newline-delimited JSON (`{"method":"methods"}` lists every method). Background instances refuse `eval_command` — use dedicated methods (`apply`, `tabs.*`, `peek.*`, `settings.set`) or seed `session.json` before launch (see `scripts/agent/config_matrix/live.py`).
