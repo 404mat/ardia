@@ -433,12 +433,12 @@ test("GPUI Clippy keeps full main coverage and unifies only warm PR scopes", () 
       continue;
     }
     assert.equal(clippy.env.GPUI_CRATES, "${{ github.event_name == 'pull_request' && needs.plan.outputs.full != 'true' && steps.env.outputs.main_lock_hit == 'true' && env.WARM_LINT_CRATES || env.GPUI_CRATES }}");
-    const record = steps.find((step) => step.run?.includes("gpui-lock-hash"));
+    const record = steps.find((step) => step.run?.includes("gpui-cache-times.py record"));
     assert.equal(setup.with.restore_cargo_cache, "false");
     assert.equal(record.env.LOCK, "${{ steps.env.outputs.lock }}");
     assert.match(record.if, /^github.event_name == 'push' && github.ref == 'refs\/heads\/main'/);
     assert.ok(steps.indexOf(record) > steps.indexOf(clippy));
-    assert.equal(record.run, jobs.linux.steps.find((step) => step.run?.includes("gpui-lock-hash")).run);
+    assert.equal(record.run, jobs.linux.steps.find((step) => step.run?.includes("gpui-cache-times.py record")).run);
   }
 });
 
@@ -496,35 +496,9 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   assert.equal(xcode_prefix, "27A9275-");
   assert.equal(previous_base, "gpui-bundle-macos-v2-27A9275-rust-1.100.0");
   assert.equal(action.outputs.cache_suffix.value, "${{ steps.key.outputs.suffix }}");
-  const probe = macos.steps.findIndex((item) => item.id === "bundle-probe");
-  const [nativeSave, lookup, isolate, restoreBundle, warm, seed] = macos.steps.slice(probe - 1, probe + 5);
-  assert.equal(nativeSave.uses, save.uses);
-  assert.equal(lookup.if, "github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.run_macos_bundle == 'true'");
-  assert.equal(lookup["continue-on-error"], true);
-  assert.equal(lookup["timeout-minutes"], 2);
-  assert.equal(lookup.with["lookup-only"], true);
-  assert.equal(lookup.with.path, action.inputs.cache_path.default);
-  assert.equal(isolate.if, "steps.bundle-probe.outcome == 'success' && steps.bundle-probe.outputs.cache-hit != 'true'");
-  assert.equal(isolate.run, 'mv target "$RUNNER_TEMP/native-target"');
-  assert.equal(restoreBundle.id, "bundle-cache");
-  assert.equal(restoreBundle.if, "steps.isolate-native.outcome == 'success'");
-  assert.match(restoreBundle.uses, /^actions\/cache\/restore@/);
-  assert.deepEqual(restoreBundle.with, {
-    key: lookup.with.key,
-    path: lookup.with.path,
-    "restore-keys": seed.with.key_prefix + "-main-",
-  });
-  assert.equal(warm.env.MATCHED, "${{ steps.bundle-cache.outputs.cache-matched-key }}");
-  assert.match(warm.run, /if \[\[ -z "\$MATCHED" \]\][\s\S]*mv "\$RUNNER_TEMP\/native-target" target[\s\S]*else[\s\S]*touch -ch[\s\S]*gpui-cache-times.py restore/);
-  assert.equal(warm.id, "warm-bundle");
-  assert.equal(warm.if, "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle-cache.outcome == 'success' && steps.bundle-cache.outputs.cache-hit != 'true'");
-  assert.equal(warm["continue-on-error"], true);
-  assert.equal(warm["timeout-minutes"], 10);
+  assert.equal(macos.steps.some((item) => ["bundle-probe", "isolate-native", "bundle-cache", "warm-bundle"].includes(item.id)), false);
+  assert.equal(macos.steps.filter((item) => item.uses === save.uses).length, 1);
   const prune = 'python3 -I scripts/ci/gpui-tests.py prune-bundle "$RUNNER_TEMP/bundle.jsonl"';
-  assert.deepEqual(warm.run.trim().split("\n").slice(-2), [
-    'ARDIA_LINK_CHROMIUM_FRAMEWORK="" cargo build --locked -p ardia-app --message-format=json-render-diagnostics > "$RUNNER_TEMP/bundle.jsonl"',
-    prune,
-  ]);
   const build = bundle.steps.find((step) => step.env?.GPUI_BUNDLE_MESSAGES);
   assert.equal(build.env.GPUI_BUNDLE_MESSAGES, "${{ steps.env.outputs.save == 'true' && format('{0}/bundle.jsonl', runner.temp) || '' }}");
   assert.match(build.run, /gpui-checks\.sh bundle/);
@@ -532,14 +506,6 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   assert.equal(cleanup.if, "steps.env.outputs.save == 'true'");
   assert.equal(cleanup.run, prune);
   assert.ok(bundle.steps.indexOf(build) < bundle.steps.indexOf(cleanup));
-  assert.equal(seed.if, "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.warm-bundle.outcome == 'success'");
-  assert.equal(seed["continue-on-error"], true);
-  assert.equal(seed["timeout-minutes"], 5);
-  assert.equal(seed.uses, save.uses);
-  assert.equal(seed.with.crates, "ardia-app");
-  assert.equal(seed.with.key_prefix.replace("${{ steps.env.outputs.cache_suffix }}", suffix), base);
-  assert.equal(lookup.with.key, seed.with.key_prefix + "-" + seed.with.main_scope);
-  assert.equal(seed.with.main_scope, "main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-bundle");
   assert.equal(base, "gpui-bundle-macos-v2-rust-1.100.0");
   assert.equal(fallback_base, "gpui-macos-v3-rust-1.100.0");
   const restore = step("cache").with["restore-keys"].trim().split("\n");
@@ -712,12 +678,13 @@ test("gpui.yml builds GPUI Linux once on an 8-vCPU Blacksmith runner with mold a
   const lint = text.match(/^  lint:\n((?: {4}[^\n]*\n|\n)+)/m)?.[1];
   assert.match(lint, /^    runs-on: blacksmith-4vcpu-ubuntu-2404$/m);
   assert.match(lint, /^          use_mold: "true"$/m);
+  assert.doesNotMatch(lint, /NEED_MOLD=0/);
   assert.match(text, /^    name: GPUI Linux shards\n    needs: \[plan, linux, linux-test\]$/m);
   assert.match(text, /verify-linux "\$RUNNER_TEMP"\/gpui-linux-reports\/linux-\*\.json/);
   assert.match(text, /^    name: GPUI crates\n    needs: \[plan, planner-tests, lint, linux, linux-shards, macos, macos-lint, bundle, windows-lint, windows-shards\]$/m);
   assert.match(text, /args\+=\(--linux "\$RUNNER_TEMP"\/gpui-reports\/linux-\*\.json\)/);
   assert.match(repoFile(".github/actions/rust-env/action.yml"), /linker=mold/);
-  assert.match(repoFile("scripts/ci/gpui-linux-dev-packages.sh"), / mold /, "the dev packages install mold");
+  assert.match(repoFile("scripts/ci/gpui-linux-dev-packages.sh"), / mold /, "the dev packages install mold when needed");
 });
 
 test("sticky disk readers discard overlays before post actions and only writers prune", () => {
@@ -812,13 +779,13 @@ test("unavailable OverlayFS disables incremental writes and never unmounts the b
   assert.equal(readFileSync(envFile, "utf8"), "CARGO_INCREMENTAL=0\nAPP_INCREMENTAL=0\n");
 });
 
-test("GPUI Linux unifies focused builds only on a matching main sticky disk stamp", (t) => {
+test("GPUI Linux unifies focused builds on warm sticky disks and prunes stale artifacts on every main push", (t) => {
   const { linux } = YAML.parse(workflow("gpui.yml")).jobs;
   const action = YAML.parse(repoFile(".github/actions/rust-env/action.yml"));
   const policy = action.runs.steps.find((step) => step.id === "policy");
   const setup = linux.steps.find((step) => step.id === "env");
   const build = linux.steps.find((step) => step.env?.UNIFY_CRATES);
-  const record = linux.steps.find((step) => step.run?.includes("gpui-lock-hash"));
+  const record = linux.steps.find((step) => step.run?.includes("gpui-cache-times.py record"));
   assert.equal(setup.with.restore_cargo_cache, "false");
   assert.equal(setup.with.lock_hash, "${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}");
   assert.equal(action.outputs.lock.value, "${{ inputs.lock_hash }}");
@@ -828,8 +795,9 @@ test("GPUI Linux unifies focused builds only on a matching main sticky disk stam
   assert.equal(record.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
   assert.equal(record.env.LOCK, "${{ steps.env.outputs.lock }}");
   assert.ok(linux.steps.indexOf(record) > linux.steps.indexOf(build));
-  assert.equal(build.env.UNIFY_CRATES, "${{ steps.env.outputs.main_lock_hit == 'true' && needs.plan.outputs.full != 'true' && needs.plan.outputs.linux_unify_crates_csv || '' }}");
-  assert.match(build.run, /args\+=\(--unify-crates "\$UNIFY_CRATES"\)/);
+  assert.equal(build.env.UNIFY_CRATES, "${{ needs.plan.outputs.full != 'true' && needs.plan.outputs.linux_unify_crates_csv || '' }}");
+  assert.equal(build.env.PRUNE_STALE, "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--prune-stale-executables' || '' }}");
+  assert.match(build.run, /\[ -n "\$UNIFY_CRATES" \] && \[ -s "\$CARGO_TARGET_DIR\/gpui-lock-hash" \][\s\S]*args\+=\(--unify-crates "\$UNIFY_CRATES"\)/);
 
   const dir = mkdtempSync(join(tmpdir(), "gpui-sticky-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -924,21 +892,35 @@ test("gpui.yml builds the Windows tests once, runs them in shards by the plan's 
   }
 });
 
-test("native macOS discovers focused tests after source checkout during cache restore", () => {
-  const { steps } = YAML.parse(workflow("gpui.yml")).jobs.macos;
-  const start = steps.findIndex((step) => step.env?.GPUI_SOURCES);
-  const scan = steps.findIndex((step) => step.id === "selectors");
-  const restore = steps.findIndex((step) => step.id === "env");
-  assert.ok(start < scan && scan < restore);
-  assert.equal(steps[scan].if, "needs.plan.outputs.macos_all_tests != 'true'");
-  assert.match(steps[scan].run, /sources\.status[\s\S]*== 0[\s\S]*gpui-tests\.py macos-selectors .*--crates "\$GPUI_CRATES"[\s\S]*nohup .*&\s*$/);
-  const native = steps.find((step) => step.name === "Native tests");
-  assert.equal(native.env.GPUI_MACOS_SELECTORS, "${{ steps.selectors.outputs.path }}");
-  assert.equal(
-    native.env.FOCUSED_ONLY,
-    "${{ needs.plan.outputs.macos_all_tests != 'true' && needs.plan.outputs.run_linux_portable != 'true' && '--focused-only' || '' }}",
-  );
-  assert.match(native.run, /\[ -n "\$FOCUSED_ONLY" \] && args\+=\("\$FOCUSED_ONLY"\)/);
+test("native macOS and Windows discover focused tests after source checkout during cache restore", () => {
+  const { macos, "windows-build": win } = YAML.parse(workflow("gpui.yml")).jobs;
+  {
+    const { steps } = macos;
+    const start = steps.findIndex((step) => step.env?.GPUI_SOURCES);
+    const scan = steps.findIndex((step) => step.id === "selectors");
+    const restore = steps.findIndex((step) => step.id === "env");
+    assert.ok(start < scan && scan < restore);
+    assert.equal(steps[scan].if, "needs.plan.outputs.macos_all_tests != 'true'");
+    assert.match(steps[scan].run, /sources\.status[\s\S]*== 0[\s\S]*gpui-tests\.py macos-selectors .*--crates "\$GPUI_CRATES"[\s\S]*nohup .*&\s*$/);
+    const native = steps.find((step) => step.name === "Native tests");
+    assert.equal(native.env.GPUI_MACOS_SELECTORS, "${{ steps.selectors.outputs.path }}");
+    assert.equal(
+      native.env.FOCUSED_ONLY,
+      "${{ needs.plan.outputs.macos_all_tests != 'true' && needs.plan.outputs.run_linux_portable != 'true' && '--focused-only' || '' }}",
+    );
+    assert.match(native.run, /\[ -n "\$FOCUSED_ONLY" \] && args\+=\("\$FOCUSED_ONLY"\)/);
+  }
+  {
+    const { steps } = win;
+    const start = steps.findIndex((step) => step.env?.WINDOWS_SOURCES);
+    const scan = steps.findIndex((step) => step.id === "selectors");
+    const restore = steps.findIndex((step) => step.id === "env");
+    assert.ok(start < scan && scan < restore);
+    assert.equal(steps[scan].if, "needs.plan.outputs.windows_tests == 'focused' || needs.plan.outputs.windows_tests == 'mixed'");
+    assert.match(steps[scan].run, /sources\.status[\s\S]*== 0[\s\S]*gpui-tests\.py windows-selectors .*--crates "\$GPUI_CRATES" --portable-crates "\$PORTABLE_CRATES"[\s\S]*nohup .*&\s*$/);
+    const build = steps.find((step) => step.run?.includes("gpui-tests.py windows-build"));
+    assert.equal(build.env.GPUI_WINDOWS_SELECTORS, "${{ steps.selectors.outputs.path }}");
+  }
 });
 
 test("GPUI macOS and Windows prune every Cargo cache save, including focused test scopes", () => {
@@ -952,7 +934,8 @@ test("GPUI macOS and Windows prune every Cargo cache save, including focused tes
     assert.equal(save.with.save, "${{ steps.env.outputs.save }}");
     if (name === "windows-build") {
       assert.equal(tests.env.FULL_WINDOWS, "${{ needs.plan.outputs.full }}");
-      assert.equal(tests.env.UNIFY_CRATES, "${{ needs.plan.outputs.full != 'true' && (steps.env.outputs.main_lock_hit == 'true' || (github.event_name == 'push' && needs.plan.outputs.windows_tests == 'focused')) && needs.plan.outputs.windows_unify_crates_csv || '' }}");
+      assert.equal(tests.env.UNIFY_CRATES, "${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' || (github.event_name == 'push' && needs.plan.outputs.windows_tests == 'focused')) && needs.plan.outputs.windows_unify_crates_csv || '' }}");
+      assert.doesNotMatch(tests.env.UNIFY_CRATES, /needs\.plan\.outputs\.full != 'true'/);
       assert.match(tests.run, /\[ "\$FULL_WINDOWS" = true \] && extra\+=\(--full-windows\)/);
     }
     assert.ok(steps.indexOf(tests) < steps.indexOf(save));
@@ -2271,7 +2254,8 @@ test("GPUI lint keeps the design diff base, pattern rules, workspace and embedde
   assert.equal(checkout["fetch-depth"], 2);
   assert.equal(checkout["sparse-checkout-cone-mode"], false);
   const expansion = steps.find((step) => step.env?.GPUI_SOURCES);
-  assert.match(expansion.run, /sparse-checkout set --cone --stdin/);
+  assert.match(expansion.env.EXPAND_SOURCES, /sparse-checkout set --cone --stdin/);
+  assert.match(expansion.run, /bash -ec "\$EXPAND_SOURCES"/);
   assert.equal(steps.find((step) => step.run?.includes("gpui-checks.sh lint")).env.ARDIA_DESIGN_BASE, "HEAD^1");
   const dir = mkdtempSync(join(tmpdir(), "lint-sparse-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -5460,9 +5444,73 @@ exit 0
   for (const pkg of ["xvfb", "mesa-vulkan-drivers", "dbus", "gnome-keyring", "lld", "bubblewrap"]) {
     assert.match(runtimeArgs, new RegExp(`\\b${pkg}\\b`));
   }
+  rmSync(join(dir, "apt.args"));
+  writeFileSync(join(dir, "sudo.calls"), "");
+  writeFileSync(join(bin, "sudo"), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${dir}/sudo.calls"
+exit 99
+`, { mode: 0o755 });
+  const warmRes = spawnSync("bash", ["--norc", "scripts/ci/gpui-linux-dev-packages.sh", "--runtime", cache], { cwd: REPO, encoding: "utf8", env });
+  assert.equal(warmRes.status, 0, warmRes.stdout + warmRes.stderr);
+  assert.equal(readFileSync(join(dir, "sudo.calls"), "utf8"), "", "already-installed packages skip dpkg and apt-get");
+
+  writeFileSync(join(dir, "installed"), "");
+  writeFileSync(join(bin, "sudo"), `#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == apt-get ]]; then
+    printf '%s\\n' "$@" > "${dir}/nomold.args"
+    printf '%s\\n' "$@" > "${dir}/pending"
+    touch "${cache}/pkg-config_1.deb"
+    exit 0
+  fi
+  if [[ "$arg" == dpkg ]]; then
+    if [[ -f "${dir}/pending" ]]; then
+      cat "${dir}/pending" >> "${dir}/installed"
+      rm -f "${dir}/pending"
+    fi
+    exit 0
+  fi
+done
+exit 0
+`, { mode: 0o755 });
+  const noMoldRes = spawnSync("bash", ["--norc", "scripts/ci/gpui-linux-dev-packages.sh", cache], {
+    cwd: REPO, encoding: "utf8", env: { ...env, NEED_MOLD: "0" },
+  });
+  assert.equal(noMoldRes.status, 0, noMoldRes.stdout + noMoldRes.stderr);
+  const noMoldArgs = readFileSync(join(dir, "nomold.args"), "utf8");
+  assert.doesNotMatch(noMoldArgs, /\bmold\b/);
+  assert.match(noMoldArgs, /\blibasound2t64\b/);
+
+  writeFileSync(join(dir, "installed"), "");
+  writeFileSync(join(dir, "dpkg.calls"), "");
+  writeFileSync(join(bin, "sudo"), `#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == apt-get ]]; then
+    printf '%s\\n' "$@" > "${dir}/pending"
+    exit 0
+  fi
+  if [[ "$arg" == dpkg ]]; then
+    printf '%s\\n' "$*" >> "${dir}/dpkg.calls"
+    if [[ " $* " != *" --skip-same-version "* && -f "${dir}/pending" ]]; then
+      cat "${dir}/pending" >> "${dir}/installed"
+      rm -f "${dir}/pending"
+    fi
+    exit 0
+  fi
+done
+exit 0
+`, { mode: 0o755 });
+  const retryRes = spawnSync("bash", ["--norc", "scripts/ci/gpui-linux-dev-packages.sh", cache], {
+    cwd: REPO, encoding: "utf8", env: { ...env, NEED_MOLD: "0" },
+  });
+  assert.equal(retryRes.status, 0, retryRes.stdout + retryRes.stderr);
+  const dpkgCalls = readFileSync(join(dir, "dpkg.calls"), "utf8").trim().split("\n");
+  assert.equal(dpkgCalls.length, 2, dpkgCalls.join("\n"));
+  assert.match(dpkgCalls[0], /--skip-same-version/);
+  assert.doesNotMatch(dpkgCalls[1], /--skip-same-version/);
 });
 
-test("GPUI Linux sticky jobs store rustup and apt caches on their sticky disks", () => {
+test("GPUI Linux sticky jobs store rustup, apt caches, and sources.pack on their sticky disks", () => {
   const { jobs } = YAML.parse(workflow("gpui.yml"));
   for (const id of ["lint", "linux", "windows-lint"]) {
     const { env, steps } = jobs[id];
@@ -5470,11 +5518,22 @@ test("GPUI Linux sticky jobs store rustup and apt caches on their sticky disks",
     assert.equal(env.RUSTUP_HOME, `${sticky}/rustup`);
     const rust = steps.find((step) => step.id === "env");
     assert.equal(rust.with.linux_packages, undefined);
+    const expand = steps.find((step) => step.env?.GPUI_SOURCES);
+    assert.match(expand.run, /sources\.pack[\s\S]*git index-pack --stdin/, `${id} restores sources.pack`);
+    const prepare = steps.find((step) => step.name === "Prepare sticky disk writes");
+    assert.match(prepare.run, /touch "\$RUNNER_TEMP\/sticky-ready"/, `${id} signals sticky-ready for sources.pack`);
+    const savePack = steps.find((step) => step.run?.includes("git pack-objects"));
+    assert.ok(savePack, `${id} saves sources.pack on main`);
+    assert.equal(savePack.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
+    assert.match(savePack.run, /pack="\$\{CARGO_TARGET_DIR%\/target\}\/sources\.pack"/);
+    const prune = steps.find((step) => step.run?.includes("gpui-tests.py prune-sticky"));
+    assert.ok(steps.indexOf(savePack) < steps.indexOf(prune), `${id} saves sources.pack before pruning`);
   }
   for (const id of ["lint", "linux"]) {
     const prep = jobs[id].steps.find((step) => step.run?.includes("gpui-linux-dev-packages.sh"));
     assert.ok(prep, `${id} installs dev packages from sticky disk`);
     assert.match(prep.run, /gpui-linux-dev-packages\.sh "\$sticky\/gpui-apt"/);
+    assert.doesNotMatch(prep.run, /NEED_MOLD=0/);
   }
   const xwin = jobs["windows-lint"].steps.find((step) => step.name === "Start cross-compile tools install for cargo-xwin");
   assert.equal(xwin.env.ARDIA_APT_CACHE, "/home/runner/.gpui-cache/windows-lint/xwin-apt");

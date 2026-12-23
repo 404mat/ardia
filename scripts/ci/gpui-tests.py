@@ -311,7 +311,8 @@ MACOS_ONLY_TEST_CRATES = frozenset({"gpui_macos", "gpui_apple", "ardia-webkit", 
 WINDOWS_ONLY_TEST_CRATES = frozenset({"gpui_windows", "ardia-platform"})
 LINUX_TESTS_MANIFEST = "manifest.json"
 LINUX_TESTS_ARCHIVE = "linux-tests.tar.zst"
-LINUX_ZSTD_WINDOW = "--long=30"
+LINUX_ZSTD_WINDOW = "--long=27"
+STICKY_PRUNE_CUTOFF_SECONDS = 43200
 WINDOWS_TESTS_MANIFEST = "manifest.json"
 WINDOWS_TESTS_ARCHIVE = "tests.tar.zst"
 ELF_MAGIC = b"\x7fELF"
@@ -840,7 +841,7 @@ def prune_sticky(root, *, budget=20 * 2**30, package_messages=()):
             prune_package_profiles(active, trees, linux=True)
             protected.update(trees)
     package_bases = {profile.parent for profile in protected}
-    cutoff = time.time() - 86400
+    cutoff = time.time() - STICKY_PRUNE_CUTOFF_SECONDS
     profiles = []
     for target in (root / "target", root / "target-zigbuild", root / "core-rs-target"):
         if not target.is_dir() or target.is_symlink():
@@ -2679,6 +2680,40 @@ def linux_tests_manifest(packages, harnesses, executables, standard, doctests, r
     }
 
 
+def package_integration_tests(package, root=REPO):
+    crate_dir = package_dir(package, root)
+    manifest_path = crate_dir / "Cargo.toml"
+    manifest = parse_manifest(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    entries = manifest.get("test", [])
+    custom = {entry["name"] for entry in entries if entry.get("harness") is False and "name" in entry}
+    disabled = {entry["name"] for entry in entries if entry.get("test") is False and "name" in entry}
+    tests = {
+        entry["name"]
+        for entry in entries
+        if "name" in entry and entry["name"] not in custom and entry["name"] not in disabled
+    }
+    if manifest.get("package", {}).get("autotests", True) is not False:
+        tests_dir = crate_dir / "tests"
+        if tests_dir.is_dir():
+            for entry in tests_dir.iterdir():
+                if entry.is_dir() and (entry / "main.rs").exists():
+                    name = entry.name
+                elif entry.is_file() and entry.suffix == ".rs":
+                    name = entry.stem
+                else:
+                    continue
+                if name not in custom and name not in disabled:
+                    tests.add(name)
+    return tests
+
+
+def linux_target_flags(packages, harnesses, root=REPO):
+    tests = {target for _, target in harnesses}
+    for pkg in packages:
+        tests.update(package_integration_tests(pkg, root=root))
+    return ["--lib", "--bins", *(arg for name in sorted(tests) for arg in ("--test", name))]
+
+
 def linux_build_harnesses(packages, harnesses, unify_packages):
     if not unify_packages:
         return harnesses
@@ -2723,6 +2758,7 @@ def build_linux_tests(
             runtime=runtime,
             runtime_packages=allowed if unify_packages else None,
             active_artifacts=active,
+            target_flags=linux_target_flags(packages, harnesses, root=root),
             on_executable=linked,
         )
         custom = {(pkg, target) for pkg in allowed for target in manifest_custom_harnesses(pkg, root=root)}
@@ -3002,9 +3038,7 @@ def pack_windows_tests(files, archive, root=REPO):
 
 
 def pack_linux_tests(files, archive, root=REPO, *, stage=None):
-    return pack_test_archive(
-        files, archive, root, ["-6", LINUX_ZSTD_WINDOW, "--zstd=ldmMinMatch=32"], stage=stage,
-    )
+    return pack_test_archive(files, archive, root, ["-1", LINUX_ZSTD_WINDOW], stage=stage)
 
 
 def unpack_test_archive(archive, root=REPO, *, window="--long=27"):
@@ -3144,10 +3178,28 @@ def focused_selectors(packages, platform, native, *, root=REPO):
     }
 
 
+def windows_selectors(packages, portable_packages=(), *, root=REPO):
+    path = os.environ.get("GPUI_WINDOWS_SELECTORS")
+    if root == REPO and path and Path(path).is_file():
+        revision, saved_portable, selectors = json.loads(Path(path).read_text())
+        if (
+            revision == os.environ.get("GITHUB_SHA")
+            and set(saved_portable) == set(portable_packages)
+            and set(selectors) == set(packages)
+        ):
+            print("Reusing Windows test discovery from cache restore", flush=True)
+            return {
+                pkg: None if targets is None else {
+                    target: (set(prefixes), set(map(tuple, tests))) for target, (prefixes, tests) in targets.items()
+                } for pkg, targets in selectors.items()
+            }
+    return focused_selectors(packages, "windows", WINDOWS_ONLY_TEST_CRATES | set(portable_packages), root=root)
+
+
 def build_focused_windows_tests(packages, harnesses, *, unify_packages=(), portable_packages=(), root=REPO, **options):
     workspace = workspace_packages()
     manifest_names = workspace_manifest_names(workspace)
-    selectors = focused_selectors(packages, "windows", WINDOWS_ONLY_TEST_CRATES | set(portable_packages), root=root)
+    selectors = windows_selectors(packages, portable_packages, root=root)
     standard = []
     executables = {}
     allowed = set(packages)
@@ -3218,28 +3270,28 @@ def build_windows_tests(
     focused, doc_packages = windows_test_scope(packages, run_harnesses, portable_packages, root)
     harnesses = windows_harnesses(run_harnesses, packages)
     allowed = set(packages)
-    extra_packages = set(unify_packages or ()) - allowed
+    unify = set(unify_packages or ())
     allowed_harnesses = set(harnesses)
     runtime_pkgs = allowed | {pkg for pkg, _ in harnesses}
     runtime = set()
     active = set() if prune_stale else None
     options = dict(
         runtime=runtime,
-        runtime_packages=runtime_pkgs if extra_packages else None,
+        runtime_packages=runtime_pkgs if unify else None,
         active_artifacts=active,
     )
     if focused:
         executables, standard, pkg_flags = build_focused_windows_tests(
-            packages, harnesses, unify_packages=extra_packages, portable_packages=portable_packages, root=root, **options,
+            packages, harnesses, unify_packages=unify, portable_packages=portable_packages, root=root, **options,
         )
     else:
-        executables, standard, pkg_flags = build_scoped_tests(packages, harnesses, extra_packages, **options)
+        executables, standard, pkg_flags = build_scoped_tests(packages, harnesses, unify, **options)
     custom = {(pkg, target) for pkg in runtime_pkgs for target in manifest_custom_harnesses(pkg, root=root)}
     dead_harnesses = {
         exe for pair, (exe, _) in executables.items()
         if pair in custom and pair not in allowed_harnesses
     }
-    if extra_packages:
+    if unify:
         executables = {pair: val for pair, val in executables.items() if pair in allowed_harnesses or pair[0] in allowed}
         standard = [entry for entry in standard if entry[0] in allowed or (entry[0], entry[1]) in allowed_harnesses]
     executables = {pair: val for pair, val in executables.items() if pair not in custom or pair in allowed_harnesses}
@@ -3971,6 +4023,11 @@ def main():
     selectors_cmd.add_argument("output", type=Path)
     selectors_cmd.add_argument("--crates", required=True)
 
+    win_selectors_cmd = subparsers.add_parser("windows-selectors")
+    win_selectors_cmd.add_argument("output", type=Path)
+    win_selectors_cmd.add_argument("--crates", required=True)
+    win_selectors_cmd.add_argument("--portable-crates", default="")
+
     macos_cmd = subparsers.add_parser("macos")
     macos_cmd.add_argument("report", type=Path)
     macos_cmd.add_argument("--crates", required=True)
@@ -4056,6 +4113,13 @@ def dispatch(args):
         selectors = focused_selectors(packages, "macos", MACOS_ONLY_TEST_CRATES)
         temp = args.output.with_suffix(".part")
         temp.write_text(json.dumps([os.environ["GITHUB_SHA"], selectors], default=sorted))
+        temp.replace(args.output)
+    elif args.command == "windows-selectors":
+        packages = [c for c in args.crates.split(",") if c]
+        portable = [c for c in args.portable_crates.split(",") if c]
+        selectors = focused_selectors(packages, "windows", WINDOWS_ONLY_TEST_CRATES | set(portable))
+        temp = args.output.with_suffix(".part")
+        temp.write_text(json.dumps([os.environ["GITHUB_SHA"], sorted(portable), selectors], default=sorted))
         temp.replace(args.output)
     elif args.command == "macos":
         run_macos(

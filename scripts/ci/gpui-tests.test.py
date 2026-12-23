@@ -4181,6 +4181,31 @@ class ScopeTest(unittest.TestCase):
                 self.assertNotEqual(scope[focused_key], full[focused_key])
                 self.assertEqual(scope[main_key], full[focused_key])
 
+    def test_windows_precomputed_selectors_match_inline_discovery_only_for_this_checkout_and_scope(self):
+        packages = ["ardia-sync", "ardia-fs", "gpui_windows"]
+        portable = ["ardia-fs"]
+        expected = gpui.focused_selectors(packages, "windows", gpui.WINDOWS_ONLY_TEST_CRATES | set(portable))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_SHA="revision"):
+            path = Path(tmp) / "selectors.json"
+            with patch.dict(os.environ, GPUI_WINDOWS_SELECTORS=str(path)):
+                self.assertEqual(gpui.windows_selectors(packages, portable), expected)
+                subprocess.run([
+                    sys.executable, "-I", str(gpui.REPO / "scripts/ci/gpui-tests.py"),
+                    "windows-selectors", str(path), "--crates", ",".join(packages),
+                    "--portable-crates", ",".join(portable),
+                ], check=True)
+                with patch.object(gpui, "focused_selectors", side_effect=AssertionError):
+                    self.assertEqual(gpui.windows_selectors(packages, portable), expected)
+                with patch.object(gpui, "focused_selectors", return_value={"ardia-sync": expected["ardia-sync"]}) as scan:
+                    self.assertEqual(gpui.windows_selectors(["ardia-sync"], portable), {"ardia-sync": expected["ardia-sync"]})
+                    scan.assert_called_once()
+                with patch.object(gpui, "focused_selectors", return_value={}) as scan:
+                    self.assertEqual(gpui.windows_selectors(packages, []), {})
+                    scan.assert_called_once()
+                with patch.dict(os.environ, GITHUB_SHA="other"), patch.object(gpui, "focused_selectors", return_value={}) as scan:
+                    self.assertEqual(gpui.windows_selectors(packages, portable), {})
+                    scan.assert_called_once()
+
     def test_macos_precomputed_selectors_match_inline_discovery_only_for_this_checkout_and_scope(self):
         packages = ["ardia-sync", "ardia-fs", "gpui_macos"]
         expected = gpui.focused_selectors(packages, "macos", gpui.MACOS_ONLY_TEST_CRATES)
@@ -5550,23 +5575,22 @@ class WindowsArchiveTest(unittest.TestCase):
         self.assertIn("-T0", piped.call_args.args[1])
         self.assertIn("--long=27", piped.call_args.args[1])
 
-    def test_linux_archive_uses_the_same_large_zstd_window_when_packing_and_unpacking(self):
+    def test_linux_archive_uses_fast_zstd_level_one_and_matching_window_when_packing_and_unpacking(self):
         with patch.object(gpui, "pipe") as piped, patch.object(gpui, "zstd_program", return_value="zstd"):
             sample = self.put("target/debug/sample.bin", b"z")
             archive = self.root / "linux-tests.tar.zst"
             archive.write_bytes(b"z")
             gpui.pack_linux_tests([sample], archive, self.root)
-        self.assertIn("-6", piped.call_args.args[1])
-        self.assertNotIn("-1", piped.call_args.args[1])
+        self.assertIn("-1", piped.call_args.args[1])
+        self.assertNotIn("-6", piped.call_args.args[1])
         self.assertIn("-T0", piped.call_args.args[1])
-        self.assertIn("--long=30", piped.call_args.args[1])
-        self.assertIn("--zstd=ldmMinMatch=32", piped.call_args.args[1])
+        self.assertIn("--long=27", piped.call_args.args[1])
         (self.root / gpui.LINUX_TESTS_MANIFEST).write_text(json.dumps({
             "packages": [], "harnesses": [], "executables": [], "standard": [], "doctests": 0, "ignored_doctests": 0,
         }))
         with patch.object(gpui, "pipe") as unpack, patch.object(gpui, "zstd_program", return_value="zstd"):
             gpui.load_linux_tests(self.root, [], [])
-        self.assertIn("--long=30", unpack.call_args.args[0])
+        self.assertIn("--long=27", unpack.call_args.args[0])
 
     def test_pack_linux_tests_strips_unneeded_elf_symbols_without_mutating_originals(self):
         elf_ok = self.put("target/debug/deps/app-1", b"\x7fELForiginal-debug-payload")
@@ -6127,7 +6151,7 @@ class WindowsArchiveTest(unittest.TestCase):
             os.utime(fresh.parent, (2, 2))
             (directory / "incremental/link").symlink_to(protected.parent)
             doc = self.put(directory.parent / "doc/index.html")
-            with patch.object(gpui.time, "time", return_value=86402), patch.object(gpui.subprocess, "run"):
+            with patch.object(gpui.time, "time", return_value=gpui.STICKY_PRUNE_CUTOFF_SECONDS + 2), patch.object(gpui.subprocess, "run"):
                 gpui.prune_sticky(self.root)
             self.assertFalse(old.exists())
             self.assertFalse(doc.exists())
@@ -6154,7 +6178,7 @@ class WindowsArchiveTest(unittest.TestCase):
         (fingerprints / dangling.parent.parent.name).symlink_to(self.root / "missing")
         for path in (compiled.parent, generated.parent.parent, orphan.parent.parent, modern.parent.parent, stale.parent.parent):
             os.utime(path, (1, 1))
-        with patch.object(gpui.time, "time", return_value=86402), patch.object(gpui.subprocess, "run"):
+        with patch.object(gpui.time, "time", return_value=gpui.STICKY_PRUNE_CUTOFF_SECONDS + 2), patch.object(gpui.subprocess, "run"):
             gpui.prune_sticky(self.root)
         for path in (orphan, stale):
             self.assertFalse(path.parent.parent.exists(), path)
@@ -6166,7 +6190,7 @@ class WindowsArchiveTest(unittest.TestCase):
         modern = self.put(self.target / "build/core/0000000000000004/out/generated")
         os.utime(modern.parent.parent, (1, 1))
         os.utime(orphan.parent.parent, (1, 1))
-        with patch.object(gpui.time, "time", return_value=86402), patch.object(gpui.subprocess, "run"):
+        with patch.object(gpui.time, "time", return_value=gpui.STICKY_PRUNE_CUTOFF_SECONDS + 2), patch.object(gpui.subprocess, "run"):
             gpui.prune_sticky(self.root)
         self.assertTrue(orphan.exists())
         self.assertFalse(modern.exists())
@@ -7266,6 +7290,70 @@ unused = { path = "unused", optional = true }
             stack.enter_context(patch.object(gpui, "run_doctests", return_value=(0, 0)))
             gpui.run_linux(["gpui_linux"], sk_out)
         self.assertEqual(json.loads(sk_out.read_text())["shadow_knockout_exe"], str(sk_exe))
+
+    def test_windows_full_unification_keeps_test_feature_crate_when_unify_equals_packages(self):
+        packages = ["ardia-app", "gpui_windows"]
+        kept_exe = self.put("target/debug/deps/gpui_windows-1111111111111111.exe", b"kept")
+        extra_exe = self.put("target/debug/deps/ardia_test_features-2222222222222222.exe", b"extra")
+        seen_unify = []
+
+        def fake_focused(pkgs, harnesses, *, unify_packages=(), **options):
+            seen_unify.append((set(unify_packages), options["runtime_packages"]))
+            return (
+                {},
+                [
+                    ("gpui_windows", "gpui_windows", ("lib",), kept_exe, self.root),
+                    ("ardia-test-features", "ardia_test_features", ("lib",), extra_exe, self.root),
+                ],
+                [],
+            )
+
+        packed_files = []
+
+        def fake_pack(files, archive, root):
+            packed_files.extend(files)
+            archive.write_bytes(b"zst")
+            return ""
+
+        out = self.root / "win-full"
+        with patch.object(gpui, "build_focused_windows_tests", side_effect=fake_focused), \
+                patch.object(gpui, "windows_harnesses", return_value=[]), \
+                patch.object(gpui, "pack_windows_tests", side_effect=fake_pack), \
+                patch.object(gpui, "run_doctests", return_value=(1, 0)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            gpui.build_windows_tests(
+                packages, out, run_harnesses="focused", root=self.root, unify_packages=packages, full_windows=True,
+            )
+        self.assertEqual(seen_unify, [(set(packages), set(packages))])
+        self.assertEqual(gpui.test_feature_packages(seen_unify[0][0]), {"ardia-test-features"})
+        self.assertIn(kept_exe, packed_files)
+        self.assertNotIn(extra_exe, packed_files)
+        manifest = json.loads((out / gpui.WINDOWS_TESTS_MANIFEST).read_text())
+        self.assertEqual([entry[0] for entry in manifest["standard"]], ["gpui_windows"])
+
+    def test_linux_target_flags_omit_unused_harnesses_and_match_workspace_integration_tests(self):
+        self.assertEqual(gpui.STICKY_PRUNE_CUTOFF_SECONDS, 43200)
+        crates = ["ardia-app", "ardia-app-host", "ardia-ui", "ardia-engine", "gpui_platform", "gpui_linux"]
+        no_os = gpui.linux_target_flags(crates, gpui.linux_harnesses(crates, run_harnesses=False, run_visual=False))
+        self.assertEqual(no_os[:2], ["--lib", "--bins"])
+        for omitted in (
+            "macos_harnesses", "refusal_dialog_attached", "fake_engine", "attached_linux",
+            "attached_macos", "attached_windows", "shots", "scale", "appkit_main_thread", "framework_load",
+        ):
+            self.assertNotIn(omitted, no_os)
+        self.assertIn("integration", no_os)
+        self.assertIn("shadow_knockout", no_os)
+
+        with_os = gpui.linux_target_flags(crates, gpui.linux_harnesses(crates, run_harnesses=True, run_visual=False))
+        for needed in ("refusal_dialog_attached", "fake_engine", "attached_linux"):
+            self.assertIn(needed, with_os)
+        for still_omitted in ("macos_harnesses", "shots", "scale", "attached_macos", "attached_windows"):
+            self.assertNotIn(still_omitted, with_os)
+
+        with_visual = gpui.linux_target_flags(crates, gpui.linux_harnesses(crates, run_harnesses=False, run_visual=True))
+        self.assertIn("shots", with_visual)
+        self.assertNotIn("scale", with_visual)
+        self.assertNotIn("refusal_dialog_attached", with_visual)
 
     def test_linux_unification_keeps_main_features_even_when_no_packages_are_added(self):
         packages = ["ardia-app", "gpui_platform"]
