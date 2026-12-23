@@ -214,6 +214,14 @@ and filming rules, and `.agents/guides/conventions.md` › Environment variables
   spelled, at startup and again once `chrome://flags` have become switches, and unsets `SSLKEYLOGFILE`
   (`ac_main_delegate.cc` `kSwitchesThatOpenTheProfile`; `--trace profileGate` logs the parsed and gated command lines
   both times, `--test applyProfileGate` applies the gate on the mock keychain too).
+- **The debugging port keeps the profile loaded.** Ardia adds `--no-startup-window` on macOS, Windows and Linux. With
+  `--remote-debugging-port` or `--remote-debugging-pipe` as well, Chromium holds the browser process and the last used
+  profile for the whole run (`chrome_devtools_manager_delegate.cc`, `kRemoteDebugging`), which a person's Ardia doesn't
+  do. Such an instance proves nothing about a profile unloading, its extension processes ending or Ardia staying open:
+  60 of 60 tries for #13319 passed that way and had to be withdrawn. Test those without either switch, through the
+  control socket and real input, and watch the profile in Chromium's own log
+  (`--enable-logging=stderr --vmodule=profile_manager=1`, `Unloading profile`). If no try logs an unload, report "no
+  unload seen", not a pass.
 - **`reauth=granted`** (engine `ac_reauth.cc`) grants macOS re-auth requests in background mode (otherwise refused,
   each reported as `reauth.requested`). Like every `ARDIA_TEST` key it counts only in a build that isn't signed for
   distribution, on a scratch data dir and Chrome's mock keychain, so it can never reveal what the real "Ardia Safe
