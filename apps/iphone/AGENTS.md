@@ -121,6 +121,9 @@ Storage
   history data must be added to `LiveServices.forgetStoredBrowsing`.
 - Keychain items are `ThisDeviceOnly`, not synchronizable, and use the data-protection keychain. `KeychainItem.write`
   updates in place and falls back to add.
+- At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
+  keeps the pairing, shows sync as waiting and is tried again. A `pairing.json` that is there but can't be read is tried
+  again too, with Connect still on screen in case it never can be.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
   reopened; a second failure shows a message. A store written by a newer Ardia fails with its own message.
 

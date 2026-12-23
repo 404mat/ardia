@@ -313,12 +313,12 @@ struct AdapterTests {
     #expect(throws: (any Error).self) { try store.setAside(file: .journal, reason: "../bad") }
 
     let pairings = SyncPairingStore(directory: scratch.root.appending(path: "pairing"))
-    #expect(pairings.load() == nil)
+    #expect(try pairings.load() == nil)
     let pairing = SyncPairing(deviceId: "dev-1", deviceName: "Phone", folderBookmark: Data([9]), folderName: "Ardia", folderIdentity: "abc")
     try pairings.save(pairing)
-    #expect(pairings.load() == pairing)
+    #expect(try pairings.load() == pairing)
     pairings.remove()
-    #expect(pairings.load() == nil)
+    #expect(try pairings.load() == nil)
   }
 
   @Test("Private downloads stay out of the store and regular library yet remain previewable, retryable and removable in Incognito until it ends")
