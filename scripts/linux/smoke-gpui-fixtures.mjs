@@ -16,7 +16,7 @@ function makeTempDir(t, beforeRemoving = () => {}) {
     try {
       await beforeRemoving(dir);
     } finally {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      rmSync(dir, { recursive: true, force: true });
     }
   });
   return dir;
