@@ -449,16 +449,16 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(len(expected), len(apple_names) + len(engine_names))
         by_names = {tuple(job.names): job for job in jobs}
         self.assertIn((hidden,), by_names)
-        self.assertEqual(by_names[(hidden,)].weight, 1400)
-        self.assertEqual(by_names[(kept,)].weight, 1300)
-        self.assertEqual(by_names[(pip_reopen,)].weight, 900)
+        self.assertEqual(by_names[(kept,)].weight, 1400)
+        self.assertEqual(by_names[(hidden,)].weight, 1000)
+        self.assertEqual(by_names[(pip_reopen,)].weight, 600)
         self.assertEqual(by_names[(pip_doc,)].weight, 500)
         self.assertEqual(by_names[(other_probe,)].weight, 55)
         self.assertFalse(gpui.can_overlap_attached(by_names[(hidden,)], ("lib",)))
         queue = gpui.LibtestQueue(1)
         queue.add(jobs)
         first_four = [tuple(queue.take().names) for _ in range(4)]
-        self.assertEqual(first_four, [(hidden,), (kept,), (pip_reopen,), (pip_doc,)])
+        self.assertEqual(first_four, [(kept,), (hidden,), (pip_reopen,), (pip_doc,)])
 
     def test_macos_release_deferred_batches_libtests_by_global_weight(self):
         hidden = "metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome"
@@ -1594,9 +1594,9 @@ class RunnerTest(unittest.TestCase):
     def test_linux_starts_expensive_ui_sweeps_on_separate_shards_before_ordinary_batches(self):
         heavy = {
             "tests::titlebar_double_click_targets::double_clicking_any_top_bar_control_high_or_centred_never_zooms": 1000,
-            "tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar": 1150,
-            "tests::top_apps_boundary::a_row_swept_across_six_top_apps_and_collapsed_pinned_folders_never_flips_back": 1000,
-            "tests::top_apps_boundary::a_row_swept_across_nine_top_apps_and_collapsed_pinned_folders_never_flips_back": 1000,
+            "tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar": 1410,
+            "tests::top_apps_boundary::a_row_swept_across_six_top_apps_and_collapsed_pinned_folders_never_flips_back": 730,
+            "tests::top_apps_boundary::a_row_swept_across_nine_top_apps_and_collapsed_pinned_folders_never_flips_back": 730,
             "tests::nested_fold::nested_folds_of_400_tabs_with_the_active_tab_outside_stay_inside_the_frame_budget": 150,
         }
         ordinary = [
@@ -1672,7 +1672,8 @@ class RunnerTest(unittest.TestCase):
             if count == 12:
                 slow = leaders | {placement, displays}
                 self.assertEqual(sum(any(j.names[0] in slow for j in shard) for shard in partitions), len(slow))
-        self.assertEqual(gpui.libtest_test_weight(keys), 1550)
+        self.assertEqual(gpui.libtest_test_weight(folds), 1410)
+        self.assertEqual(gpui.libtest_test_weight(keys), 880)
         self.assertEqual(gpui.libtest_test_weight("store::harness::scenarios::the_store_keeps_every_invariant_at_every_crash_point_and_failed_write"), 600)
         outliers = set(ui + state)
         for shard in shards:
@@ -1688,6 +1689,35 @@ class RunnerTest(unittest.TestCase):
                 if outliers.intersection(job.names):
                     self.assertEqual(len(job.names), 1)
                     self.assertGreater(job.weight, gpui.LIBTEST_SECRET_SERVICE_WEIGHT)
+
+    def test_linux_isolates_and_spreads_heavy_a11y_focus_keyboard_and_soak_tests(self):
+        heavy = {
+            "tests::a11y_coverage::old_labels_in_onboarding_checkboxes": 1280,
+            "tests::viewless_page_focus_walk::a_page_switched_to_gets_the_keyboard_once_nothing_covers_it": 910,
+            "tests::keyboard_owner::no_three_moves_of_the_keyboard_leave_ardia_waiting_for_a_key_the_page_hears": 800,
+            "tests::command_bar_soak::new_tab_opens_the_bar_after_every_three_things_that_can_happen": 630,
+            "tests::a11y_coverage::old_labels_in_onboarding_choices": 530,
+            "tests::a11y_coverage::old_labels_in_live_folders": 490,
+            "tests::command_bar_soak::new_tab_still_opens_the_bar_after_hours_of_use": 430,
+        }
+        ordinary = [f"popovers::downloads::tests::fast_{i}" for i in range(64)]
+        standard = [("ardia-ui", "ardia_ui", ("lib",), Path("ardia_ui"), self.scratch)]
+        with patch.object(gpui, "list_libtests", side_effect=[[], [*ordinary, *heavy]]):
+            jobs, expected, _ = gpui.linux_libtest_jobs(standard, ["ardia-ui"])
+        by_names = {tuple(job.names): job for job in jobs}
+        for name, weight in heavy.items():
+            self.assertIn((name,), by_names)
+            self.assertEqual(by_names[(name,)].weight, weight)
+        shards = [gpui.shard_libtest_jobs(jobs, index, 8) for index in range(1, 9)]
+        placed = {
+            name: index
+            for index, shard in enumerate(shards)
+            for job in shard
+            for name in job.names
+            if name in heavy
+        }
+        self.assertEqual(len(set(placed.values())), len(heavy))
+        self.assertCountEqual((j.identity(n) for shard in shards for j in shard for n in j.names), expected)
 
     def test_linux_splits_slow_ui_and_app_batches_and_frontloads_timeouts(self):
         ui = [
