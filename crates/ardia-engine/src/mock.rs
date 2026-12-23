@@ -1831,10 +1831,14 @@ impl BrowserEngine for MockBrowserEngine {
                 {
                     old.tabs.retain(|t| *t != tab);
                     old.pinned.remove(&tab);
+                    events.push(EngineEvent::TabRemoved { window: from, tab });
                     if old.active == Some(tab) {
                         old.active = old.tabs.last().copied();
+                        events.extend(
+                            old.active
+                                .map(|tab| EngineEvent::TabActivated { window: from, tab }),
+                        );
                     }
-                    events.push(EngineEvent::TabRemoved { window: from, tab });
                 }
                 state.tab(tab)?.window = Some(window);
                 state.tab(tab)?.info.browser_id = window.get() as i32;
@@ -2794,6 +2798,24 @@ mod tests {
         assert!(!engine.is_started());
         assert_eq!(engine.tab_info(tab), Err(EngineError::UnknownTab(tab)));
         assert_eq!(engine.quit(), Err(EngineError::NotStarted));
+    }
+
+    #[test]
+    fn a_window_reports_the_neighbour_it_shows_when_its_page_moves_away() {
+        let (engine, first, _) = engine_with_window();
+        let second = engine
+            .create_window(Rect::new(0.0, 0.0, 800.0, 600.0))
+            .unwrap();
+        let near = background_tab(&engine, first);
+        let page = background_tab(&engine, first);
+        engine.activate_tab(first, page).unwrap();
+        let events = engine.subscribe();
+        engine.adopt_tab(second, page).unwrap();
+        let reported = EngineEvent::TabActivated {
+            window: first,
+            tab: near,
+        };
+        assert!(events.drain().contains(&reported));
     }
 
     #[test]
