@@ -342,10 +342,10 @@ the pattern lint and Clippy run on each GPUI PR. The app bundle runs for packagi
 Windows attached checks are skipped when every changed path is macOS-only.
 
 **Green CI on a change to shared code proves Linux only.** A pull request that changes only shared or Linux files
-usually starts no Windows and no Mac job, not even to compile, and still turns green (`land` adds the Mac for some
-crates, such as `ardia-ui` and `ardia-engine`). Before asking for `land`, show the new tests passing by name on
-Windows and on a Mac (`scripts/agent/run --ci --runner windows`, and a build Mac or `--runner macos`), or write
-"Linux only" in the pull request.
+usually starts no Windows and no Mac job, not even to compile, and still turns green. Adding `land` starts no GPUI run
+either; its wider scope applies only when a run starts or is re-run after the label. Before asking for `land`, show
+the new tests passing by name on Windows and on a Mac (`scripts/agent/run --ci --runner windows`, and a build Mac or
+`--runner macos`), or write "Linux only" in the pull request.
 
 A push to main that touches `gpui.yml`'s paths tests only what changed since the push before it. A newer push replaces
 a run that is still waiting, and no later run on main picks up the replaced run's changes. Even `full-ci` and release
