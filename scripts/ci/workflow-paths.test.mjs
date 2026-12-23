@@ -1714,7 +1714,10 @@ test("Linux releases fan out from each compiler to native packaging and Flatpak 
     assert.equal(upload.with.name, "linux-ci-bins-${{ env.CPU }}");
     assert.equal(upload.with.path, "${{ runner.temp }}/linux-bins-archive/linux-bins.tar.zst");
     assert.equal(upload.with["compression-level"], 0);
-    assert.match(build.steps.find((step) => step.id === "build").run, /tar -C "\$bins" -I 'zstd -T0 -3' -cf "\$RUNNER_TEMP\/linux-bins-archive\/linux-bins\.tar\.zst" libardia_app_host\.so libardia_app_host\.so\.debug ardia-update-verify/);
+    const buildStep = build.steps.find((step) => step.id === "build");
+    assert.equal(buildStep.env.ARDIA_SKIP_SYMBOLS, "${{ (needs.identity.outputs.main_thread_waits != 'true' && env.RELEASE_MODE != 'true') && '1' || '0' }}");
+    assert.match(buildStep.run, /if \[ "\$\{ARDIA_SKIP_SYMBOLS:-0\}" != 1 \]; then\n\s+cp "\$app_lib\.debug" "\$bins\/libardia_app_host\.so\.debug"\n\s+archive_files\+=\(libardia_app_host\.so\.debug\)\nfi/);
+    assert.match(buildStep.run, /tar -C "\$bins" -I 'zstd -T0 -1' -cf "\$RUNNER_TEMP\/linux-bins-archive\/linux-bins\.tar\.zst" "\$\{archive_files\[@\]\}"/);
     assert.doesNotMatch(upload.if, /RELEASE_MODE/);
     const packages = jobs[`release-packages-${cpu}`];
     const flatpak = jobs[`release-flatpak-${cpu}`];
@@ -2830,6 +2833,29 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
   assert.equal(armPackage[armDownload + 1].if, armPackage[armDownload].if);
   checkZstd(armPackage[armDownload + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
   assert.ok(armDownload + 1 < armPackage.findIndex((step) => step.id === "assemble"));
+});
+
+test("Linux and Windows package triggers drop unused actions and scripts and Windows cache uses zstd -1", () => {
+  const linuxTriggers = triggerPaths(workflow("linux.yml"), "pull_request");
+  assert.ok(!matched(linuxTriggers, ".github/actions/rust-env/action.yml"));
+  assert.ok(!matched(linuxTriggers, ".github/actions/rust-cache-save/action.yml"));
+  assert.ok(matched(linuxTriggers, "engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png"));
+  const linuxDepth = YAML.parse(workflow("linux.yml")).jobs.identity.steps.find((step) => step.id === "depth").with.script;
+  assert.ok(linuxDepth.includes('"--package", "linux", "--base", base, "--push"'));
+  const windowsTriggers = triggerPaths(workflow("windows.yml"), "pull_request");
+  assert.ok(!matched(windowsTriggers, ".github/actions/rust-env/install-nextest/action.yml"));
+  assert.ok(matched(windowsTriggers, ".github/actions/rust-env/action.yml"));
+  assert.ok(matched(windowsTriggers, ".github/actions/rust-env/windows-cache.sh"));
+  assert.ok(!matched(windowsTriggers, "scripts/windows/engine/05-build.sh"));
+  assert.ok(!matched(windowsTriggers, "scripts/windows/engine/patches/sample.patch"));
+  assert.ok(!matched(windowsTriggers, "scripts/windows/film-gpui.ps1"));
+  assert.ok(!matched(windowsTriggers, "scripts/windows/keep-in-front.ps1"));
+  assert.ok(matched(windowsTriggers, "scripts/windows/engine/prebuilt.json"));
+  assert.ok(matched(windowsTriggers, "scripts/windows/engine/inputs/Ardia.ico"));
+  assert.ok(matched(windowsTriggers, "scripts/windows/assemble-gpui.ps1"));
+  const cacheScript = repoFile(".github/actions/rust-env/windows-cache.sh");
+  assert.match(cacheScript, /zstd\.exe -T0 -1 --long=27 -q > "\$archive\.zst"/);
+  assert.doesNotMatch(cacheScript, /zstd\.exe -T0 -3 --long=27/);
 });
 
 test("Windows sparse checkouts keep build inputs separate from packaging and smoke inputs", (t) => {
