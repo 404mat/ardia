@@ -85,6 +85,7 @@ x11rb::atom_manager! {
         _GTK_FRAME_EXTENTS,
         _GTK_EDGE_CONSTRAINTS,
         _NET_CLIENT_LIST_STACKING,
+        _ARDIA_FOCUS_MOVED,
     }
 }
 
@@ -744,7 +745,8 @@ impl X11WindowState {
                 | xinput::XIEventMask::BUTTON_PRESS
                 | xinput::XIEventMask::BUTTON_RELEASE
                 | xinput::XIEventMask::ENTER
-                | xinput::XIEventMask::LEAVE;
+                | xinput::XIEventMask::LEAVE
+                | xinput::XIEventMask::FOCUS_IN;
             if supports_xinput_gestures {
                 // x11rb 0.13 doesn't define XIEventMask constants for gesture
                 // events, so we construct them from the event opcodes (each
@@ -1030,7 +1032,11 @@ impl X11Window {
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             xcb: xcb.clone(),
             x_window,
-            native_views: super::X11NativeViews::new(xcb.clone(), x_window),
+            native_views: super::X11NativeViews::new(
+                xcb.clone(),
+                x_window,
+                atoms._ARDIA_FOCUS_MOVED,
+            ),
             frame_demand: Rc::default(),
         };
 
@@ -2113,6 +2119,10 @@ impl PlatformWindow for X11Window {
 
     fn keys_are_elsewhere(&self) -> bool {
         self.0.native_views.keys_are_elsewhere()
+    }
+
+    fn tell_window_manager_focus_moved(&self) {
+        self.0.native_views.tell_window_manager_focus_moved();
     }
 
     fn set_focused_native_view(&self, id: Option<gpui::NativeViewId>) {

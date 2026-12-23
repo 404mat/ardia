@@ -6455,6 +6455,24 @@ test("finding an X11 screen never waits for the X server", () => {
   assert.match(functionBody(display, "refresh_interval"), /randr_get_screen_resources_current/);
 });
 
+test("the window manager hears of every X11 focus move, so its next focus request isn't too old", () => {
+  const folder = "third_party/gpui/gpui_linux/src/linux/x11";
+  const views = production(read(`${folder}/native_views.rs`));
+  const others = ["client", "window", "clipboard", "xim_handler"].map((name) => production(read(`${folder}/${name}.rs`)));
+  const moves = (text) => (text.match(/\bset_input_focus\(/g) ?? []).length;
+  assert.deepEqual([moves(views), ...others.map(moves)], [1, 0, 0, 0, 0], "only X11NativeViews::move_focus sets the X focus");
+  assert.match(functionBody(views, "move_focus"), /set_input_focus\([\s\S]*self\.tell_window_manager_focus_moved\(\);/);
+  assert.match(functionBody(views, "tell_window_manager_focus_moved"), /PropMode::APPEND[\s\S]*self\.focus_moved/);
+  assert.match(others[0], /Event::XinputFocusIn\(event\) => \{[^}]*\.move_keys_off_window\(event\.time\);/, "an answer to the window's focus carries that event's time");
+  assert.equal((others[0].match(/move_keys_off_window\(/g) ?? []).length, 1);
+  for (const path of ["window/browser_window/engine_page_focus.rs", "little_ardia/page_focus.rs"]) {
+    const text = production(read(`crates/ardia-ui/src/${path}`));
+    const asked = (text.match(/\bhost\.focus_page\([^;]*;/g) ?? []).length;
+    const told = (text.match(/\bhost\.focus_page\([^;]*;\s*window\.tell_window_manager_focus_moved\(\);/g) ?? []).length;
+    assert.ok(asked > 0 && asked === told, `${path}: the engine moves the X focus on a connection of its own, so tell the window manager after each request`);
+  }
+});
+
 test("X11 pointer icons are read from disk by a worker, never inside mouse handling or drawing", () => {
   const folder = "third_party/gpui/gpui_linux/src/linux/x11";
   const client = read(`${folder}/client.rs`);
