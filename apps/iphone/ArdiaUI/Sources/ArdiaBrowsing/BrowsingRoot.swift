@@ -454,7 +454,7 @@ public struct BrowsingRoot: View {
       },
       copyLink: {
         guard let url = tab.state.shareableURL else { return }
-        LinkPasteboard.copy(url, isPrivate: tab.isPrivate)
+        LinkPasteboard.copy(model.core.cleanLink(url), isPrivate: tab.isPrivate)
         model.toasts.show(.copiedLink())
       },
       share: {

@@ -89,9 +89,10 @@ public struct DeckRoot: View {
     actions.open = { tab, frame in open(tab, from: frame, geometry: geometry) }
     actions.close = { tab in close(tab, geometry: geometry) }
     actions.copy = { tab in
-      DeckPasteboard.copy(tab.url, isPrivate: tab.isPrivate)
+      DeckPasteboard.copy(tab.url, isPrivate: tab.isPrivate, core: app.core)
       app.toasts.show(.copiedLink())
     }
+    actions.cleanLink = { app.core.cleanLink($0).url }
     actions.pin = { [weak deck] tab in deck?.togglePin(tab) }
     actions.menu = { [weak deck] tab, phase in
       switch phase {

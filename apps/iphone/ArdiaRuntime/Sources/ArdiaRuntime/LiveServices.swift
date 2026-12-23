@@ -172,7 +172,7 @@ public final class LiveServices {
       clearNeverSaved: {},
       exportTabs: { [weak model] in
         guard let model else { return }
-        Self.share(text: model.tabs.tabs.filter { !$0.isPrivate && $0.hasPage }.map(\.url).joined(separator: "\n"))
+        Self.share(text: Self.exportedTabs(model.tabs.tabs, core: model.core))
       },
       nightShadeChanged: { [weak nightShade] in nightShade?.applyAll() },
       setNotifications: { [weak notifications] kind, on in notifications?.set(kind, on: on) }
@@ -399,6 +399,10 @@ public final class LiveServices {
   @concurrent
   nonisolated static func save(_ snapshot: SystemSnapshot) async -> Bool {
     SnapshotStore.shared?.save(snapshot) ?? false
+  }
+
+  static func exportedTabs(_ tabs: [CoreTab], core: any CoreServices) -> String {
+    tabs.filter { !$0.isPrivate && $0.hasPage }.map { core.cleanUrl($0.url) }.joined(separator: "\n")
   }
 
   static func share(text: String) {

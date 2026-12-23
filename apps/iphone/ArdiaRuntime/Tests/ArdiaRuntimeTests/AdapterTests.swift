@@ -7,6 +7,7 @@ import ArdiaShell
 import Foundation
 import Testing
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 @testable import ArdiaRuntime
 
@@ -672,8 +673,8 @@ struct AdapterRuleTests {
       currentSpace: { nil }, web: WebSession(), sites: sites,
       nightShade: NightShadeController(sites: sites, globalMode: { .disabled }, webViews: { [] }),
       translation: TranslationPreferences(runtime: nil, defaults: defaults),
-      copyLink: { copied.append(($0, $1)) })
-    for (url, isPrivate) in [("https://open.example/", false), ("https://private.example/", true)] {
+      copyLink: { copied.append(($0.url, $1)) })
+    for (url, isPrivate) in [("https://open.example/?utm_source=mail", false), ("https://private.example/?fbclid=x", true)] {
       try runtime.apply(.open(url: url, isPrivate: isPrivate, fromAnotherApp: false), nowMs: Date().unixMilliseconds)
       model.refreshTabs()
       source.perform(.copyLink)
@@ -682,6 +683,27 @@ struct AdapterRuleTests {
     #expect(copied.map(\.isPrivate) == [false, true])
     #expect(model.toasts.current == nil)
     await runtime.close()
+  }
+
+  @Test("Copied, shared and exported links lose only their trackers", arguments: [
+    ("https://shop.example/item?id=7&utm_source=mail&fbclid=x#reviews", "https://shop.example/item?id=7#reviews"),
+    ("https://youtu.be/abc?si=tracker&t=42", "https://youtu.be/abc?t=42"),
+    ("https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd", "https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd"),
+    ("file:///tmp/a.pdf?utm_source=mail", "file:///tmp/a.pdf?utm_source=mail"),
+    ("mailto:a@b.example?utm_source=mail", "mailto:a@b.example?utm_source=mail"),
+  ])
+  func cleanLinks(link: String, clean: String) throws {
+    let runtime = CoreRuntime()
+    let url = try #require(URL(string: link))
+    let copied = try #require(LinkPasteboard.items(for: runtime.cleanLink(url)).first)
+    #expect((copied[UTType.url.identifier] as? URL)?.absoluteString == clean)
+    #expect(copied[UTType.utf8PlainText.identifier] as? String == clean)
+    let page = NSObject()
+    let shared = runtime.cleanShareItems([url, page])
+    #expect((shared.first as? URL)?.absoluteString == clean)
+    #expect(shared.last as? NSObject === page)
+    let tabs = [false, true].map { CoreTab(id: "\($0)", url: link, title: "", isPrivate: $0, lastActiveMs: 1) }
+    #expect(LiveServices.exportedTabs(tabs, core: runtime) == clean)
   }
 
   @Test("Transient folder unavailability maps to notConnected while a missing folder stays folderUnreadable")
