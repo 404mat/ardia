@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
@@ -4524,6 +4524,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
 
   const rustEnv = doc.jobs.rust.steps.find((step) => step.id === "env");
   assert.equal(rustEnv.with.lock_hash, "${{ needs.changes.outputs.mobile_lock_hash }}");
+  assert.equal(rustEnv.with.cache_window_hours, "12");
 
   const xcSteps = doc.jobs.xcframework.steps;
   const xcPrebuilt = xcSteps.find((step) => step.id === "prebuilt");
@@ -4534,11 +4535,12 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   assert.equal(xcRustEnv.with.lock_hash, "${{ needs.changes.outputs.mobile_lock_hash }}");
   assert.equal(xcRustEnv.with.cache_window_hours, "4");
   const casKey = xcSteps.find((step) => step.id === "cas-key");
-  assert.ok(casKey.run.includes("date -u '+%G-W%V %Y%m%d %H'"));
+  assert.ok(casKey.run.includes("date -u '+%Y%m%d %H'"));
   assert.ok(casKey.run.includes("window="));
   assert.ok(casKey.run.includes("ardia_ui_hash="));
   assert.ok(!casKey.run.includes("date -u +%Y-%m"));
   assert.ok(!casKey.run.includes("date -u +%d"));
+  assert.ok(!casKey.run.includes("%G-W%V"));
   const casRestore = xcSteps.find((step) => step.id === "cas");
   assert.equal(casRestore.with.key, "${{ steps.cas-key.outputs.prefix }}${{ steps.cas-key.outputs.window }}");
   const spmRestore = xcSteps.find((step) => step.id === "spm");
@@ -4567,8 +4569,8 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   const simStep = xcSteps[simTestIdx];
   assert.equal(simStep.env.RUN_ARDIA_UI_TESTS, "${{ needs.changes.outputs.ardia_ui }}");
   assert.equal(simStep.env.RUN_MOBILE_CORE_TESTS, "${{ needs.changes.outputs.mobile_core_changed }}");
-  assert.ok(simStep.run.includes("swift test --disable-index-store"));
-  assert.equal((simStep.run.match(/COMPILATION_CACHE_LIMIT_SIZE=2048/g) ?? []).length, 3);
+  assert.ok(simStep.run.includes('swift test --disable-index-store -j "$ncpu"'));
+  assert.equal((simStep.run.match(/COMPILATION_CACHE_LIMIT_SIZE=512/g) ?? []).length, 3);
   assert.ok(repoFile("apps/iphone/scripts/release-ios").includes("COMPILATION_CACHE_LIMIT_SIZE=2048"));
   const cargoToml = repoFile("Cargo.toml");
   assert.match(cargoToml, /\[profile\.mobile-ci\]\ninherits = "release"\nopt-level = 0\nlto = false\ncodegen-units = 64\ndebug = 0\npanic = "unwind"\n\n\[profile\.mobile-ci\.package\."\*"]\nopt-level = 1/);
@@ -4579,7 +4581,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   assert.ok(!androidPrebuilt.with.key.includes("'Cargo.lock'"));
   const androidRustEnv = androidSteps.find((step) => step.id === "env");
   assert.equal(androidRustEnv.with.lock_hash, "${{ needs.changes.outputs.mobile_lock_hash }}");
-  assert.equal(androidRustEnv.with.cache_window_hours, "4");
+  assert.equal(androidRustEnv.with.cache_window_hours, "24");
   const androidPrewarm = androidSteps.find((step) => step.run?.includes(":app:mergeExtDexDebug"));
   assert.ok(androidPrewarm);
   for (const task of [":design:assembleDebug", ":engine:assembleDebug", ":app:generateSeededSchemes", ":app:generateMaterialSymbols", ":app:shareLauncherIcon", ":app:sharePhoneSources", ":app:mergeExtDexDebug"]) {
@@ -4632,7 +4634,8 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   const androidRelRust = androidRelease.steps.find((step) => step.id === "rust-env");
   assert.equal(androidRelRust.with.cache_prefix, "mobile-core-android-v2");
   const androidRelGradleKey = androidRelease.steps.find((step) => step.id === "gradle-key");
-  assert.ok(androidRelGradleKey.run.includes("mobile-core-gradle-v3-"));
+  assert.equal(androidRelGradleKey.env.HASH, gradleKey.env.HASH);
+  assert.equal(androidRelGradleKey.run, gradleKey.run);
   const androidRelGradle = androidRelease.steps.find((step) => step.id === "gradle");
   assert.ok(!androidRelGradle.with["restore-keys"].includes("mobile-core-gradle-v1-"));
   assert.ok(!androidRelGradle.with["restore-keys"].includes("mobile-core-gradle-v2-"));
@@ -4655,7 +4658,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
       ".gradle/caches/8.14/scripts/stale",
       ".gradle/caches/transforms-4/old",
       ".gradle/caches/jars-9/old",
-      ".gradle/caches/build-cache-1/old",
+      ".gradle/caches/build-cache-1",
       ".gradle/caches/journal-1/old",
       ".gradle/caches/modules-2/files-2.1/keep",
       ".gradle/caches/modules-2/metadata-2.107/keep",
@@ -4664,12 +4667,29 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
     ]) {
       mkdirSync(join(home, rel), { recursive: true });
     }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const staleEntry = join(home, ".gradle/caches/build-cache-1/stale-entry");
+    const oldWithinWindow = join(home, ".gradle/caches/build-cache-1/lru-evicted");
+    const newestEntry = join(home, ".gradle/caches/build-cache-1/fresh-keep");
+    writeFileSync(staleEntry, "123456");
+    utimesSync(staleEntry, nowSec - 4 * 86400, nowSec - 4 * 86400);
+    writeFileSync(oldWithinWindow, "12345678");
+    utimesSync(oldWithinWindow, nowSec - 3600, nowSec - 3600);
+    writeFileSync(newestEntry, "12345678");
+    utimesSync(newestEntry, nowSec - 10, nowSec - 10);
+    writeFileSync(join(home, ".gradle/caches/build-cache-1/build-cache-1.lock"), "x");
+    writeFileSync(join(home, ".gradle/caches/build-cache-1/gc.properties"), "x");
+    writeFileSync(join(home, ".gradle/caches/build-cache-1/partial.tmp"), "x");
     writeFileSync(join(home, ".gradle/caches/9.9.1/file-access.bin"), "x");
     writeFileSync(join(home, ".gradle/caches/modules-2/modules-2.lock"), "x");
     writeFileSync(join(home, ".gradle/caches/modules-2/gc.properties"), "x");
     writeFileSync(join(home, ".gradle/wrapper/dists/gradle-9.9.1-bin/hash/gradle-9.9.1-bin.zip"), "zip");
     writeFileSync(join(home, ".gradle/wrapper/dists/gradle-9.9.1-bin/hash/gradle-9.9.1-bin.zip.ok"), "ok");
-    const result = spawnSync("bash", ["-c", trim.run], { cwd: dir, env: { ...process.env, HOME: home }, encoding: "utf8" });
+    const result = spawnSync("bash", ["-c", trim.run], {
+      cwd: dir,
+      env: { ...process.env, HOME: home, GRADLE_BUILD_CACHE_MAX_BYTES: "12" },
+      encoding: "utf8",
+    });
     assert.equal(result.status, 0, `${label}: ${result.stdout}${result.stderr}`);
     for (const removed of [
       ".gradle/caches/9.9.1/transforms",
@@ -4679,7 +4699,11 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
       ".gradle/caches/8.14",
       ".gradle/caches/transforms-4",
       ".gradle/caches/jars-9",
-      ".gradle/caches/build-cache-1",
+      ".gradle/caches/build-cache-1/stale-entry",
+      ".gradle/caches/build-cache-1/lru-evicted",
+      ".gradle/caches/build-cache-1/build-cache-1.lock",
+      ".gradle/caches/build-cache-1/gc.properties",
+      ".gradle/caches/build-cache-1/partial.tmp",
       ".gradle/caches/journal-1",
       ".gradle/caches/modules-2/modules-2.lock",
       ".gradle/caches/modules-2/gc.properties",
@@ -4690,6 +4714,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
     }
     for (const kept of [
       ".gradle/caches/9.9.1/scripts/keep",
+      ".gradle/caches/build-cache-1/fresh-keep",
       ".gradle/caches/modules-2/files-2.1/keep",
       ".gradle/caches/modules-2/metadata-2.107/keep",
       ".gradle/wrapper/dists/gradle-9.9.1-bin/hash/gradle-9.9.1-bin.zip.ok",
@@ -5172,7 +5197,7 @@ test("ios-release exports the signed IPA on 6-vCPU Blacksmith, uploads on free m
   assert.notEqual(failBuild.res.status, 0);
 });
 
-test("mobile-core cas-key produces weekly prefix and zero-padded 4-hour UTC window", (t) => {
+test("mobile-core cas-key produces daily prefix and zero-padded 4-hour UTC window", (t) => {
   const casKey = YAML.parse(workflow("mobile-core.yml")).jobs.xcframework.steps.find((step) => step.id === "cas-key");
   const dir = mkdtempSync(join(tmpdir(), "mobile-cas-key-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -5191,14 +5216,134 @@ test("mobile-core cas-key produces weekly prefix and zero-padded 4-hour UTC wind
     assert.equal(res.status, 0, res.stdout + res.stderr);
     return Object.fromEntries(readFileSync(out, "utf8").trim().split("\n").map((line) => line.split("=")));
   };
-  const morning = runCase("2026-W52 20261221 03");
-  assert.equal(morning.prefix, "xcode-cas-mobile-core-27B123-2026-W52-");
-  assert.equal(morning.window, "20261221-00");
+  const morning = runCase("20261221 03");
+  assert.equal(morning.prefix, "xcode-cas-mobile-core-27B123-20261221-");
+  assert.equal(morning.window, "00");
   assert.equal(morning.ardia_ui_hash, "abcdef012345");
-  const midday = runCase("2026-W52 20261221 09");
-  assert.equal(midday.window, "20261221-08");
-  const night = runCase("2026-W52 20261221 23");
-  assert.equal(night.window, "20261221-20");
+  const midday = runCase("20261221 09");
+  assert.equal(midday.window, "08");
+  const night = runCase("20261221 23");
+  assert.equal(night.window, "20");
+  const nextDay = runCase("20261222 01");
+  assert.equal(nextDay.prefix, "xcode-cas-mobile-core-27B123-20261222-");
+  assert.equal(nextDay.window, "00");
+});
+
+test("mobile-core simulator and app build finish phase 1 before ArdiaUI swift test uses all CPUs", (t) => {
+  const simStep = YAML.parse(workflow("mobile-core.yml")).jobs.xcframework.steps.find(
+    (step) => step.name === "Simulator tests, iPhone UI tests, and app build",
+  );
+  const dir = mkdtempSync(join(tmpdir(), "mobile-sim-lanes-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "packages/mobile-core"), { recursive: true });
+  mkdirSync(join(dir, "apps/iphone/ArdiaRuntime"), { recursive: true });
+  mkdirSync(join(dir, ".ci/spm/checkouts"), { recursive: true });
+
+  const runCase = (env) => {
+    const tmp = mkdtempSync(join(dir, "run-"));
+    const events = join(tmp, "events.log");
+    writeFileSync(events, "");
+    const stub = [
+      'sysctl() { echo 6; }',
+      'xcodebuild() {',
+      '  local scheme="" jobs="" prev=""',
+      '  for arg in "$@"; do',
+      '    if [ "$prev" = -scheme ]; then scheme="$arg"; fi',
+      '    if [ "$prev" = -jobs ]; then jobs="$arg"; fi',
+      '    prev="$arg"',
+      '  done',
+      '  printf "start:%s:j=%s\\n" "$scheme" "$jobs" >> "$EVENTS"',
+      '  sleep 0.05',
+      '  printf "end:%s\\n" "$scheme" >> "$EVENTS"',
+      '  if [ "${FAIL_SCHEME:-}" = "$scheme" ]; then echo "failed $scheme"; return 1; fi',
+      '}',
+      'swift() {',
+      '  local jobs="" prev=""',
+      '  for arg in "$@"; do',
+      '    if [ "$prev" = -j ]; then jobs="$arg"; fi',
+      '    prev="$arg"',
+      '  done',
+      '  printf "start:ArdiaUI:j=%s\\n" "$jobs" >> "$EVENTS"',
+      '  printf "end:ArdiaUI\\n" >> "$EVENTS"',
+      '  if [ "${FAIL_UI:-0}" = 1 ]; then echo "failed ArdiaUI"; return 1; fi',
+      '}',
+    ].join("\n");
+    const res = spawnSync("bash", ["--norc", "-c", `${stub}\n${simStep.run}`], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        SCRATCH: join(dir, ".ci"),
+        RUNNER_TEMP: tmp,
+        SIM_DEVICE: "SIM-1",
+        SPM_CACHE_HIT: "1",
+        RUN_MOBILE_CORE_TESTS: "true",
+        RUN_ARDIA_UI_TESTS: "true",
+        EVENTS: events,
+        ...env,
+      },
+    });
+    return {
+      res,
+      events: readFileSync(events, "utf8").trim().split("\n").filter(Boolean),
+    };
+  };
+
+  const full = runCase({});
+  assert.equal(full.res.status, 0, full.res.stdout + full.res.stderr);
+  assert.ok(full.events.includes("start:ArdiaMobileCore:j=3"));
+  assert.ok(full.events.includes("start:ArdiaRuntime:j=3"));
+  assert.ok(full.events.includes("start:Ardia:j=3"));
+  assert.ok(full.events.includes("start:ArdiaUI:j=6"));
+  const uiStart = full.events.indexOf("start:ArdiaUI:j=6");
+  assert.ok(full.events.indexOf("end:ArdiaRuntime") < uiStart);
+  assert.ok(full.events.indexOf("end:Ardia") < uiStart);
+
+  const noUi = runCase({ RUN_ARDIA_UI_TESTS: "false", RUN_MOBILE_CORE_TESTS: "false" });
+  assert.equal(noUi.res.status, 0, noUi.res.stdout + noUi.res.stderr);
+  assert.ok(!noUi.events.some((line) => line.includes("ArdiaUI")));
+  assert.ok(!noUi.events.some((line) => line.includes("ArdiaMobileCore")));
+
+  const failSim = runCase({ FAIL_SCHEME: "ArdiaRuntime" });
+  assert.notEqual(failSim.res.status, 0);
+  assert.ok(failSim.events.includes("start:ArdiaUI:j=6"));
+
+  const failApp = runCase({ FAIL_SCHEME: "Ardia" });
+  assert.notEqual(failApp.res.status, 0);
+
+  const failUi = runCase({ FAIL_UI: "1" });
+  assert.notEqual(failUi.res.status, 0);
+});
+
+test("mobile-core gradle-bc-check detects whether restored cache contains build-cache entries", (t) => {
+  const step = YAML.parse(workflow("mobile-core.yml")).jobs.android.steps.find((s) => s.id === "gradle-bc-check");
+  assert.ok(step);
+  const dir = mkdtempSync(join(tmpdir(), "gradle-bc-check-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const runCheck = (home) => {
+    const out = join(dir, `out-${Math.random().toString(16).slice(2)}`);
+    writeFileSync(out, "");
+    const res = spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", step.run], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: home, GITHUB_OUTPUT: out },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    return readFileSync(out, "utf8").trim();
+  };
+  const emptyHome = join(dir, "empty");
+  mkdirSync(emptyHome, { recursive: true });
+  assert.equal(runCheck(emptyHome), "present=false");
+
+  const lockOnlyHome = join(dir, "lock-only");
+  mkdirSync(join(lockOnlyHome, ".gradle/caches/build-cache-1"), { recursive: true });
+  writeFileSync(join(lockOnlyHome, ".gradle/caches/build-cache-1/build-cache-1.lock"), "");
+  writeFileSync(join(lockOnlyHome, ".gradle/caches/build-cache-1/gc.properties"), "");
+  assert.equal(runCheck(lockOnlyHome), "present=false");
+
+  const warmHome = join(dir, "warm");
+  mkdirSync(join(warmHome, ".gradle/caches/build-cache-1"), { recursive: true });
+  writeFileSync(join(warmHome, ".gradle/caches/build-cache-1/a1b2c3d4"), "payload");
+  assert.equal(runCheck(warmHome), "present=true");
 });
 
 test("engine-series.yml uses blobless sparse checkout, main-only cache save, and gates checker tests on PRs", (t) => {
