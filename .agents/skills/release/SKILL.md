@@ -302,6 +302,10 @@ the candidate exists (`run_in_background`; about 40 minutes), and start 4c on th
 scripts/benchmarks/desktop/stable-gate.sh dist/<version>-rc/export/Ardia.app   # or CI's Ardia-<version>.dmg or .zip
 ```
 
+To prepare earlier than you time, run it twice with the same candidate, control and `--out`: `--only-prepare`, then
+`--prepared` within 10 hours. The second makes no template and exits 12 when the preparation is missing, old or for
+another build. A copy whose startup components from Google never install is made again, four times at most.
+
 It takes the perflab lock for the whole run, so no other agent's timing shares the Mac; while another job holds it, it
 waits up to `GATE_LOCK_WAIT` seconds (default 3600), then gives up with exit 75 without starting anything. The control
 is the newest published stable below the candidate (its DMG from GitHub; `--previous <version>` names one, `--control`
