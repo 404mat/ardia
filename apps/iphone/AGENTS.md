@@ -208,6 +208,8 @@ UI
   Settings search field and the main search bar agree. A result's route is `setting:<name>`; opening it pushes the
   item's page, scrolls to the row and flashes it once. `SettingsItemTests` fails when a page gains a raw `Toggle` or
   `Picker`; rows that are not app settings (per-site, rule editors, lists) stay in its `unindexedControls` baseline.
+- A link to an archived tab still restores it in one step on the main thread, with `fetch_archived_waiting` (#14632).
+  Moving the read to a worker needs a reliable way to tell that the person has moved on (#14666).
 - Archive Inactive Tabs is saved but never runs (#13832). Its default has to become Never (#11137) before it does.
 - Keep Playing in the Background defaults on. WebKit owns audio playback under the app's `audio` background mode.
   Leave the native audio session to voice search and Talk to Me. Setting its category to playback did not prevent
