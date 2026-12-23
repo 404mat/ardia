@@ -5872,3 +5872,25 @@ test("a change to any workflow runs the GPUI planner tests", () => {
   const result = spawnSync("python3", ["-IB", join(REPO, "scripts/ci/gpui-plan.test.py")], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
 });
+
+test("every release workflow gates every entry job to .github/OWNER.td", () => {
+  const owners = repoFile(".github/OWNER.td")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  assert.ok(owners.length > 0, ".github/OWNER.td must list at least one owner");
+  for (const name of ["release.yml", "ios-release.yml", "android-release.yml", "mobile-release.yml"]) {
+    const doc = YAML.parse(workflow(name), { merge: true });
+    const jobs = Object.entries(doc.jobs ?? {});
+    assert.ok(jobs.length > 0, `${name} has no jobs`);
+    for (const [jobId, job] of jobs) {
+      if (job.needs) continue;
+      const cond = String(job.if ?? "");
+      for (const field of ["github.actor", "github.triggering_actor"]) {
+        const match = new RegExp(`contains\\(fromJSON\\('(\\[[^']*\\])'\\),\\s*${field.replace(".", "\\.")}\\)`).exec(cond);
+        assert.ok(match, `${name} entry job ${jobId} must gate ${field} to .github/OWNER.td`);
+        assert.deepEqual(JSON.parse(match[1]).sort(), [...owners].sort(), `${name} ${jobId} ${field} list must match .github/OWNER.td`);
+      }
+    }
+  }
+});
