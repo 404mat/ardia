@@ -3,6 +3,7 @@ use std::io::{self, PipeReader, Read};
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,7 @@ use crate::coordinator::AppCoordinator;
 use crate::coordinator::quit::saving::save_everything_by;
 
 const LIMIT: Duration = Duration::from_secs(2);
+const STILL_HERE: Duration = Duration::from_secs(10);
 const ASKED: u8 = 1;
 const ASKED_BY_ARDIA: u8 = 2;
 const SAVED: u8 = 3;
@@ -20,12 +22,15 @@ static WAKE: AtomicI32 = AtomicI32::new(-1);
 static OWNER: AtomicI32 = AtomicI32::new(0);
 
 type Job = Box<dyn FnOnce() + Send>;
+type Mark = fn(&AppCoordinator, Instant);
 
 pub(crate) fn save_first(app: &Arc<AppCoordinator>) -> Option<Box<dyn Any>> {
     let app = app.weak();
-    match Watch::start(spawn, LIMIT, move |deadline| {
+    let save = move |deadline| {
+        pages_end_from_now_on(&app);
         save(&app, deadline, mark_ended)
-    }) {
+    };
+    match Watch::start(spawn, LIMIT, save) {
         Ok(watch) => Some(Box::new(watch)),
         Err(problem) => {
             log::warn!("a logout won't wait for the last changes to be saved: {problem}");
@@ -38,18 +43,17 @@ fn spawn(job: Job) -> io::Result<()> {
     crate::counted::thread_under("ardia-session-end", crate::counted::token(), job)
 }
 
-fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark_ended: fn(Instant)) -> bool {
+fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark: Mark) -> bool {
     let Some(app) = app.upgrade() else {
         return true;
     };
-    app.session_ending.store(true, Ordering::Release);
     let quitting = app.is_shutting_down();
     let saved = app.store().is_shut_down() || save_everything_by(&app, deadline);
     if quitting || app.is_shutting_down() {
         return false;
     }
     if saved {
-        mark_ended(deadline);
+        mark(&app, deadline);
     } else {
         log::warn!("not everything was saved before the session ended");
     }
@@ -57,7 +61,60 @@ fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark_ended: fn(Instant)) 
     true
 }
 
-fn mark_ended(deadline: Instant) {
+pub(crate) fn save_for_an_announced_end(app: &Weak<AppCoordinator>) {
+    save_within(LIMIT, app, note_the_end);
+    let app = app.clone();
+    crate::counted::schedule_under("ardia-session-end-late", STILL_HERE, move || {
+        pages_count_again(&app);
+    });
+}
+
+fn note_the_end(app: &AppCoordinator, deadline: Instant) {
+    let _one_at_a_time = app.session_note.lock();
+    if app.session_ending.load(Ordering::Acquire) {
+        ardia_telemetry::expect_session_end(true, deadline);
+    }
+}
+
+pub(crate) fn session_goes_on(app: &Weak<AppCoordinator>) {
+    let Some(app) = app.upgrade() else {
+        return;
+    };
+    let _one_at_a_time = app.session_note.lock();
+    app.session_ending.store(false, Ordering::Release);
+    ardia_telemetry::expect_session_end(false, Instant::now() + LIMIT);
+}
+
+fn pages_end_from_now_on(app: &Weak<AppCoordinator>) {
+    if let Some(app) = app.upgrade() {
+        app.session_ending.store(true, Ordering::Release);
+    }
+}
+
+fn pages_count_again(app: &Weak<AppCoordinator>) {
+    if let Some(app) = app.upgrade() {
+        app.session_ending.store(false, Ordering::Release);
+    }
+}
+
+fn save_within(limit: Duration, app: &Weak<AppCoordinator>, mark: Mark) {
+    pages_end_from_now_on(app);
+    let deadline = Instant::now() + limit;
+    let (done, saved) = sync_channel(1);
+    let app = app.clone();
+    let tell = done.clone();
+    let saving = spawn(Box::new(move || {
+        if save(&app, deadline, mark) {
+            let _ = tell.send(());
+        }
+    }));
+    if saving.is_ok() {
+        let _ = saved.recv_timeout(limit);
+    }
+    drop(done);
+}
+
+fn mark_ended(_: &AppCoordinator, deadline: Instant) {
     crate::telemetry::session_ending_captures();
     let snapshot_by = (Instant::now() + TELEMETRY_SNAPSHOT_WAIT).min(deadline);
     let ending =
@@ -308,7 +365,7 @@ mod tests {
             _ => NEVER,
         };
         let watch = Watch::start(spawn, limit, move |deadline| {
-            save(&weak, deadline, |_| say("marked as ended"))
+            save(&weak, deadline, |_, _| say("marked as ended"))
         });
         if ["too early", "no thread"].contains(&scenario) {
             assert!(watch.is_err());
@@ -327,6 +384,7 @@ mod tests {
             "stuck",
             "asked twice",
             "outlived",
+            "announced and stuck",
             "asked again from inside",
         ]
         .contains(&scenario)
@@ -366,6 +424,17 @@ mod tests {
                 assert!(!is_ours());
             }
             _ => open_tab(&app),
+        }
+        let marked: Mark = |_, _| say("expected to end");
+        match scenario {
+            "announced first" => save_within(NEVER, &app.weak(), marked),
+            "announced and stuck" => {
+                let asked = Instant::now();
+                save_within(SOON, &app.weak(), marked);
+                assert!(asked.elapsed() >= SOON);
+                std::process::exit(0);
+            }
+            _ => {}
         }
         LIMIT_ENDS.set(Instant::now() + limit).unwrap();
         if scenario == "asked from inside" {
@@ -441,6 +510,36 @@ mod tests {
         let ran = run_fresh("stuck");
         assert_eq!(ran.code, Some(AT_THE_LIMIT), "{}", ran.said);
         assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
+    }
+
+    #[test]
+    fn a_logout_the_desktop_announced_first_is_marked_for_good_by_the_signal() {
+        let ran = run_fresh("announced first");
+        assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{}", ran.said);
+        assert!(ran.session.contains(LATE_TAB), "{}", ran.session);
+        for said in ["SAID expected to end", "SAID marked as ended"] {
+            assert_eq!(ran.said.matches(said).count(), 1, "{}", ran.said);
+        }
+    }
+
+    #[test]
+    fn pages_count_as_crashed_again_once_a_logout_is_called_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let data = DataDir::new(folder.path());
+        let (store, _) = BrowserStore::open(data, LoadOptions::default()).unwrap();
+        let engine = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(Arc::new(store), engine, crate::CoordinatorConfig::default());
+        save_within(NEVER, &app.weak(), |_, _| {});
+        assert!(app.pages_end_with_the_app());
+        session_goes_on(&app.weak());
+        assert!(!app.pages_end_with_the_app());
+    }
+
+    #[test]
+    fn a_stuck_save_holds_the_desktop_up_only_until_the_limit() {
+        let ran = run_fresh("announced and stuck");
+        assert_eq!(ran.code, Some(0), "{}", ran.said);
+        assert!(!ran.said.contains("SAID expected to end"), "{}", ran.said);
     }
 
     #[test]
