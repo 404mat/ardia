@@ -638,7 +638,7 @@
       "macos": "implemented",
       "windows": "tracked:#8163",
       "linux": "tracked:#8164",
-      "iphone": "implemented",
+      "iphone": "tracked:#11177",
       "android": "implemented",
       "mobileKey": "settings.barMatchesPage"
     },
@@ -682,7 +682,7 @@
       "macos": "implemented",
       "windows": "not-applicable:liquid-glass-is-an-apple-material",
       "linux": "not-applicable:liquid-glass-is-an-apple-material",
-      "iphone": "implemented",
+      "iphone": "tracked:#11177",
       "android": "desktop-only:liquid-glass-apple-only",
       "mobileKey": "settings.barTint"
     },
@@ -690,7 +690,7 @@
       "macos": "implemented",
       "windows": "tracked:#13138",
       "linux": "tracked:#13138",
-      "iphone": "implemented",
+      "iphone": "tracked:#13266",
       "android": "implemented",
       "mobileKey": "settings.collapseBottomBar",
       "needs": [
@@ -708,7 +708,7 @@
       "macos": "implemented",
       "windows": "not-applicable:liquid-glass-is-an-apple-material",
       "linux": "not-applicable:liquid-glass-is-an-apple-material",
-      "iphone": "implemented",
+      "iphone": "tracked:#11177",
       "android": "implemented",
       "mobileKey": "settings.interfaceStyle"
     },
