@@ -1173,6 +1173,33 @@ test("Linux GPUI consumers wait only for their own architecture's build", () => 
   }
 });
 
+test("a release candidate that lost a Linux package ends red, a real release may go on without it", (t) => {
+  const { jobs } = YAML.parse(workflow("linux.yml"));
+  const guards = ["release-assemble-x64", "release-assemble-arm64"].map((id) => jobs[id].steps.at(-1));
+  for (const guard of guards) {
+    assert.equal(guard.name, "A release candidate has every package");
+    assert.equal(guard.if, "github.event.inputs.dry_run != 'false'");
+  }
+  assert.equal(YAML.parse(workflow("release.yml")).on.workflow_dispatch.inputs.dry_run.type, "boolean");
+  const dir = mkdtempSync(join(tmpdir(), "dropped-package-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "linux"));
+  const judge = (lines) => {
+    writeFileSync(join(dir, "linux/provenance.txt"), `${["version 1.2.3", "deb 0a  Ardia.deb", ...lines].join("\n")}\n`);
+    writeFileSync(join(dir, "summary.md"), "");
+    const run = spawnSync("bash", ["-c", guards[0].run], { encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: join(dir, "summary.md"), CPU: "x64" } });
+    return { status: run.status, said: run.stdout + run.stderr, summary: readFileSync(join(dir, "summary.md"), "utf8") };
+  };
+  for (const planned of [[], ["cli dropped: no pinned Linux arm64 command"], ["flatpak deferred: linux-flatpak-export-arm64"]]) {
+    assert.deepEqual(judge(planned), { status: 0, said: "", summary: "" }, planned.join());
+  }
+  const lost = judge(["rpm dropped: it failed the GPUI smoke gate (smoke-rpm/results.json)", "flatpak dropped: Flatpak build failed in run 7"]);
+  assert.equal(lost.status, 1);
+  assert.match(lost.said, /::error::Linux x64: rpm dropped: it failed the GPUI smoke gate[\s\S]*::error::Linux x64: flatpak dropped:/);
+  assert.match(lost.summary, /rpm dropped: it failed[^\n]*\n[^\n]*flatpak dropped/);
+  for (const text of [lost.said, lost.summary]) assert.match(text, /Re-run the job that dropped it/);
+});
+
 test("Mac release shards run sync once and every release and Darwin root test exactly once", () => {
   const { jobs } = YAML.parse(workflow("release.yml"));
   const job = jobs["macos-tests"];
