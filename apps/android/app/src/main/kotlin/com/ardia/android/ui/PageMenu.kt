@@ -214,7 +214,7 @@ fun PageMenuSheet(browser: Browser, tab: Tab, page: Page?) {
                     }
                 }
                 MenuGroup {
-                    item { MenuRow(ArdiaSymbols.plus, if (tab.isPrivate) "New Incognito Tab" else "New Tab") { dismiss(browser::newTab) } }
+                    item { MenuRow(ArdiaSymbols.plus, if (tab.isPrivate) "New Incognito Tab" else "New Tab") { dismiss { browser.newTabLike(tab) } } }
                     if (!tab.isPrivate) item { MenuRow(ArdiaSymbols.eyes, "New Incognito Tab") { dismiss(browser::newIncognitoTab) } }
                     if (page != null && TranslationConsent.offered(url)) {
                         item {
