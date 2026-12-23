@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+pub use super::super::command_line_fixtures_tests::{cli_manifest, entry, saved};
 use super::super::migrate::Migration;
 use super::super::programs_tests::{Bench, bench, launcher};
 use super::*;
@@ -12,12 +13,6 @@ use crate::plugins::legacy_install::{KNOWN_ROOTS, LegacySpec};
 use crate::plugins::official::tests::{Entry, file, gz, pin_entry, sha, tar};
 use crate::plugins::official::{FetchFailure, Limits, Store, folder_id, verify_and_publish};
 use crate::plugins::records::approval_hash;
-
-pub fn cli_manifest(version: &str, extra_caps: &str) -> String {
-    format!(
-        r#"{{"manifest":3,"id":"cli","name":"Command Line","version":"{version}","official":true,"capabilities":{{"programs":true{extra_caps}}},"contributes":{{"programs":[{{"name":"ardia","path":"bin/ardia","claim":true}}]}}}}"#
-    )
-}
 
 pub fn archive(version: &str, extra_caps: &str) -> Vec<u8> {
     let text = cli_manifest(version, extra_caps);
@@ -42,34 +37,6 @@ pub fn archive(version: &str, extra_caps: &str) -> Vec<u8> {
             kind: b'0',
         },
     ]))
-}
-
-pub fn entry(bytes: &[u8], legacy: Option<LegacySpec>) -> PinEntry {
-    PinEntry {
-        name: "cli".into(),
-        title: "Command Line".into(),
-        icon: "terminal.fill".into(),
-        version: "1.0.0".into(),
-        sha256: sha(bytes),
-        trusted: Vec::new(),
-        preselected: true,
-        blurb: "Drive Ardia from your terminal.".into(),
-        file: Some("cli.tar.gz".into()),
-        url: Some("https://example.invalid/cli.tar.gz".into()),
-        reserved_programs: vec!["ardia".into()],
-        example: None,
-        legacy_install: legacy,
-        v3: true,
-    }
-}
-
-pub fn saved(bench: &Bench, bytes: &[u8]) -> PathBuf {
-    let path = bench
-        .scratch
-        .root
-        .join(format!("cli-{}.tar.gz", sha(bytes)));
-    std::fs::write(&path, bytes).unwrap();
-    path
 }
 
 pub struct Served(pub Vec<u8>);

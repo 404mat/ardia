@@ -169,7 +169,7 @@ impl Machine {
                         machine.bench.manager.disable(CONTROL_PLUGIN);
                     }
                     Step::PluginUpdatesWhileRestoring => {
-                        machine.updated_while_running(&newer);
+                        machine.update_must_arrive(&newer);
                     }
                     Step::ServerTakenThenSettingWhileRestoring => {
                         machine.engine_says("off", 0, Some(STOPPED));
@@ -177,7 +177,7 @@ impl Machine {
                     }
                     _ => {
                         machine.engine_says("off", 0, Some(STOPPED));
-                        machine.updated_while_running(&newer);
+                        machine.update_must_arrive(&newer);
                     }
                 });
             }
@@ -202,7 +202,7 @@ impl Machine {
                         self.plugin_restarts();
                     }
                     _ => {
-                        self.updated_while_running(&newer);
+                        self.update_must_arrive(&newer);
                     }
                 }
             }
@@ -215,6 +215,15 @@ impl Machine {
                 *self.answer.lock() = Answer::Starts;
             }
         }
+    }
+
+    fn update_must_arrive(&self, newer: &str) {
+        let approved = self.saved_state(false).has("approved");
+        let updated = self.updated_while_running(newer);
+        assert!(
+            updated || !approved,
+            "the approved plugin wasn't updated to {newer}"
+        );
     }
 
     fn saved_state(&self, person_wants_it: bool) -> Saved {

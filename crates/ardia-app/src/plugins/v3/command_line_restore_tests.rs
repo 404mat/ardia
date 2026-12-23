@@ -172,9 +172,10 @@ fn a_tampered_plugin_never_restores_control() {
         .manager
         .official_root()
         .join(CONTROL_PLUGIN)
-        .join("bin/ardia");
+        .join("bin")
+        .join(program_file("ardia"));
     machine.quit();
-    std::fs::write(program, "#!/bin/sh\necho tampered\n").unwrap();
+    std::fs::write(program, script("tampered")).unwrap();
     assert_not_restored(&mut machine, "the installed copy was changed");
     assert!(!machine.bench.manager.is_running(CONTROL_PLUGIN));
 }
@@ -214,7 +215,8 @@ fn assert_stays_off_after(what: &'static str, change: impl FnOnce(&Machine)) {
 fn a_plugin_changed_while_the_engine_answers_never_gets_control() {
     assert_stays_off_after("changed while the engine answers", |machine| {
         let folder = machine.bench.manager.official_root().join(CONTROL_PLUGIN);
-        std::fs::write(folder.join("bin/ardia"), "#!/bin/sh\necho changed\n").unwrap();
+        let program = folder.join("bin").join(program_file("ardia"));
+        std::fs::write(program, script("changed")).unwrap();
     });
 }
 
