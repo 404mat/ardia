@@ -6465,12 +6465,11 @@ test("the window manager hears of every X11 focus move, so its next focus reques
   assert.match(functionBody(views, "tell_window_manager_focus_moved"), /PropMode::APPEND[\s\S]*self\.focus_moved/);
   assert.match(others[0], /Event::XinputFocusIn\(event\) => \{[^}]*\.move_keys_off_window\(event\.time\);/, "an answer to the window's focus carries that event's time");
   assert.equal((others[0].match(/move_keys_off_window\(/g) ?? []).length, 1);
-  for (const path of ["window/browser_window/engine_page_focus.rs", "little_ardia/page_focus.rs"]) {
-    const text = production(read(`crates/ardia-ui/src/${path}`));
-    const asked = (text.match(/\bhost\.focus_page\([^;]*;/g) ?? []).length;
-    const told = (text.match(/\bhost\.focus_page\([^;]*;\s*window\.tell_window_manager_focus_moved\(\);/g) ?? []).length;
-    assert.ok(asked > 0 && asked === told, `${path}: the engine moves the X focus on a connection of its own, so tell the window manager after each request`);
-  }
+  const silent = (text) => (text.match(/\.focus_page\(/g) ?? []).length - (text.match(/\.focus_page\([^;]*;\s*window\.tell_window_manager_focus_moved\(\);/g) ?? []).length;
+  assert.equal(silent("host.focus_page(tab);\nwindow.tell_window_manager_focus_moved();\nlet took = host.focus_page(tab);\n"), 1);
+  const callers = rust(ui).filter((path) => /\.focus_page\(/.test(production(read(path))));
+  assert.ok(callers.length >= 3, `expected the browser window and Little Ardia to ask the engine for a page's focus, found ${callers}`);
+  assert.deepEqual(callers.filter((path) => silent(production(read(path))) > 0), [], "the engine moves the X focus on a connection of its own, so tell the window manager after each request");
 });
 
 test("X11 pointer icons are read from disk by a worker, never inside mouse handling or drawing", () => {

@@ -3686,6 +3686,7 @@ impl BrowserWindowView {
                 if let Some(host) = host {
                     ardia_telemetry::counts::count("page_focus_restored_after_commit");
                     host.focus_page(tab);
+                    window.tell_window_manager_focus_moved();
                 }
             });
             window.request_redraw();
