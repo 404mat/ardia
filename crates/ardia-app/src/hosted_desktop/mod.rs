@@ -7,6 +7,7 @@ use ardia_engine::BrowserEngine;
 use crate::boot::{HostedBoot, QUIT_DRAIN, drain_profile_writers_by, hosted_coordinator};
 use crate::cli::{self, CliOutcome, LaunchConfig};
 use crate::coordinator::AppCoordinator;
+use crate::next_start::{NextStart, Start};
 use crate::quit_steps::Step;
 use crate::shell::{self, ShellMode};
 use crate::shutdown_watchdog::during;
@@ -272,9 +273,7 @@ fn save_profile_then_settings(
     }
 }
 
-type NextStart = Option<Box<dyn FnOnce()>>;
-
-fn next_start(coordinator: &Arc<AppCoordinator>) -> NextStart {
+fn next_start(coordinator: &Arc<AppCoordinator>) -> Option<Start> {
     use crate::windows_updates::{
         HeldAtQuit, held_at_quit, install_after_saving, reopen_after_refused_install,
         session_ending,
@@ -302,7 +301,7 @@ fn let_go(hosted: Hosted) -> bool {
 
 fn let_go_then(
     hosted: Hosted,
-    choose_next: impl FnOnce(&Arc<AppCoordinator>) -> NextStart,
+    choose_next: impl FnOnce(&Arc<AppCoordinator>) -> Option<Start>,
 ) -> bool {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let Hosted {
@@ -312,13 +311,7 @@ fn let_go_then(
         kept,
     } = hosted;
     let deadline = crate::boot::arm_shutdown_watchdog(QUIT_DRAIN);
-    let mut next = catch_unwind(AssertUnwindSafe(|| {
-        during(Step::NextStart, || choose_next(&coordinator))
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("the app panicked while it chose what starts after it");
-        None
-    });
+    let next = NextStart::note(|| choose_next(&coordinator));
     let LastSaves {
         drained,
         settings_ended,
@@ -371,13 +364,7 @@ fn let_go_then(
         crate::profiling::stop();
     });
     let settings_ended = settings_ended && std::time::Instant::now() < deadline;
-    if drained {
-        step("started what comes after it", &mut || {
-            if let Some(start) = next.take() {
-                during(Step::StartNext, start);
-            }
-        });
-    }
+    next.start_if_saved(drained);
     if settings_ended {
         drop(instance);
     } else {
@@ -397,6 +384,8 @@ mod tests {
     const STUCK_STOP: &str = "ARDIA_HOSTED_STUCK_STOP_DIR";
     const LETTING_GO: &str = "letting go";
     const NEXT_START: &str = "ARDIA_HOSTED_NEXT_START_DIR";
+    const WHICH_QUIT: &str = "ARDIA_HOSTED_WHICH_QUIT";
+    const BEFORE_THE_QUIT: &str = "session-before-the-quit.json";
     const LATE_TAB: &str = "https://opened-just-before-the-quit.example/";
     const SAVED_FIRST: &str = "started after saving: true";
 
@@ -485,6 +474,7 @@ mod tests {
         let Ok(dir) = std::env::var(NEXT_START) else {
             return;
         };
+        let quit = std::env::var(WHICH_QUIT).unwrap();
         let dir = std::path::PathBuf::from(dir);
         let (store, _) = ardia_state::BrowserStore::open(
             ardia_state::DataDir::new(&dir),
@@ -500,6 +490,11 @@ mod tests {
         let crate::instance::Claim::Ours(instance) = crate::instance::claim(&dir).unwrap() else {
             panic!("the scratch folder was already locked");
         };
+        assert!(store.flush(std::time::Duration::from_secs(10)));
+        std::fs::copy(dir.join("session.json"), dir.join(BEFORE_THE_QUIT)).unwrap();
+        let stuck = quit
+            .contains("stuck")
+            .then(|| ardia_state::persistence::pause_next_admitted_rename_in(&dir));
         store
             .dispatch(ardia_state::Action::OpenWindow {
                 kind: ardia_state::windows::WindowKind::Main,
@@ -508,28 +503,37 @@ mod tests {
                 frame: None,
             })
             .unwrap();
+        if let Some((reached, _resume)) = &stuck {
+            std::thread::spawn(move || store.flush(std::time::Duration::from_secs(60)));
+            reached
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the session save reached its rename");
+        }
         let session = dir.join("session.json");
-        let drained = let_go_then(
-            Hosted {
-                instance,
-                coordinator,
-                app: None,
-                kept: Vec::new(),
-            },
-            |_| {
-                Some(Box::new(move || {
-                    let saved = std::fs::read_to_string(&session)
-                        .is_ok_and(|session| session.contains(LATE_TAB));
-                    println!("started after saving: {saved}");
-                }))
-            },
-        );
-        println!("let go, drained {drained}");
+        let start: Start = Box::new(move || {
+            let saved =
+                std::fs::read_to_string(&session).is_ok_and(|session| session.contains(LATE_TAB));
+            println!("started after saving: {saved}");
+        });
+        if quit.starts_with("engine") {
+            crate::boot::shut_down_then(&coordinator, QUIT_DRAIN, |_| Some(start));
+        } else {
+            let drained = let_go_then(
+                Hosted {
+                    instance,
+                    coordinator,
+                    app: None,
+                    kept: Vec::new(),
+                },
+                |_| Some(start),
+            );
+            assert!(drained, "a quit that couldn't save went on");
+        }
+        println!("the quit is over");
         std::process::exit(0);
     }
 
-    #[test]
-    fn what_starts_after_a_quit_starts_once_the_session_is_saved() {
+    fn quit_with_a_start_chosen(quit: &str) -> (tempfile::TempDir, Option<i32>, String) {
         let dir = tempfile::tempdir().unwrap();
         let ended = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -539,13 +543,44 @@ mod tests {
                 "--test-threads=1",
             ])
             .env(NEXT_START, dir.path())
+            .env(WHICH_QUIT, quit)
             .stderr(std::process::Stdio::null())
             .output()
             .unwrap();
-        let said = String::from_utf8_lossy(&ended.stdout);
-        assert_eq!(ended.status.code(), Some(0), "{said}");
-        assert_eq!(said.matches(SAVED_FIRST).count(), 1, "{said}");
-        assert!(said.contains("let go, drained true"), "{said}");
+        let said = String::from_utf8_lossy(&ended.stdout).into_owned();
+        (dir, ended.status.code(), said)
+    }
+
+    #[test]
+    fn what_starts_after_a_quit_starts_once_the_session_is_saved() {
+        for quit in ["app", "engine"] {
+            let (_dir, code, said) = quit_with_a_start_chosen(quit);
+            assert_eq!(code, Some(0), "{quit}: {said}");
+            assert_eq!(said.matches(SAVED_FIRST).count(), 1, "{quit}: {said}");
+            assert!(said.contains("the quit is over"), "{quit}: {said}");
+        }
+    }
+
+    #[test]
+    fn nothing_starts_after_a_quit_that_ran_out_of_time_to_save() {
+        std::thread::scope(|scope| {
+            for quit in ["app, stuck", "engine, stuck"] {
+                scope.spawn(move || {
+                    let (dir, code, said) = quit_with_a_start_chosen(quit);
+                    assert_eq!(
+                        code,
+                        Some(crate::boot::DRAIN_TIMEOUT_EXIT),
+                        "{quit}: {said}"
+                    );
+                    assert!(!said.contains("started after saving"), "{quit}: {said}");
+                    assert_eq!(
+                        std::fs::read(dir.path().join("session.json")).unwrap(),
+                        std::fs::read(dir.path().join(BEFORE_THE_QUIT)).unwrap(),
+                        "{quit}: the session saved before the quit is still whole"
+                    );
+                });
+            }
+        });
     }
 
     #[test]
