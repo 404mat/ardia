@@ -430,9 +430,11 @@ class CoverageTest(unittest.TestCase):
     def test_macos_isolates_and_prioritizes_slow_gpui_apple_and_kept_panels_tests(self):
         hidden = "metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome"
         kept = "macos::kept_panels::a_save_panel_still_answers_when_its_window_closes"
+        pip_reopen = "macos::pip_auto_reopen::a_closed_auto_pip_stays_closed"
+        pip_doc = "macos::pip_document_window::a_document_pip_window_never_activates"
         other_probe = "macos::code_range::armed_panels_never_symbolicate_the_main_thread_stack"
         apple_names = [f"fast_{i}" for i in range(44)] + [hidden]
-        engine_names = [other_probe, kept]
+        engine_names = [other_probe, pip_doc, pip_reopen, kept]
         standard = [
             ("gpui_apple", "gpui_apple", ("lib",), Path("gpui_apple"), self.reports),
             ("ardia-engine", "integration", ("test",), Path("integration"), self.reports),
@@ -447,14 +449,69 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(len(expected), len(apple_names) + len(engine_names))
         by_names = {tuple(job.names): job for job in jobs}
         self.assertIn((hidden,), by_names)
-        self.assertEqual(by_names[(hidden,)].weight, 1200)
-        self.assertEqual(by_names[(kept,)].weight, 1200)
+        self.assertEqual(by_names[(hidden,)].weight, 1400)
+        self.assertEqual(by_names[(kept,)].weight, 1300)
+        self.assertEqual(by_names[(pip_reopen,)].weight, 900)
+        self.assertEqual(by_names[(pip_doc,)].weight, 500)
         self.assertEqual(by_names[(other_probe,)].weight, 55)
         self.assertFalse(gpui.can_overlap_attached(by_names[(hidden,)], ("lib",)))
         queue = gpui.LibtestQueue(1)
         queue.add(jobs)
-        first_two = {tuple(queue.take().names), tuple(queue.take().names)}
-        self.assertEqual(first_two, {(hidden,), (kept,)})
+        first_four = [tuple(queue.take().names) for _ in range(4)]
+        self.assertEqual(first_four, [(hidden,), (kept,), (pip_reopen,), (pip_doc,)])
+
+    def test_macos_release_deferred_batches_libtests_by_global_weight(self):
+        hidden = "metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome"
+        kept = "macos::kept_panels::a_save_panel_still_answers_when_its_window_closes"
+        pip_reopen = "macos::pip_auto_reopen::a_closed_auto_pip_stays_closed"
+        listings = {
+            "app_integration": ["platform::coordinator::fast_one", "platform::coordinator::fast_two"],
+            "engine_integration": [pip_reopen, kept],
+            "gpui_apple": ["fast_apple", hidden],
+        }
+        started = []
+        gate = threading.Event()
+        both_started = threading.Event()
+        lock = threading.Lock()
+
+        def fake_run(job, **_kw):
+            with lock:
+                started.append(tuple(job.names))
+                if len(started) == 2:
+                    both_started.set()
+            gate.wait(5)
+            return {job.identity(name) for name in job.names}
+
+        with gpui.ThreadPoolExecutor(max_workers=2) as pool, \
+                gpui.ThreadPoolExecutor(max_workers=2) as workers, \
+                gpui.ThreadPoolExecutor(max_workers=1) as listing, \
+                gpui.ThreadPoolExecutor(max_workers=1) as native, \
+                patch.object(
+                    gpui,
+                    "list_libtests",
+                    side_effect=lambda exe, _dir, *, ignored=False, **_kw: [] if ignored else listings[exe.name],
+                ), \
+                patch.object(gpui, "run_libtest_job", side_effect=fake_run), \
+                contextlib.redirect_stdout(io.StringIO()):
+            streaming = gpui.MacosTests(
+                pool,
+                listing,
+                workers,
+                native,
+                ["ardia-app", "ardia-engine", "gpui_apple"],
+                [("gpui_platform", "attached_macos")],
+            )
+            streaming.start(("ardia-app", "integration"), (Path("app_integration"), self.reports), ("test",))
+            streaming.start(("ardia-engine", "integration"), (Path("engine_integration"), self.reports), ("test",))
+            streaming.start(("gpui_apple", "gpui_apple"), (Path("gpui_apple"), self.reports), ("lib",))
+            with patch.object(streaming.queue, "add", wraps=streaming.queue.add) as add_spy:
+                streaming.release_deferred()
+                self.assertEqual(add_spy.call_count, 1)
+            self.assertTrue(both_started.wait(5))
+            self.assertEqual(set(started[:2]), {(hidden,), (kept,)})
+            gate.set()
+            for future in streaming.early:
+                future.result()
 
     def test_macos_empty_focus_never_falls_back_to_workspace_tests(self):
         with patch.object(gpui, "build_all_tests", return_value=({}, [])) as build, \

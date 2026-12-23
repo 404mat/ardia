@@ -134,7 +134,11 @@ MACOS_SCALE_PARTS = ("owner", "auto-hiding-sidebar", "tabs-on-top")
 WINDOWS_RACE_LAB_PREFIX = "race_lab::"
 WINDOWS_RACE_LAB_THREADS = 2
 MACOS_ENGINE_PROBES = "ardia-engine/integration/macos::"
-MACOS_PIP_BUILDS = ("macos::pip_auto_reopen::", "macos::pip_document_window::", "macos::kept_panels::")
+MACOS_ENGINE_PROBE_WEIGHTS = (
+    ("macos::kept_panels::", 1300),
+    ("macos::pip_auto_reopen::", 900),
+    ("macos::pip_document_window::", 500),
+)
 MACOS_ISOLATED_TESTS = (
     MACOS_ENGINE_PROBES,
     "ardia-app/ardia_app/platform::messaging::tests::macos::launch_sync_writes_manifests_synchronously_before_returning_and_hits_warm_stamp",
@@ -147,7 +151,7 @@ MACOS_ISOLATED_TESTS = (
     "gpui_macos/gpui_macos/window::layout_writes::",
 )
 MACOS_APPLE_SINGLETON_WEIGHTS = {
-    "metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome": 1200,
+    "metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome": 1400,
 }
 LIBTEST_CHUNK_TESTS = 4
 LIBTEST_MACOS_CHUNK_TESTS = 24
@@ -2389,7 +2393,10 @@ def macos_libtest_jobs(standard, packages, *, focused=False, selectors=None, can
     )
     for job in jobs:
         if job.identity(job.names[0]).startswith(MACOS_ENGINE_PROBES):
-            job.weight = 1200 if job.names[0].startswith(MACOS_PIP_BUILDS) else 55
+            job.weight = next(
+                (weight for prefix, weight in MACOS_ENGINE_PROBE_WEIGHTS if job.names[0].startswith(prefix)),
+                55,
+            )
         elif job.package == "gpui_apple" and job.target == "gpui_apple" and len(job.names) == 1:
             job.weight = MACOS_APPLE_SINGLETON_WEIGHTS.get(job.names[0], job.weight)
         elif job.package == "ardia-app":
@@ -3657,8 +3664,13 @@ class MacosTests:
 
     def release_deferred(self):
         pending, self.deferred = self.deferred, None
+        queued = []
         for task, *args in pending:
-            task(*args)
+            if task == self.enqueue:
+                queued.extend(args[0])
+            else:
+                task(*args)
+        self.enqueue(queued)
 
     def enqueue(self, jobs):
         if jobs:
