@@ -446,13 +446,6 @@
       "iphone": "desktop-only:desktop-windowing",
       "android": "desktop-only:desktop-windowing"
     },
-    "cliRemoteControl": {
-      "macos": "implemented",
-      "windows": "implemented",
-      "linux": "implemented",
-      "iphone": "desktop-only:desktop-cli-and-automation",
-      "android": "desktop-only:desktop-cli-and-automation"
-    },
     "closedTopAppTiles": {
       "macos": "implemented",
       "windows": "implemented",

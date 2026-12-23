@@ -209,7 +209,6 @@ crates/ardia-app/src/plugins/v3/staging.rs::write_atomic from crates/ardia-app/s
 crates/ardia-app/src/plugins/v3/suspension.rs::load from crates/ardia-app/src/plugins/v3/pillars_shared.rs::new read_regular_capped user script records read at launch (#13501)
 crates/ardia-app/src/premain/linux.rs::linux_process_times_us from process_start_us read_lossy /proc answers from memory, not from a disk
 crates/ardia-app/src/recorder/macos.rs::make_writer from begin remove_file removes Ardia's own scratch file when a recording starts, beside the writer AppKit needs on the main thread (#13501)
-crates/ardia-app/src/remote_control_host/store.rs::load_store from ensure_loaded read read once per launch, when program control is turned on (#13194)
 crates/ardia-app/src/report.rs::ensure_draft_dir from finish_trace create_dir_all+is_dir draft files of the problem report, when it opens, previews, records or closes (#13501)
 crates/ardia-app/src/report.rs::ensure_draft_dir from plan_recording create_dir_all+is_dir draft files of the problem report, when it opens, previews, records or closes (#13501)
 crates/ardia-app/src/report.rs::files_of from files metadata*2 draft files of the problem report, when it opens, previews, records or closes (#13501)
