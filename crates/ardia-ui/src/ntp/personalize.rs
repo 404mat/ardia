@@ -157,7 +157,6 @@ fn layout_card(
     title: &'static str,
     subtitle: &'static str,
     selected: bool,
-    window: WindowId,
     emit: &Emit,
     p: &Palette,
 ) -> AnyElement {
@@ -172,7 +171,7 @@ fn layout_card(
             if !selected {
                 emit.send(
                     Msg::Store(Action::SetTabLayout {
-                        window: Some(window.clone()),
+                        window: None,
                         layout: kind,
                     }),
                     w,
@@ -230,7 +229,6 @@ fn tab_position(corner: &PersonalizeCorner) -> AnyElement {
                     "Sidebar",
                     "Tabs down the side",
                     side_on,
-                    corner.window.clone(),
                     &corner.emit,
                     p,
                 ))
@@ -241,7 +239,6 @@ fn tab_position(corner: &PersonalizeCorner) -> AnyElement {
                     "Classic",
                     "Tabs along the top",
                     !side_on,
-                    corner.window.clone(),
                     &corner.emit,
                     p,
                 )),

@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ardia_state::actions::ProfilePatch;
+use ardia_state::model::TabLayout;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, ProfileId};
@@ -1337,4 +1338,41 @@ fn fitted_popup_find_dismisses_the_menu_and_keeps_search_focused(cx: &mut TestAp
     assert!(!handle.with_view(cx, |view, window, cx| {
         view.search.read(cx).is_focused(window)
     }));
+}
+
+#[gpui::test]
+fn personalize_layout_cards_update_settings_and_persist_to_new_windows(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |h| {
+        h.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("tabLayout", TabLayout::Top),
+            from_sync: false,
+        });
+    });
+    let mut v = open_personalize(&browser, cx);
+    click(&mut v, "personalize-layout-sidebar");
+    let state = browser.host.store().snapshot();
+    assert_eq!(state.settings.tab_layout, TabLayout::Sidebar);
+    assert_eq!(state.windows[&browser.window].tab_layout, None);
+    let second = browser
+        .host
+        .store()
+        .dispatch(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("second window opens")
+        .window
+        .expect("window id");
+    assert_eq!(
+        browser.host.store().snapshot().tab_layout(second.as_str()),
+        TabLayout::Sidebar
+    );
+
+    click(&mut v, "personalize-layout-top");
+    let state = browser.host.store().snapshot();
+    assert_eq!(state.settings.tab_layout, TabLayout::Top);
+    assert_eq!(state.windows[&browser.window].tab_layout, None);
+    assert_eq!(state.tab_layout(second.as_str()), TabLayout::Top);
 }
