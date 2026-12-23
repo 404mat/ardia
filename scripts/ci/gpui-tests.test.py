@@ -3225,7 +3225,8 @@ class RunnerTest(unittest.TestCase):
                 for bin_name in re.findall(r"CARGO_BIN_EXE_([A-Za-z0-9_-]+)", source.read_text(errors="ignore")):
                     referenced.append((name, bin_name))
                     self.assertIn(bin_name, awaited.get(name, ()), f"{source} runs {bin_name} before the stream waits for it")
-        self.assertIn(("ardia-app", "ardia"), referenced)
+        self.assertNotIn(("ardia-app", "ardia"), referenced)
+        self.assertNotIn("ardia-app", awaited)
 
     def test_streamed_app_waits_for_attached_in_both_orders_and_reports_once(self):
         app = ("ardia-app", "macos_harnesses")
@@ -7571,6 +7572,23 @@ unused = { path = "unused", optional = true }
         self.assertEqual(planner.cfg_platforms("translate_shim"), {"macos"})
         self.assertEqual(planner.cfg_platforms("not(popover_shim)"), {"linux", "windows"})
         self.assertFalse(gpui.selects_platform(planner.cfg_platforms("not(popover_shim)"), "macos"))
+
+    def test_ardia_app_bin_is_gated_out_of_default_test_builds(self):
+        workspace = gpui.workspace_packages()
+        app = workspace["ardia-app"]
+        bins = [target for target in app["targets"] if "bin" in target["kind"] and target["name"] == "ardia"]
+        self.assertEqual(len(bins), 1)
+        required = bins[0].get("required-features") or []
+        self.assertTrue(required, "bin ardia must set required-features so cargo test never links it")
+        defaults = set(app.get("features", {}).get("default", []))
+        self.assertTrue(set(required).isdisjoint(defaults), "bin ardia required-features must stay off default")
+        self.assertNotIn("ardia-app", gpui.workspace_bins(workspace))
+        offenders = [
+            path.relative_to(gpui.REPO).as_posix()
+            for path in (gpui.REPO / "crates/ardia-app").rglob("*.rs")
+            if "CARGO_BIN_EXE_ardia" in path.read_text(encoding="utf-8", errors="replace")
+        ]
+        self.assertEqual(offenders, [])
 
     def test_ensure_rust_toolchain_prefers_installed_default_before_parallel_workers(self):
         fake_list = SimpleNamespace(returncode=0, stdout="stable-x86_64-unknown-linux-gnu (default)\n")
