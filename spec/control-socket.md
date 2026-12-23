@@ -1114,7 +1114,9 @@ results instead of raw protocol data. Every method is in `methods` with its sche
 | `devtools.styles` | For the first element matching `selector`, which declaration wins each property (selector, specificity, origin, stylesheet line), each overridden one with why it lost, and the computed value |
 | `devtools.logpoint`, `devtools.logpoints`, `devtools.clearLogpoint` | Non-pausing logpoints on a tab the command opened; `url` may be an original source path named by a script's inline `data:` source map, and then the logpoint binds to that one script (`Debugger.setBreakpoint` by script id), not to every script sharing its URL. A logpoint the tab won't remove stays listed so it can be cleared again. The condition wraps the expression so it always answers `false`, so the page never pauses. The expression and condition are **not** a sandbox: they run as the page's own JavaScript where the line runs, with the page's privileges, and can change page state, so keep them to reads. At most 50 per connection; they end when the connection closes, control stops, or their tab's inspection session ends (when the tab closes, for example) |
 
-**Scope.** A trace counts only the inspected tab: its main frame's navigation, its frames' requests and its renderer process, from the selected navigation's start up to the next one.
+**Scope.** A trace counts only the inspected tab: its main frame's navigation, its frames' requests and its renderer
+process, from the selected navigation's start up to the next one. Chromium can write a second `navigationStart` without
+an address within 3 ms of the page's own; that one never ends the trace's window.
 
 **Isolation.** `InspectionSession` (`state/automation/devToolsSession.ts`) sends only `INSPECTION_METHODS`, never an
 emulation, network or audit override, so it can't reset what the command or DevTools set. Each session belongs to the
