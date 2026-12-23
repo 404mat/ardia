@@ -45,8 +45,9 @@ errors, iOS 26 minimum, iPhone only.
     view, the request alerts, the password save banner and fill pill, and the summary stage.
   - `ArdiaBrowsing`: the browsing screen, its bar, gestures, overlays and reader root.
   - `ArdiaDuo`: the iPhone Duo surfaces. The wide and half-folded layouts (page card, toolbar, sidebar and its
-    panel) and the open Duo's tab rail in the status strip. `ScreenSpace`, `ScreenLayout`, `DuoCanvas`, the hinge and
-    division probes and `DuoMetrics` live in `ArdiaDesign/Screen` because search and the app read them too.
+    panel) and the open Duo's tab rail in the status strip. `ScreenSpace`, `ScreenLayout`, `DuoCanvas`, the hinge,
+    division and occlusion probes and `DuoMetrics` live in `ArdiaDesign/Screen` because search and the app read them too.
+    The occlusion probe ignores the safe area on purpose: inside it, an open Duo reports no status area (#14743).
   - `ArdiaSearch`: the search stage, field, rows and voice.
   - `ArdiaStart`, `ArdiaDeck`, `ArdiaLibrary`, `ArdiaPageMenu`, `ArdiaSettings`, `ArdiaOnboarding`: one screen each.
   - Feature modules depend only on `ArdiaDesign` and `ArdiaShell`. Only three more edges exist: `ArdiaBrowsing` and
