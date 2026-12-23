@@ -195,6 +195,7 @@ public final class LiveServices {
       if let model, onboarding.needsOnboarding, !model.shell.isOnboarding {
         model.send(.beginOnboarding)
       }
+      if settings.bool(.autoOpenSearch) { model?.openSearchOnLaunch() }
       await sync.start()
       watchUnlistedIcons()
       SyncBackground.schedule()

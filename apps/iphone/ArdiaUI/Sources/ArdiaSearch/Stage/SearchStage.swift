@@ -118,6 +118,7 @@ struct SearchStage: View {
       query.update(text)
       if query.context.currentPage != nil { selectAllToken += 1 }
     }
+    .onChange(of: model.isIncognito) { _, on in if on { query.setIncognito(true) } }
     .onChange(of: query.scope) { was, now in
       if was == nil, now != nil { model.haptics.play(.selection) }
     }
