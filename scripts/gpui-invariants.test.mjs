@@ -6362,6 +6362,36 @@ test("promised files and bare images reach both GPUI's hosted view and the page'
   assert.deepEqual(gpuiImages, engineImages, "GPUI forwards every image type the web view takes");
 });
 
+function checkSparkleLoadsOffMain(source) {
+  const file = (name) => production(source(`${app}/updater/${name}.rs`));
+  const [shared, schedule, macos] = ["mod", "schedule", "macos"].map(file);
+  assert.match(functionBody(macos, "after_launch"), /super::prepare_start_with\(Sparkle::available\);/, "macOS loads the framework before the deferred start");
+  assert.match(functionBody(macos, "available"), /Self::framework_classes\(\)\.is_some\(\)/);
+  assert.equal(matches(macos, /(framework_classes)\(\)/g).length, 3, "only available and start load the framework");
+  assert.match(functionBody(shared, "schedule_deferred_start"), /later\(SPARKLE_START_DELAY, move \|\| \{\s*deferred_start\(generation, isolated, background\);\s*\}\)/);
+  assert.match(functionBody(schedule, "deferred_start"), /prepare_then\(\s*prepare,\s*on_worker,/, "the preparation gets a worker");
+  assert.match(functionBody(schedule, "on_worker"), /^\{\s*crate::counted::thread_under\([^;]*, job\)\s*\}$/, "at normal priority, since the main thread can end up waiting for it");
+  const start = functionBody(shared, "start_for");
+  assert.match(start, /platform::after_launch\([\s\S]*schedule_deferred_start\(/, "the preparation is set before the start is scheduled");
+  assert.doesNotMatch(start, /(?<![.\w])with\(|backend_available|Sparkle::/, "launch itself never reaches the framework");
+}
+
+test("the start after launch loads Sparkle on a worker, never on the main thread (#13638)", () => {
+  checkSparkleLoadsOffMain(read);
+  for (const [name, now, back] of [
+    ["macos", "super::prepare_start_with(Sparkle::available);", ""],
+    ["mod", "deferred_start(generation, isolated, background);", "deferred_start_if(generation, isolated, background, retries_stopped());"],
+    ["mod", "schedule_deferred_start(scratch, background);", "with(scratch, background, |_| ());"],
+    ["mod", "platform::after_launch(coordinator);", ""],
+    ["schedule", "crate::counted::thread_under(", "crate::counted::utility_under("],
+    ["schedule", "        on_worker,\n", "        |job| Ok(job()),\n"],
+  ]) {
+    const path = `${app}/updater/${name}.rs`;
+    assert.ok(read(path).includes(now), `${name}: ${now}`);
+    assert.throws(() => checkSparkleLoadsOffMain((asked) => asked === path ? read(asked).replace(now, back) : read(asked)), assert.AssertionError, now);
+  }
+});
+
 test("every sync cycle drains what Cocoa hands back to the sync thread (#13720)", () => {
   const loop = functionBody(production(read("crates/ardia-sync/src/folder_news.rs")), "run_loop");
   assert.match(loop, /ardia_platform::scheduling::drained\(\|\| me\.cycle\(false, job\)\);/);
