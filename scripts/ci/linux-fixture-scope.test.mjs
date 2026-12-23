@@ -374,16 +374,29 @@ test("all five Linux fixture shards partition the full task list and preserve un
   const imports = shards.filter((rows) => rows.some((row) => row.includes(" test_import.")));
   assert.equal(imports.length, 2);
   assert.ok(!imports.flat().some((row) => / test_document_close\./.test(row)));
+  const shardOf = (marker) => {
+    const idx = shards.findIndex((rows) => rows.some((row) => row.includes(marker)));
+    assert.notEqual(idx, -1, `missing fixture marker: ${marker}`);
+    return idx;
+  };
   const heaviest = [
+    " test_import.FormatTests.test_units",
     "test_page_reads_hit_probes_clicks_and_settles_take_their_fast_paths",
-    " test_page_host_join.",
-    "test_screenshot_som_ref_crop_and_hash_under_sanitizers",
-    "test_mojo_snapshot_and_hit_probe_parity_and_fallback",
+    " test_page_state.",
+    "test_screenshot_fast_paths_compile_and_pass_under_sanitizers",
   ];
-  const heaviestShards = new Set(
-    heaviest.map((marker) => shards.findIndex((rows) => rows.some((row) => row.includes(marker)))),
-  );
+  const heaviestShards = new Set(heaviest.map(shardOf));
   assert.equal(heaviestShards.size, heaviest.length, "top four heaviest fixtures stay on distinct shards");
+  assert.notEqual(
+    shardOf("test_screenshot_fast_paths_compile_and_pass_under_sanitizers"),
+    shardOf("test_mojo_snapshot_and_hit_probe_parity_and_fallback"),
+    "test_screenshot_fast_paths and test_mojo_snapshot stay on distinct shards",
+  );
+  assert.notEqual(
+    shardOf("test_page_reads_hit_probes_clicks_and_settles_take_their_fast_paths"),
+    shardOf("test_atomic_act_settle_observe_under_sanitizers"),
+    "test_page_reads and test_atomic_act stay on distinct shards",
+  );
   assert.ok(!shards.at(-1).some((row) => row.includes(" test_document_close.")), "toolchain shard does not also carry test_document_close");
   assert.ok(!shards.at(-1).some((row) => row.includes(" test_desktop_layer.RulesetHoldTests")), "toolchain shard does not also carry RulesetHoldTests");
   assert.ok(shards.at(-1).some((row) => row.includes(" test_sync.")));
