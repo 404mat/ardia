@@ -62,7 +62,7 @@ class ArdiaRustApp : Application(), SyncOwner {
         if (launchSearchDecided) return false
         launchSearchDecided = true
         val action = pendingIntent.value?.action
-        return (action == null || action == Intent.ACTION_MAIN) && browser.search.value == null &&
+        return (action == null || action == Intent.ACTION_MAIN) && !browser.hasSomethingOpen &&
             browser.store.flag(SettingKey.AUTO_OPEN_KEYBOARD) && browser.store.flag(SettingKey.FINISHED_ONBOARDING)
     }
 
