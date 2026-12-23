@@ -20,8 +20,6 @@ crates/ardia-app/src/automation_rules.rs::refresh from change_approvals hooks_fi
 crates/ardia-app/src/automation_rules.rs::refresh from with_rules hooks_file finds the hooks file with the same few metadata calls as stamp_of; the fix for #13392 moves it
 crates/ardia-app/src/automation_rules.rs::stamp_of from change_approvals metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
 crates/ardia-app/src/automation_rules.rs::stamp_of from refresh_from metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
-crates/ardia-app/src/automations.rs::recent_link_apps from crates/ardia-app/src/coordinator/ui_host.rs::recent_source_apps load_recent_apps+metadata the list of link senders, read again only after it changed, while Settings shows it (#13194)
-crates/ardia-app/src/automations.rs::recent_link_apps from main load_recent_apps+metadata the list of link senders, read again only after it changed, while Settings shows it (#13194)
 crates/ardia-app/src/calendar/source.rs::raw from calendars read the calendar fixture, which only test instances use
 crates/ardia-app/src/calendar/source.rs::raw from events read the calendar fixture, which only test instances use
 crates/ardia-app/src/close_warnings/dialog_test.rs::test_answer from crates/ardia-app/src/close_warnings.rs::ask_dismissable_warning read_to_string+remove_file+rename+write the scripted answer file exists only in scratch test instances that set the test key
