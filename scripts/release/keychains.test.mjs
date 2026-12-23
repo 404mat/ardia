@@ -87,12 +87,18 @@ test("without a stand-in for security, nothing answers in its place", () => {
   assert.match(result.stderr, /security: command not found/);
 });
 
-test("no saved file means nothing to restore", () => {
+test("a restore whose saved file is missing or empty is an error and changes nothing", () => {
   const state = mkdtempSync(join(tmpdir(), "keychains-"));
-  writeFileSync(join(state, "state.json"), JSON.stringify({ default: "/a", list: ["/a"] }));
+  const settings = { default: "/a", list: ["/a"] };
+  writeFileSync(join(state, "state.json"), JSON.stringify(settings));
   const bin = fakeSecurity(state);
-  const result = run(state, bin, `restore_keychains ${JSON.stringify(join(state, "absent"))}`);
-  assert.equal(result.status, 0, result.stderr);
+  writeFileSync(join(state, "empty"), "");
+  for (const name of ["absent", "empty"]) {
+    const result = run(state, bin, `restore_keychains ${JSON.stringify(join(state, name))}`);
+    assert.notEqual(result.status, 0, name);
+    assert.match(result.stderr, /no saved keychain settings at .*, so nothing was restored/);
+    assert.deepEqual(JSON.parse(readFileSync(join(state, "state.json"), "utf8")), settings);
+  }
 });
 
 test("a keychain is put first in a search list whose paths hold spaces, each path kept whole", () => {

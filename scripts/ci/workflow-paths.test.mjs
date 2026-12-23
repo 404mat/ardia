@@ -2312,6 +2312,22 @@ test("Mac launch and smoke checkouts contain their harnesses without build or pa
   }
 });
 
+test("a release job restores the keychain settings whenever it saved them, and only then", () => {
+  const { jobs } = YAML.parse(workflow("release.yml"));
+  const at = (steps, call) => steps.findIndex((step) => step.run?.includes(call));
+  const saving = Object.keys(jobs).filter((id) => at(jobs[id].steps ?? [], "save_keychains ") >= 0);
+  const restoring = Object.keys(jobs).filter((id) => at(jobs[id].steps ?? [], "restore_keychains ") >= 0);
+  assert.deepEqual(saving, ["gpui-smoke", "gpui-update-smoke"]);
+  assert.deepEqual(restoring, saving);
+  for (const id of saving) {
+    const { steps } = jobs[id];
+    const [save, restore] = [at(steps, "save_keychains "), at(steps, "restore_keychains ")];
+    assert.ok(save < restore, id);
+    assert.equal(steps[save].id, "save-keychains");
+    assert.equal(steps[restore].if, "${{ always() && steps.save-keychains.outcome == 'success' }}");
+  }
+});
+
 test("Linux fixture shards keep all triggered inputs and join the Rust installer after setup and cache restore", (t) => {
   const text = workflow("linux-engine-fixtures.yml");
   const { steps } = YAML.parse(text).jobs.checks;
