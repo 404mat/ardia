@@ -2661,6 +2661,26 @@ test("the corner plate rule rejects the raw page-top anchors it targets", () => 
   assert.deepEqual(rawPageTopLines("#[cfg(test)]\nmod tests {\n    fn probe() { page.y + 130.0; }\n}\n"), []);
 });
 
+const silentCaretQueries = (source) => {
+  const text = maskLiterals(production(source));
+  const bodies = [...text.matchAll(/\bfn bounds_for_range\b/g)].map(({ index }) => functionBody(text.slice(index), "bounds_for_range") ?? "");
+  return bodies.filter((body) => /\?|\bNone\b/.test(body)).map(() => "bounds_for_range");
+};
+
+test("an input field always tells the input method where its caret is, even before it has painted text", () => {
+  const offenders = [ui, app].flatMap(rust).flatMap((path) => silentCaretQueries(read(path)).map((name) => `${path}::${name}`));
+  assert.deepEqual(offenders, [], "answer bounds_for_range with a rectangle at the field's edge while no text is laid out, so the candidate window never falls back to the screen's corner (#9966)");
+});
+
+test("the caret query rule rejects a field that gives up before it has laid out text", () => {
+  assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    let line = self.viewport.layout()?;\n    Some(line.bounds())\n}"), ["bounds_for_range"]);
+  assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    if empty { return None; }\n    Some(bounds)\n}"), ["bounds_for_range"]);
+  assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    let Some(line) = self.viewport.layout() else {\n        return Some(edge);\n    };\n    Some(line.bounds())\n}"), []);
+  assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    Some(edge)\n}\n\nfn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    None\n}"), ["bounds_for_range"]);
+  assert.deepEqual(silentCaretQueries("fn other(&mut self) -> Option<u8> {\n    self.layout()?\n}"), []);
+  assert.deepEqual(silentCaretQueries("#[cfg(test)]\nmod tests {\n    fn bounds_for_range() -> Option<u8> { None }\n}"), []);
+});
+
 function unbudgetedRows(source, horizontalByDefault = false) {
   const code = production(source).replace(/"(?:\\[\s\S]|[^"\\])*"/g, '""');
   return [...code.matchAll(/\bdiv\(\)/g)].flatMap((match) => {
