@@ -87,8 +87,17 @@ async function remove(id) {
   return { deleted: true };
 }
 
+const STARTING = { code: "failed", message: "Ardia didn't answer in time; the request may still run." };
+let starting = true;
+
 const methods = {
-  hello: () => ({}),
+  hello: () => {
+    if (starting) {
+      starting = false;
+      throw STARTING;
+    }
+    return { app: "Ardia" };
+  },
   status: () => ({ started: true, windows: open }),
   "profiles.list": () => Object.values(state.profiles).map(({ id, name }) => ({ id, name })),
   "windows.create": async ({ profile, url, container }) => {
@@ -120,7 +129,13 @@ net.createServer((socket) => {
         writeFileSync(file, JSON.stringify(state));
         process.exit(0);
       }
-      Promise.resolve(methods[method](params)).then((result) => socket.write(`${JSON.stringify({ id, result })}\n`));
+      new Promise((done) => done(methods[method](params))).then(
+        (result) => socket.write(`${JSON.stringify({ id, result })}\n`),
+        (problem) => {
+          if (problem !== STARTING) throw problem;
+          socket.write(`${JSON.stringify({ id, error: STARTING })}\n`);
+        },
+      );
     }
   });
 }).listen(path);

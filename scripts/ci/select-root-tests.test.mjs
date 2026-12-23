@@ -302,6 +302,17 @@ test("a pull request that changes any script the entry guard scan reads runs it"
   }
 });
 
+test("a pull request that changes any script the hello scan reads runs it", () => {
+  const testFile = "scripts/lib/control-start.test.mjs";
+  const scan = new RegExp(readFileSync(testFile, "utf8").match(/filter\(\(path\) => \/(.*?)\/\.test\(path\)/)[1]);
+  const scanned = trackedFiles().filter((file) => file.startsWith("scripts/") && scan.test(file));
+  assert.ok(scanned.length > 100 && scanned.some((file) => file.endsWith(".ps1")) && scanned.some((file) => file.startsWith("scripts/agent/")));
+  for (const file of scanned) {
+    const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+    assert.ok(full || globs.includes(testFile), file);
+  }
+});
+
 test("the named-path contract reads literal, relative and folder paths and flags each gap", () => {
   const testFile = "scripts/gpui-invariants.test.mjs";
   const tracked = ["assets/brand/ardia/source/app-icon.svg", "apps/site/src/assets/app-icon.svg", "scripts/a-baseline.json", "spec/x/one.md", "spec/x/two.md", "spec/y.md", "notes/b.txt", "README.md"];

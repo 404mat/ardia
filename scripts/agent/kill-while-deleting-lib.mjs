@@ -5,6 +5,7 @@ import net from "node:net";
 import { basename, dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker, parentPort } from "node:worker_threads";
+import { waitForStart } from "../lib/control-start.mjs";
 
 export const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const breath = () => new Promise((done) => setImmediate(done));
@@ -149,8 +150,11 @@ export class Ardia {
   }
   async connect() {
     const path = socketOf(this.home.root);
-    this.socket = await until(() => {
+    const alive = () => {
       if (this.ended) throw new Error(`Ardia ended before it could be asked anything${this.problem ? `: ${this.problem.message}` : ""}`);
+    };
+    this.socket = await until(() => {
+      alive();
       return new Promise((done) => {
         const made = net.createConnection(path);
         made.once("connect", () => done(made));
@@ -172,8 +176,7 @@ export class Ardia {
         this.waiting.delete(reply.id);
       }
     });
-    await this.ask("hello", { protocol: 4 });
-    await until(async () => { const status = await this.ask("status"); return status.started && status.windows >= 1; }, 60, "a window");
+    await waitForStart({ request: (method, params) => this.ask(method, params), protocol: 4, alive });
   }
   send(method, params = {}) {
     return new Promise((done) => {
@@ -184,7 +187,7 @@ export class Ardia {
   async ask(method, params, seconds = 30) {
     const late = wait(seconds * 1000).then(() => ({ error: { message: `no answer in ${seconds} s` } }));
     const reply = await Promise.race([this.send(method, params), late]);
-    if (reply.error) throw new Error(`${method}: ${reply.error.message}`);
+    if (reply.error) throw Object.assign(new Error(`${method}: ${reply.error.message}`), { code: reply.error.code });
     return reply.result;
   }
   async quit() {
