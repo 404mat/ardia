@@ -2887,7 +2887,7 @@ export async function runSmoke(options) {
         dataDir,
         url: new URL("/logout", server.url).href,
         openTab: (url) => extensionStage.control("new_tab", { url }),
-        main: () => browserProcess({ pids: family ? family.pids() : [], browser }),
+        main: () => browserProcess({ browser, results }),
         exited: () => exitInfo,
         results,
       });
