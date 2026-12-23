@@ -1531,8 +1531,10 @@ impl MetalRenderer {
             }
         }
         if size.width.0 == 1 && size.height.0 == 1 {
-            if clear_layers {
+            if clear_layers && self.is_apple_gpu {
                 self.chrome_surfaces.drop_spares();
+            } else if clear_layers {
+                self.release_chrome_surfaces();
             }
             self.set_purgeable_volatile();
         } else {
@@ -6206,6 +6208,7 @@ mod tests {
                         objc2::rc::autoreleasepool(|_| -> Result<()> {
                             let mut renderer =
                                 MetalRenderer::new(Default::default(), false, false)?;
+                            renderer.is_apple_gpu = true;
                             renderer.update_drawable_size(sizes[0]);
                             renderer.set_chrome_transaction(true);
                             renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
@@ -6283,6 +6286,42 @@ mod tests {
     }
 
     #[test]
+    fn on_other_gpus_a_hidden_window_leaves_the_path_that_allocates_surfaces() -> Result<()> {
+        let full = size(DevicePixels(32), DevicePixels(16));
+        let tiny = size(DevicePixels(1), DevicePixels(1));
+        for (apple_gpu, hides, stays) in [
+            (true, true, true),
+            (true, false, true),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
+            renderer.update_drawable_size(full);
+            renderer.set_chrome_transaction(true);
+            renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
+            let layer = renderer.layer().context("the Metal layer")?.retain();
+            draw_chrome(&mut renderer, &layer)?;
+            renderer.set_chrome_transaction(false);
+            assert!(renderer.uses_chrome_surfaces());
+            assert!(layer.presentsWithTransaction());
+            renderer.is_apple_gpu = apple_gpu;
+            renderer.set_drawable_size(tiny, hides);
+            renderer.set_drawable_size(full, hides);
+            assert_eq!(
+                renderer.uses_chrome_surfaces(),
+                stays,
+                "Apple GPU {apple_gpu}, hidden {hides}"
+            );
+            assert_eq!(
+                layer.presentsWithTransaction(),
+                renderer.presents_in_transaction(),
+                "the layer presents the way the renderer does: Apple GPU {apple_gpu}, hidden {hides}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn hidden_chrome_neither_piles_up_nor_outlives_its_window() -> Result<()> {
         let full = size(DevicePixels(32), DevicePixels(16));
         let tiny = size(DevicePixels(1), DevicePixels(1));
@@ -6298,6 +6337,7 @@ mod tests {
             })
         };
         let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
+        renderer.is_apple_gpu = true;
         renderer.update_drawable_size(full);
         renderer.set_chrome_transaction(true);
         renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
