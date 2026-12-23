@@ -339,10 +339,20 @@ toolchain, `scripts/gpui-checks.sh --touched fmt lint clippy test` runs them for
 GPUI PR tests include changed crates and their workspace reverse dependents. Shared inputs such as
 the workspace manifest, lockfile, vendored GPUI or workflow trigger the full suite. Formatting,
 the pattern lint and Clippy run on each GPUI PR. The app bundle runs for packaging inputs. Linux and
-Windows attached checks are skipped when every changed path is macOS-only. Pushes to main that touch
-`gpui.yml`'s paths, and every release tag, run the full GPUI matrix; a newer main push cancels the run before it.
-Release preflight requires a passing full run for the commit being built, or, when gpui.yml skipped that commit
-because it touches none of those paths, for the newest main commit before it with the same GPUI sources.
+Windows attached checks are skipped when every changed path is macOS-only.
+
+**Green CI on a change to shared code proves Linux only.** A pull request that changes only shared or Linux files
+usually starts no Windows and no Mac job, not even to compile, and still turns green (`land` adds the Mac for some
+crates, such as `ardia-ui` and `ardia-engine`). Before asking for `land`, show the new tests passing by name on
+Windows and on a Mac (`scripts/agent/run --ci --runner windows`, and a build Mac or `--runner macos`), or write
+"Linux only" in the pull request.
+
+A push to main that touches `gpui.yml`'s paths tests only what changed since the push before it. A newer push replaces
+a run that is still waiting, and no later run on main picks up the replaced run's changes. Even `full-ci` and release
+tags run only the platform-specific tests on Windows and the Mac; the complete suites run on Linux.
+Release preflight requires a passing `gpui.yml` run for the commit being built, or, when gpui.yml skipped that commit
+because it touches none of those paths, for the newest main commit before it with the same GPUI sources. That run may
+have skipped Windows or the Mac.
 
 For warm macOS and Windows test builds, `gpui-tests.py` uses the extra unification scope to select
 `ardia-test-features`. Inspect the actual Cargo package flags and dev-dependencies before trimming
