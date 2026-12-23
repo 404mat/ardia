@@ -5719,6 +5719,55 @@ test("sync retention windows handle the full range of millisecond clocks", () =>
   }
 });
 
+const appliesToMac = (target) => {
+  let value = target.replace(/^'?cfg\(|\)'?$/g, "").replace(/(\w+)(?:\s*=\s*"([^"]*)")?(?!\s*\(|\w)/g, (_, key, wanted) => {
+    const mac = { target_os: "macos", target_family: "unix", target_vendor: "apple", target_arch: "aarch64" };
+    return key === "unix" || (key in mac && mac[key] === wanted) ? "1" : "0";
+  });
+  for (let before; before !== value;) {
+    before = value;
+    value = value.replace(/(any|all|not)\(([01,\s]*)\)/g, (_, rule, args) => {
+      const values = args.match(/[01]/g) ?? [];
+      return Number(rule === "any" ? values.includes("1") : rule === "all" ? !values.includes("0") : values[0] === "0");
+    });
+  }
+  assert.match(value, /^[01]$/, `cannot read the target ${target}`);
+  return value === "1";
+};
+
+const requestedFeatures = (manifest) => manifest.split(/^(?=\[)/m).flatMap((table) => {
+  const [, target, kind, only] = table.match(/^\[(?:target\.(.+)\.)?((?:dev-|build-)?dependencies)(?:\.([\w-]+))?\]/) ?? [];
+  if (!kind || (target && !appliesToMac(target))) return [];
+  const declared = only ? table.replace(/^features(?=\s*=)/m, `${only}.features`) : table;
+  return [...declared.matchAll(/^(ardia-[\w-]+)(?:\.features\s*=|\s*=\s*\{[^}]*?features\s*=)\s*\[([^\]]*)\]/gm)]
+    .flatMap(([, dependency, features]) => quoted(features).map((feature) => ({ dev: kind === "dev-dependencies", key: `${dependency}/${feature}` })));
+});
+
+const testOnlyFeaturesMissing = (manifests, shared) => {
+  const requests = Object.entries(manifests).flatMap(([crate, text]) => requestedFeatures(text).map((request) => ({ crate, ...request })));
+  const known = new Set([...requests.filter(({ dev }) => !dev), ...requestedFeatures(shared)].map(({ key }) => key));
+  return requests.filter(({ key }) => !known.has(key)).map(({ crate, key }) => `${crate}: ${key}`).sort();
+};
+
+test("a feature one crate's tests turn on for another is in ardia-test-features, so a focused build reuses the warm snapshot", () => {
+  const shared = "crates/ardia-test-features/Cargo.toml";
+  const crates = readdirSync(join(root, "crates")).map((name) => `crates/${name}/Cargo.toml`).filter((path) => path !== shared && existsSync(join(root, path)));
+  const manifests = Object.fromEntries(crates.map((path) => [path, read(path)]));
+  assert.ok(requestedFeatures(manifests["crates/ardia-app/Cargo.toml"]).some(({ dev }) => dev), "the scan reads test features");
+  assert.deepEqual(testOnlyFeaturesMissing(manifests, read(shared)), [], `add these to the dev-dependencies that ${shared} has for macOS`);
+  const inline = 'ardia-b = { workspace = true, features = ["probe"] }\n';
+  const probe = `[dependencies]\nardia-b.workspace = true\n\n[dev-dependencies]\n${inline}`;
+  for (const form of [probe, '[dev-dependencies]\nardia-b.workspace = true\nardia-b.features = ["probe"]\n', '[dev-dependencies.ardia-b]\nworkspace = true\nfeatures = ["probe"]\n']) {
+    assert.deepEqual(testOnlyFeaturesMissing({ a: form }, ""), ["a: ardia-b/probe"], form);
+  }
+  for (const [target, covered] of [["windows", false], ['not(target_os = "macos")', false], ['any(target_os = "macos", windows)', true], ['all(unix, not(target_os = "linux"))', true]]) {
+    const table = `[target.'cfg(${target})'.dev-dependencies]\n${inline}`;
+    assert.deepEqual(testOnlyFeaturesMissing({ a: probe }, table), covered ? [] : ["a: ardia-b/probe"], `ardia-test-features under ${target}`);
+    assert.deepEqual(testOnlyFeaturesMissing({ a: table }, ""), covered ? ["a: ardia-b/probe"] : [], `a crate's tests under ${target}`);
+  }
+  assert.deepEqual(testOnlyFeaturesMissing({ a: probe, c: `[dependencies]\n${inline}` }, ""), []);
+});
+
 test("ardia-webkit does not depend on ardia-import-readers", () => {
   const manifest = read("crates/ardia-webkit/Cargo.toml");
   assert.doesNotMatch(manifest, /\bardia-import-readers\b/, "crates/ardia-webkit/Cargo.toml must depend on ardia-fs directly, not ardia-import-readers");
