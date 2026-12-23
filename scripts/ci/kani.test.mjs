@@ -292,8 +292,11 @@ test("each suite builds one command, and only its own scope", () => {
     assert.equal(command, suite.file ? "kani" : "cargo");
     assert.ok(args.includes("--target-dir"));
   }
-  const stateSuite = readRegistry().suites.find((suite) => suite.name === "state");
-  assert.equal(stateSuite.jobs, 4);
+  const byName = new Map(readRegistry().suites.map((suite) => [suite.name, suite]));
+  assert.equal(byName.get("state").jobs, 4);
+  assert.equal(byName.get("desktop-transitions").jobs, 4);
+  assert.equal(byName.get("sync-core").jobs, 4);
+  assert.equal(byName.get("profile").jobs, 2);
 });
 
 test("runSuites runs distinct targetDirs in parallel, serializes shared targetDirs, and keeps summary order deterministic", async (t) => {
