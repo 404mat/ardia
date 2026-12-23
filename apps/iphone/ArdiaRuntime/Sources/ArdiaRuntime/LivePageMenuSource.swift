@@ -157,6 +157,10 @@ public final class LivePageMenuSource: PageMenuSource {
     case .copyLink:
       guard let tab = model.selectedTab, let url = URL(string: tab.url) else { return }
       copyLink(runtime.cleanLink(url), tab.isPrivate)
+    case .copyLinkAsMarkdown:
+      guard let (tab, info, address, _) = model.pageMenuContext, let url = URL(string: address) else { return }
+      let title = address == tab.url ? info?.title ?? tab.title : ""
+      copyLink(runtime.cleanMarkdownLink(url, title: title), tab.isPrivate)
     case .send(let deviceID):
       guard let tab = model.selectedTab, !tab.isPrivate else { return }
       let profile = currentSpace() ?? sync.view?.profiles.first(where: \.isDefault)?.syncId ?? ""

@@ -38,3 +38,7 @@ nonisolated func mobileRulesPrefix() -> String {
 nonisolated func mobileCoreVersion() -> String {
   coreVersion()
 }
+
+nonisolated func mobileMarkdownLink(title: String, url: String) -> String {
+  markdownLink(title: title, url: url)
+}

@@ -152,6 +152,12 @@ pub fn shown_file_name(name: String) -> String {
 
 #[uniffi::export]
 #[must_use]
+pub fn markdown_link(title: String, url: String) -> String {
+    ardia_omnibox::copied_link::markdown_link(&title, &url)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn clean_title(title: String) -> String {
     safety::clean_title(&title)
 }

@@ -375,6 +375,10 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     mobileCleanUrl(url)
   }
 
+  public func markdownLink(title: String, url: String) -> String {
+    mobileMarkdownLink(title: title, url: url)
+  }
+
   public var tabsRevision: UInt64 {
     client?.tabs.revision() ?? 0
   }

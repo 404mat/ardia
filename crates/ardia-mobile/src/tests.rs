@@ -331,6 +331,14 @@ fn the_core_version_is_the_crate_version() {
 }
 
 #[test]
+fn a_page_copied_as_markdown_puts_the_title_before_the_address() {
+    assert_eq!(
+        markdown_link("Shop".into(), "https://e.example/a?utm_source=mail".into()),
+        "[Shop](https://e.example/a)"
+    );
+}
+
+#[test]
 fn a_recovery_phrase_is_checked_word_by_word() {
     let entropy = phrase::generate_entropy().unwrap();
     let words: Vec<String> = phrase::words(&entropy)

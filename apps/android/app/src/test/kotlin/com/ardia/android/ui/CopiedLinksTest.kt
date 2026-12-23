@@ -50,6 +50,16 @@ class CopiedLinksTest {
     }
 
     @Test
+    fun aLinkCopiedAsMarkdownIsCleanAndKeepsAnIncognitoPageSensitive() {
+        for ((title, label) in listOf("Shop [new]" to "Shop \\[new\\]", "" to "https://a.example/")) {
+            copyLink(app, "https://a.example/?gclid=1", isPrivate = true, markdownTitle = title)
+            val clip = clipboard.primaryClip!!
+            assertEquals("[$label](https://a.example/)", clip.getItemAt(0).text.toString())
+            assertEquals(true, clip.description.extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE))
+        }
+    }
+
+    @Test
     fun aSharedTitleThatIsAnAddressLosesItsTrackers() {
         assertEquals("https://a.example/", shared("https://a.example/", "https://a.example/?gclid=1").getStringExtra(Intent.EXTRA_SUBJECT))
         for (title in listOf("Sale? Yes & no", "https://a.example/?utm_source=mail - Breaking news")) {
@@ -68,5 +78,6 @@ class CopiedLinksTest {
     @Test
     fun aLinkTheCoreCannotCleanIsCopiedAsItIs() {
         assertEquals("https://a.example/?gclid=1", cleanLink("https://a.example/?gclid=1") { throw UnsatisfiedLinkError() })
+        assertEquals("https://a.example/", cleanLinkAsMarkdown("https://a.example/", "A") { _, _ -> throw UnsatisfiedLinkError() })
     }
 }
