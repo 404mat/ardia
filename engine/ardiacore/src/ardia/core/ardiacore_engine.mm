@@ -142,6 +142,7 @@ void RestoreAppWindows(Profile* profile) {
   if (!restored->insert(profile->GetPath()).second) {
     return;
   }
+  ardiacore::WindowHost::HoldStartingProfile(profile);
   SessionRestore::RestoreSession(profile, nullptr,
                                   SessionRestore::RESTORE_APPS, {});
 }
