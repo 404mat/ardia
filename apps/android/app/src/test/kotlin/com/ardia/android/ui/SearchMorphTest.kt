@@ -18,7 +18,23 @@ class SearchMorphTest {
         val results = SearchRows("exam", listOf("local"), listOf("local", "remote"))
         assertEquals(listOf("local", "remote"), results.shown("exam", incognito = false))
         assertEquals(listOf("local"), results.shown("exam", incognito = true))
-        assertEquals(emptyList<String>(), results.shown("example", incognito = false))
+        assertEquals(emptyList<String>(), results.shown("", incognito = false))
+    }
+
+    @Test
+    fun rowsStayWhileTheNextLettersRowsAreOnTheirWay() {
+        val hel = SearchRows("hel", listOf("hel"), listOf("hel", "hello", "help", "helm"))
+        assertEquals(listOf("hel", "hello", "help", "helm"), hel.shown("hell", incognito = false))
+        assertEquals(listOf("hel"), hel.shown("hell", incognito = true))
+
+        val hell = hel.followedBy("hell", listOf("hell")) { it }
+        assertEquals(listOf("hell", "hello", "help", "helm"), hell.shown("hell", incognito = false))
+        assertEquals(listOf("hell"), hell.shown("hell", incognito = true))
+
+        val hello = hell.followedBy("hello", listOf("hello")) { it }
+        assertEquals(listOf("hello", "help", "helm", "hell"), hello.shown("hello", incognito = false))
+        assertEquals(listOf("hell"), SearchRows("hel", listOf("hel", "helm")).followedBy("hell", listOf("hell")) { it }.shown("hell", incognito = false))
+        assertEquals(listOf("hello", "hello kitty"), hello.copy(merged = listOf("hello", "hello kitty")).shown("hello", incognito = false))
     }
 
     @Test
