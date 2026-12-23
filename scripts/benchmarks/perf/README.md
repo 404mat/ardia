@@ -167,7 +167,7 @@ The GPUI app's stable gate is one command, `scripts/benchmarks/desktop/stable-ga
 (`--help` lists its options and exit codes; `.claude/skills/release/SKILL.md` › 4b). Under one perflab lock it
 downloads the newest published stable below the candidate as the control (or takes `--previous`/`--control`), prepares
 ad-hoc signed copies of both, runs `--rounds` (default 2) interleaved rounds of `native-bench --prepared --only
-launch,session,windows --launch-runs 6 --runs 2` and reads them with `gate-verdict.mjs`. It refuses a nightly on either
+launch,session,windows,energy --launch-runs 6 --runs 2` and reads them with `gate-verdict.mjs`. It refuses a nightly on either
 side and a candidate that isn't the GPUI app. A React Native control (0.2.50, the first GPUI stable's) still needs its
 own bench bundle (step 2, `--control-bundle`); a GPUI control takes none. The steps below are how the React Native
 era's `gate.sh` ran the same gate; it, `smoke.sh` and `ratchet.mjs` now live on `release/legacy-desktop`, and steps 2,
@@ -227,7 +227,7 @@ era's `gate.sh` ran the same gate; it, `smoke.sh` and `ratchet.mjs` now live on 
      someone used the Mac" rows count the seconds of input during each run's idle windows. Don't call an idle
      regression from runs where they're nonzero. The 0.2.26 gate's idle spikes came in a round the owner was using the
      Mac and didn't come back in 16 more interleaved runs, 8 of them with the owner at work.
-6. **Collect two rounds and read them pooled.** A round is one native-bench run with `--only launch,session,windows
+6. **Collect two rounds and read them pooled.** A round is one native-bench run with `--only launch,session,windows,energy
    --launch-runs 6 --runs 2`: 6 launches, 2 session runs and 2 windows runs per app, interleaved. Run two rounds, back
    to back, each into a new empty folder, and score only when both exited 0. `gate-verdict.mjs` reads them (the rule
    the 0.2.47 and 0.2.48 gates used). It scores nothing and exits 2 when a round is incomplete: a phase or run
@@ -291,7 +291,7 @@ scripts/benchmarks/desktop/stable-gate.sh dist/0.2.52-rc/export/Ardia.app --out 
 ```
 
 On `release/legacy-desktop`, `gate.sh --help` lists what it runs: `smoke.sh`, `ratchet.mjs run --own` and `native-bench --only prepare` side by
-side, then two rounds (`native-bench --prepared --only launch,session,windows --launch-runs 6 --runs 2`, each in a new
+side, then two rounds (`native-bench --prepared --only launch,session,windows,energy --launch-runs 6 --runs 2`, each in a new
 `mktemp -d` folder), then `gate-verdict.mjs` on both. On a pass it keeps the candidate's bench bundle as
 `dist/<v>/bench/main.jsbundle` (step 2: the next gate's `--control-bundle`, its default) before you delete the out dir.
 Its exit status is the verdict's (0 pass, 1 a row fails, 2 invalid), or the step that failed (10 smoke, 11 ratchet,
@@ -373,11 +373,13 @@ times, swipes between the two profiles 6 times on the sidebar, 4 more times for 
 
 Two more rows come from an `energy` run per side, with a visible window (launched with `open -g` and no background
 mode, so it's on screen but never takes focus): 3 loaded tabs idle for 60 s, then a looping local H.264 video for
-30 s. They read the process tree's billed energy (`ri_billed_energy`, as mW), CPU and wakeups, plus the GPUI app's
+30 s. They read the energy macOS counts for the process tree's own processor work (`ri_energy_nj`, as mW; not the
+GPU's or the screen's), CPU and wakeups, plus the GPUI app's
 presented frames per second. A window only gets display-link frames on an awake, unlocked screen, so these rows count
-only runs where `acperf display` said so, and video power only when the video played; otherwise they print "not
-measured" and don't make the round invalid. mini's screen is usually locked, so on mini they need the owner to
-unlock it first.
+only runs where `acperf display` said so, and video power only when the video played. `acperf makevideo` makes that
+video, so no file has to be passed (`--video-file` takes another one). A row that wasn't measured prints **NOT
+MEASURED** with the reason and is named again beside the gate's result. It doesn't make a nightly's round invalid; the
+stable gate judges both rows and is invalid without them.
 
 A quick row fails only when it's worse in both rounds and its pooled median moved by more than its limit (the larger
 of a share of the control's median and an absolute floor, `QUICK_GATE_ROWS` in `gate-verdict.mjs`). With one session

@@ -307,7 +307,7 @@ waits up to `GATE_LOCK_WAIT` seconds (default 3600), then gives up with exit 75 
 is the newest published stable below the candidate (its DMG from GitHub; `--previous <version>` names one, `--control`
 takes any app). It refuses a nightly on either side (a nightly takes `quick-gate.sh`) and a candidate that isn't the
 GPUI app. Both copies are signed ad hoc and prepared once (`native-bench --only prepare`), then each round, in a new
-folder, runs `native-bench --prepared --only launch,session,windows --launch-runs 6 --runs 2` on both, interleaved,
+folder, runs `native-bench --prepared --only launch,session,windows,energy --launch-runs 6 --runs 2` on both, interleaved,
 and `gate-verdict.mjs` reads the rounds pooled: a row fails when the pooled ranges separate, or when it's worse in
 every round by more than the previous release's own round-to-round spread. Exit 0 pass, 1 a row fails, 2 a round is
 invalid (a phase, run or sample missing, or the rounds measuring different builds: rerun it), 10 no candidate or

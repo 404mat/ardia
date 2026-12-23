@@ -148,7 +148,7 @@ test("the rounds run the full launch, session and windows phases, interleaved, a
     assert.equal(run.status, 0, log);
     assert.equal(calls.length, 4, calls.join("\n"));
     for (const [i, call] of calls.slice(1, 3).entries()) {
-      assert.match(call, new RegExp(`--prepared --app .*/o/prep/candidate/app/Ardia\\.app --control .*/o/prep/control/app/Ardia\\.app --only launch,session,windows --launch-runs 6 --runs 2 --label candidate --control-label control --out .*/o/round${i + 1}$`));
+      assert.match(call, new RegExp(`--prepared --app .*/o/prep/candidate/app/Ardia\\.app --control .*/o/prep/control/app/Ardia\\.app --only launch,session,windows,energy --launch-runs 6 --runs 2 --label candidate --control-label control --out .*/o/round${i + 1}$`));
       assert.doesNotMatch(call, /--quick|--control-bundle/);
     }
     assert.match(calls[3], /gate-verdict\.mjs --control control --candidate candidate --launch-runs 6 --runs 2 --json .*\/o\/verdict\.json .*\/o\/round1 .*\/o\/round2$/);
@@ -215,7 +215,7 @@ test("the gate's phases and flags are ones native-bench runs on the GPUI app and
   for (const flag of ["launch-runs", "runs", "json", "control", "candidate"]) assert.match(verdict, new RegExp(`"?${flag}"?: \\{ type:`), flag);
   assert.ok(GATE_ROWS.some(([row]) => row === "tab switch → shown"));
   const gate = readFileSync(join(here, "stable-gate.sh"), "utf8");
-  assert.match(gate, /--only launch,session,windows --launch-runs 6 --runs 2/);
+  assert.match(gate, /--only launch,session,windows,energy --launch-runs 6 --runs 2/);
   assert.match(gate, /gate-verdict\.mjs" --control control --candidate candidate --launch-runs 6 --runs 2/);
 });
 

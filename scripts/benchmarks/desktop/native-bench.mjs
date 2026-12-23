@@ -330,13 +330,14 @@ function usageDelta(a, b) {
   const before = new Map(a.map((u) => [u.pid, u]));
   const kinds = {};
   let total = { cpu: 0, wakeups: 0 };
+  const countsEnergy = b.some((u) => u.energyNj > 0);
   for (const u of b) {
     const p = before.get(u.pid);
     if (!p) continue;
     const secs = (u.at - p.at) / 1000;
     const cpu = ((u.cpuNs - p.cpuNs) / 1e9 / secs) * 100;
     const wakeups = (u.idleWakeups + u.interruptWakeups - p.idleWakeups - p.interruptWakeups) / secs;
-    const milliwatts = Number.isFinite(u.energyNj) && Number.isFinite(p.energyNj) ? (u.energyNj - p.energyNj) / 1e6 / secs : 0;
+    const milliwatts = countsEnergy && Number.isFinite(u.energyNj) && Number.isFinite(p.energyNj) ? (u.energyNj - p.energyNj) / 1e6 / secs : NaN;
     const k = (kinds[u.kind] ??= { cpu: 0, wakeups: 0, milliwatts: 0, count: 0 });
     k.cpu += cpu;
     k.wakeups += wakeups;
@@ -1346,6 +1347,17 @@ async function swipeToPage(app, marker, dx) {
 
 const ENERGY_TABS = 3;
 
+function ownVideo() {
+  mkdirSync(toolDir, { recursive: true });
+  const file = join(toolDir, "bench-video.mp4");
+  if (!existsSync(file) && acperf("makevideo", file).code !== 0) {
+    rmSync(file, { force: true });
+    log("couldn't make the test video, so video power won't be measured");
+    return undefined;
+  }
+  return file;
+}
+
 function energySession(side) {
   const tabs = Array.from({ length: ENERGY_TABS }, (_, k) => `${base()}/static?id=${k ? `e${k}` : "seed"}`);
   const session = gpuiSeedSession(tabs[0]);
@@ -1784,6 +1796,7 @@ for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143]])
   });
 
 try {
+  if (only.has("energy") && +opt["energy-video"] > 0) opt["video-file"] ??= ownVideo();
   server = await startServer();
   for (const side of sides) {
     if (opt.prepared) {

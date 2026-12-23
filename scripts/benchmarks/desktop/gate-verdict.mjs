@@ -32,6 +32,11 @@ import { median } from "./median.mjs";
 import { ENERGY_ROW_NAMES, QUICK_ROW_NAMES, summary } from "./native-summary.mjs";
 import { PREMAIN_ROW_NAMES } from "./premain.mjs";
 
+const POWER_ROWS = [
+  ["idle power, visible window", ENERGY_ROW_NAMES.idlePower, { relative: 0.25, absolute: 0.5 }],
+  ["video power", ENERGY_ROW_NAMES.videoPower, { relative: 0.2, absolute: 4 }],
+];
+
 export const GATE_ROWS = [
   ["launch → window shown", "launch → window shown"],
   ["launch → with content", "launch → window shown with its content"],
@@ -50,7 +55,10 @@ export const GATE_ROWS = [
     [`idle wakeups ${n} tab, all`, `idle wakeups/s, ${n} tab(s) (all processes)`],
     [`idle wakeups ${n} tab, browser`, `idle wakeups/s, ${n} tab(s) (browser process)`],
   ]),
+  ...POWER_ROWS,
 ];
+
+const optional = ([label, name, limit]) => [label, name, { ...limit, optional: true }];
 
 export const QUICK_GATE_ROWS = [
   ["launch → with content", "launch → window shown with its content", { relative: 0.1, absolute: 25 }],
@@ -60,9 +68,8 @@ export const QUICK_GATE_ROWS = [
   ["swipe to an unopened profile → page", QUICK_ROW_NAMES.swipeUnopened, { relative: 0.2, absolute: 80 }],
   ["swipe to an opened profile → page", QUICK_ROW_NAMES.swipeOpened, { relative: 0.5, absolute: 20 }],
   ["new window → on screen", QUICK_ROW_NAMES.newWindow, { relative: 0.25, absolute: 10 }],
-  ["idle power, visible window", ENERGY_ROW_NAMES.idlePower, { relative: 0.25, absolute: 30, optional: true }],
-  ["video power", ENERGY_ROW_NAMES.videoPower, { relative: 0.2, absolute: 50, optional: true }],
-  ["launch → before main()", PREMAIN_ROW_NAMES.premain, { relative: 0.5, absolute: 40, optional: true, unmeasured: "not measured (no acmark pre-main mark)" }],
+  ...POWER_ROWS.map(optional),
+  ["launch → before main()", PREMAIN_ROW_NAMES.premain, { relative: 0.5, absolute: 40, optional: true, unmeasured: "no acmark pre-main mark" }],
 ];
 
 export function limitVerdict(rounds, { relative, absolute }) {
@@ -192,6 +199,25 @@ export function roundsProblems(rounds, expected, perRound = roundProblems) {
   return problems;
 }
 
+function whyNoPower(run, video) {
+  if (!run) return "the energy phase didn't run";
+  if (!run.display) return "the screen's state couldn't be read";
+  if (run.display.asleep) return "the screen was asleep";
+  if (run.display.locked) return "the screen was locked";
+  if (video && !run.video) return "no video was opened";
+  if (video && !run.videoPlaying) return "the video didn't play";
+  if (!Number.isFinite((video ? run.video : run.idle)?.total?.milliwatts)) return "macOS gave no energy count";
+  return null;
+}
+
+export function unmeasuredPower(rounds, runs = 1) {
+  const why = (video) => [...new Set(rounds.flatMap((r) => [r.control, r.candidate]).flatMap((side) => {
+    const energy = side?.energy ?? [];
+    return Array.from({ length: Math.max(runs, energy.length) }, (_, k) => whyNoPower(energy[k], video)).filter(Boolean);
+  }))].join("; ");
+  return { [ENERGY_ROW_NAMES.idlePower]: why(false), [ENERGY_ROW_NAMES.videoPower]: why(true) };
+}
+
 const VALIDITY_ROWS = ["samples left out: page couldn't paint (switch + new tab, per run)"];
 
 const byName = (rows) => new Map(rows.map((r) => [r.name, r]));
@@ -211,17 +237,18 @@ export function rowVerdict(rounds) {
   return { control: stat(control), candidate: stat(candidate), delta, deltas, spread, separate, worseEveryRound, fail, why };
 }
 
-export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_ROWS, reported = true } = {}) {
+export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_ROWS, reported = true, unmeasured = {} } = {}) {
   const problems = [];
-  if (judged.some(([, , limit]) => limit) && rounds.length < 2) problems.push(`a quick gate needs at least 2 rounds, got ${rounds.length}`);
+  if (judged.some(([, , limit]) => limit) && rounds.length < 2) problems.push(`the gate needs at least 2 rounds, got ${rounds.length}`);
   const rows = judged.map(([label, name, limit]) => {
     if (notApplicable.includes(name)) return { label, name, notApplicable: true, fail: false };
     const perRound = rounds.map((round, i) => {
       const c = byName(round.control).get(name), k = byName(round.candidate).get(name);
-      if ((!c?.values?.length || !k?.values?.length) && !limit?.optional) problems.push(`round ${i + 1}: no samples for "${name}"`);
+      if ((!c?.values?.length || !k?.values?.length) && !limit?.optional) problems.push(`round ${i + 1}: no samples for "${name}"${unmeasured[name] ? ` (${unmeasured[name]})` : ""}`);
       return { control: c ?? { values: [] }, candidate: k ?? { values: [] } };
     });
-    if (perRound.some((r) => !r.control.values.length || !r.candidate.values.length)) return { label, name, missing: true, optional: !!limit?.optional, unmeasured: limit?.unmeasured, fail: false };
+    if (perRound.some((r) => !r.control.values.length || !r.candidate.values.length)) return { label, name, missing: true, optional: !!limit?.optional, unmeasured: unmeasured[name] || limit?.unmeasured, fail: false };
+    if (unmeasured[name] && !limit?.optional) problems.push(`"${name}" lacks a sample (${unmeasured[name]})`);
     return { label, name, ...(limit ? limitVerdict(perRound, limit) : rowVerdict(perRound)) };
   });
   rounds.forEach((round, i) => {
@@ -250,7 +277,7 @@ export function verdictTable(v, names, bound = `${names[0]} round spread`) {
   const lines = [`| row | ${names[0]} pooled min / med / max (n) | ${names[1]} pooled min / med / max (n) | Δ med | per-round Δ med | ${bound} | verdict |`, "|---|---|---|---|---|---|---|"];
   for (const r of v.rows) {
     if (r.missing || r.notApplicable) {
-      lines.push(`| ${r.label} | — | — | — | — | — | ${r.optional ? (r.unmeasured ?? "not measured (screen asleep or locked)") : r.missing ? "missing" : "n/a (GPUI runs no JS)"} |`);
+      lines.push(`| ${r.label} | — | — | — | — | — | ${r.missing ? `**NOT MEASURED**${r.unmeasured ? `: ${r.unmeasured}` : ""}` : "n/a (GPUI runs no JS)"} |`);
       continue;
     }
     const s = (x) => `${fmt(x.min)} / ${fmt(x.median)} / ${fmt(x.max)} (${x.n})`;
@@ -261,6 +288,11 @@ export function verdictTable(v, names, bound = `${names[0]} round spread`) {
     for (const r of v.reported) lines.push(`- ${r.name}: ${fmt(r.control)} → ${fmt(r.candidate)} MB`);
   }
   return lines.join("\n");
+}
+
+export function notMeasured(v) {
+  const labels = v.rows.filter((r) => r.missing).map((r) => r.label);
+  return labels.length ? `, but NOT MEASURED: ${labels.join(", ")}` : "";
 }
 
 function main() {
@@ -306,11 +338,12 @@ function main() {
     console.log("gate: INVALID");
     process.exit(2);
   }
+  const unmeasured = unmeasuredPower(raw, +opt.runs);
   const gpui = raw.some((r) => isGpui(r.control) || isGpui(r.candidate));
-  const v = gateVerdict(summarised, opt.quick ? { rows: QUICK_GATE_ROWS, reported: false } : { notApplicable: gpui ? GPUI_NOT_APPLICABLE : [] });
+  const v = gateVerdict(summarised, opt.quick ? { rows: QUICK_GATE_ROWS, reported: false, unmeasured } : { unmeasured, notApplicable: gpui ? GPUI_NOT_APPLICABLE : [] });
   console.log(verdictTable(v, [opt.control, opt.candidate], opt.quick ? "limit" : `${opt.control} round spread`));
   for (const p of v.problems) console.log(`invalid: ${p}`);
-  console.log(v.problems.length ? "gate: INVALID" : v.fails.length ? `gate: FAIL (${v.fails.join(", ")})` : `gate: pass (${v.rounds} round${v.rounds > 1 ? "s" : ""})`);
+  console.log(v.problems.length ? "gate: INVALID" : v.fails.length ? `gate: FAIL (${v.fails.join(", ")})` : `gate: pass (${v.rounds} round${v.rounds > 1 ? "s" : ""})${notMeasured(v)}`);
   if (opt.json) writeFileSync(opt.json, JSON.stringify(v, null, 1));
   process.exit(v.problems.length ? 2 : v.fails.length ? 1 : 0);
 }

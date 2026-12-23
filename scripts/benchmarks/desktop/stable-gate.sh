@@ -13,9 +13,10 @@
 #                                control socket path must fit macOS's 103-byte Unix socket limit
 #     --port <n>                 DevTools port for the instances (default 9388)
 #
-# Each round is `native-bench --prepared --only launch,session,windows --launch-runs 6 --runs 2`; gate-verdict.mjs
+# Each round is `native-bench --prepared --only launch,session,windows,energy --launch-runs 6 --runs 2`; gate-verdict.mjs
 # reads them pooled and judges every GATE_ROWS row (launch, new tab, tab switch, new window, idle CPU and wakeups at
-# 1 and 20 tabs). A nightly is never a control and never a candidate here: nightlies take quick-gate.sh.
+# 1 and 20 tabs, power with a visible idle window and with a video). The power rows need an awake, unlocked screen; without
+# it the rounds are invalid. A nightly is never a control and never a candidate here: nightlies take quick-gate.sh.
 # Both copies are signed ad hoc (scratch launches use the mock keychain), so it runs over ssh with a locked keychain.
 # INT, TERM or HUP (scripts/agent/locked passes them to this script alone) stops the running bench's whole process group,
 # waits for it, stops the app instances under --out (bench-sweep.mjs) and exits 130, 143 or 129, so the perflab lock is
@@ -160,7 +161,7 @@ for r in $(seq 1 "$rounds"); do
   dir="$out/round$r"
   rm -rf "$dir"
   if ! in_own_group "$dir.log" caffeinate -d -i "${bench[@]}" --prepared --app "$out/prep/candidate/app/Ardia.app" \
-    --control "$out/prep/control/app/Ardia.app" --only launch,session,windows --launch-runs 6 --runs 2 "${labels[@]}" --out "$dir"; then
+    --control "$out/prep/control/app/Ardia.app" --only launch,session,windows,energy --launch-runs 6 --runs 2 "${labels[@]}" --out "$dir"; then
     round_code=$((12 + r))
     [ "$r" -lt 3 ] || round_code=$((13 + r))
     code="$round_code" die "round $r failed ($dir.log)"
