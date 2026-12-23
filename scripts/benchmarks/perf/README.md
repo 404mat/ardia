@@ -359,7 +359,7 @@ makes ad-hoc signed bench copies of both (scratch launches use Chromium's mock k
 keychain and it runs over ssh), seeds both templates with two profiles, then runs two rounds of
 `native-bench --quick` under the perflab lock and reads them with `gate-verdict.mjs --quick`. A quick round is, per
 side, interleaved: 4 launches, then one instance that settles 15 s, idles 20 s at 1 tab, opens 9 tabs, switches 8
-times, swipes between the two profiles 6 times on the sidebar and opens 4 new windows.
+times, swipes between the two profiles 6 times on the sidebar, 4 more times for the page times, and opens 4 new windows.
 
 | Row | Measures |
 |---|---|
@@ -367,6 +367,8 @@ times, swipes between the two profiles 6 times on the sidebar and opens 4 new wi
 | tab switch → shown | `activate_tab` → the page visible and 2 frames drawn, median of 8 |
 | idle wakeups 1 tab, browser | the browser process's wakeups/s over the 20 s idle window |
 | profile swipe → main-thread turn p99 | Main-thread turns starting within 700 ms of each successful swipe. The gate takes the slowest 1% rank rounded up over the smaller of the measured turn count and the expected frame count at the detected display rate. This limits dilution from idle turns. Six complete windows with enough turns use rank 3 at 60 Hz and rank 6 at 120 Hz. The summary also shows p99 over every measured turn. A missed profile switch invalidates the round. |
+| swipe to an unopened profile → page | The first swipe to the second profile, whose page hasn't loaded in this launch → its first contentful paint. This is what people see on the first swipe after a restart or an update |
+| swipe to an opened profile → page | A swipe to a profile whose page is loaded → that page drawn again, median of 4 swipes made after the turn measurement, so their DevTools calls don't disturb it |
 | new window → on screen | `open_url` routed into a new window → the window on screen, median of 4 |
 
 Two more rows come from an `energy` run per side, with a visible window (launched with `open -g` and no background

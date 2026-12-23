@@ -6,11 +6,11 @@ import { PREMAIN_ROW_NAMES } from "./premain.mjs";
 
 const idle = (wakeups) => ({ total: { cpu: 0.5, wakeups: wakeups + 5 }, kinds: { browser: { cpu: 0.3, wakeups } } });
 const window = (ms) => ({ window: ms, withContent: ms, firstPaint: ms + 40, firstFrame: ms + 20 });
-const quickRun = ({ wakeups = 2, swipeP99 = 9, switched = QUICK_COUNTS.swipes, switchMs = 6, windowMs = 50 } = {}) => ({
+const quickRun = ({ wakeups = 2, swipeP99 = 9, switched = QUICK_COUNTS.swipes, switchMs = 6, windowMs = 50, unopened = 600, opened = 30 } = {}) => ({
   idle: { tabs1: idle(wakeups) },
   tabSwitch: Array(QUICK_COUNTS.switches).fill(switchMs),
   throttled: { tabSwitch: 0 },
-  swipe: { p99: swipeP99, max: swipeP99 + 2, turns: 40, switched, swipes: QUICK_COUNTS.swipes },
+  swipe: { p99: swipeP99, max: swipeP99 + 2, turns: 40, switched, swipes: QUICK_COUNTS.swipes, unopened, opened: Array(QUICK_COUNTS.pageSwipes).fill(opened) },
   newWindow: Array.from({ length: QUICK_COUNTS.windows }, () => window(windowMs)),
 });
 const results = (overrides = {}, launchMs = 420) => ({
@@ -21,11 +21,11 @@ const results = (overrides = {}, launchMs = 420) => ({
   quick: [quickRun(overrides)],
 });
 
-test("a complete quick round has no problems, and the summary names all five judged rows", () => {
+test("a complete quick round has no problems, and the summary names all seven judged rows", () => {
   assert.deepEqual(quickRoundProblems(results()), []);
   const names = summary(results()).map((r) => r.name);
   for (const [, name, limit] of QUICK_GATE_ROWS) if (!limit.optional) assert.ok(names.includes(name), name);
-  assert.equal(QUICK_GATE_ROWS.filter(([, , limit]) => !limit.optional).length, 5);
+  assert.equal(QUICK_GATE_ROWS.filter(([, , limit]) => !limit.optional).length, 7);
 });
 
 test("a quick round is invalid when a swipe didn't switch the profile, a sample is missing or it isn't a quick round", () => {
@@ -41,12 +41,25 @@ test("a quick round is invalid when a swipe didn't switch the profile, a sample 
   assert.match(quickRoundProblems(launches).join(), /3 launches, wanted 4/);
 });
 
-test("the quick verdict judges only its five rows and fails the one that got worse in both rounds", () => {
+test("the quick verdict judges only its seven rows and fails the one that got worse in both rounds", () => {
   const round = (candidate) => ({ control: summary(results()), candidate: summary(candidate) });
   const v = gateVerdict([round(results({ wakeups: 9 })), round(results({ wakeups: 9.5 }))], { rows: QUICK_GATE_ROWS });
   assert.deepEqual(v.rows.map((r) => r.label), QUICK_GATE_ROWS.map(([label]) => label));
   assert.deepEqual(v.fails, ["idle wakeups 1 tab, browser"]);
   assert.equal(v.rows.find((r) => r.name === QUICK_ROW_NAMES.swipeTurnP99).fail, false);
+});
+
+test("a profile swipe that shows its page later fails its own row, and a missing page time makes the round invalid", () => {
+  const round = (candidate) => ({ control: summary(results()), candidate: summary(candidate) });
+  const judged = (slower) => gateVerdict([round(results(slower)), round(results(slower))], { rows: QUICK_GATE_ROWS }).fails;
+  assert.deepEqual(judged({ unopened: 730 }), ["swipe to an unopened profile → page"]);
+  assert.deepEqual(judged({ unopened: 700 }), []);
+  assert.deepEqual(judged({ opened: 55 }), ["swipe to an opened profile → page"]);
+  assert.deepEqual(judged({ opened: 45 }), []);
+  assert.match(quickRoundProblems(results({ unopened: NaN })).join(), /unopened profile didn't/);
+  const short = results();
+  short.quick[0].swipe.opened[1] = NaN;
+  assert.match(quickRoundProblems(short).join(), /3 of 4 swipes to an opened profile/);
 });
 
 test("the same build on both sides passes: a few ms worse in both rounds is inside the row's limit", () => {

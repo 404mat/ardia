@@ -65,7 +65,7 @@ For each fix:
    - The bump PR closes the release issue when it merges. The command reopens it for the site downloads PR to close.
    - Speed gate (`nightly-gate.sh`, about 15 min, once the DMG exists): keep mini logged in at its screen and quiet, with
      no builds and nothing copied to it. The command checks it from the first step. It times CI's signed candidate
-     against the previous published nightly, two interleaved rounds of five rows (`scripts/benchmarks/perf/README.md` ›
+     against the previous published nightly, two interleaved rounds of seven rows (`scripts/benchmarks/perf/README.md` ›
      The quick nightly gate). On a FAIL don't publish: report the failing rows with both medians and the per-round
      deltas, and find the cause like any regression. Publish over a FAIL only when the owner says so in the thread
      ("publish over the gate"), by hand ("Promoting a dry run" in step 5), and say in the report which rows failed.
