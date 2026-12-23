@@ -7670,12 +7670,58 @@ unused = { path = "unused", optional = true }
         defaults = set(app.get("features", {}).get("default", []))
         self.assertTrue(set(required).isdisjoint(defaults), "bin ardia required-features must stay off default")
         self.assertNotIn("ardia-app", gpui.workspace_bins(workspace))
+        declared = gpui.workspace_executable_targets()
+        self.assertNotIn("bin-ardia", declared["ardia-app"])
+        self.assertNotIn("test-bin-ardia", declared["ardia-app"])
+        self.assertIn("ardia", gpui.gated_workspace_bins(declared))
         offenders = [
             path.relative_to(gpui.REPO).as_posix()
             for path in (gpui.REPO / "crates/ardia-app").rglob("*.rs")
             if "CARGO_BIN_EXE_ardia" in path.read_text(encoding="utf-8", errors="replace")
         ]
         self.assertEqual(offenders, [])
+
+    def test_workspace_executable_targets_skips_feature_gated_bins_and_prunes_promoted_copies(self):
+        fake_workspace = {
+            "ardia-app": {
+                "features": {"default": ["gui"], "gui": ["extra"], "extra": [], "bin": []},
+                "targets": [
+                    {"name": "ardia_app", "kind": ["lib"], "test": True},
+                    {"name": "ardia", "kind": ["bin"], "test": False, "required-features": ["bin"]},
+                    {"name": "helper", "kind": ["bin"], "test": False},
+                    {"name": "default_gated", "kind": ["bin"], "test": True, "required-features": ["default", "extra"]},
+                    {"name": "integration", "kind": ["test"], "test": True},
+                ],
+            },
+        }
+        with patch.object(gpui, "workspace_packages", return_value=fake_workspace):
+            declared = gpui.workspace_executable_targets()
+            self.assertEqual(
+                declared["ardia-app"],
+                {"test-lib-ardia_app", "bin-helper", "bin-default_gated", "test-bin-default_gated", "test-integration-test-integration"},
+            )
+            self.assertEqual(gpui.gated_workspace_bins(declared), {"ardia"})
+            live = self.cargo_unit("ardia-app", 1, "test-lib-ardia_app")
+            gated = self.cargo_unit("ardia-app", 2, "bin-ardia")
+            promoted = self.put(self.target / "ardia", b"x" * 2**20)
+            kept_helper = self.cargo_unit("ardia-app", 3, "bin-helper")
+            kept_promoted = self.put(self.target / "helper", b"keep")
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                gpui.prune_stale_artifacts({live}, [self.target], test_cache=True)
+            self.assertTrue(live.exists())
+            self.assertTrue(kept_helper.exists())
+            self.assertTrue(kept_promoted.exists())
+            self.assertFalse(gated.exists())
+            self.assertFalse(promoted.exists())
+            self.assertIn("deleted targets 1.0 MiB", log.getvalue())
+            orphan_promoted = self.put(self.target / "ardia", b"y" * 2**20)
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                gpui.prune_stale_artifacts({live}, [self.target], test_cache=True)
+            self.assertFalse(orphan_promoted.exists())
+            self.assertIn("deleted targets 1.0 MiB", log.getvalue())
+            active_promoted = self.put(self.target / "ardia", b"z" * 16)
+            gpui.prune_stale_artifacts({live, active_promoted}, [self.target], test_cache=True)
+            self.assertTrue(active_promoted.exists())
 
     def test_ensure_rust_toolchain_prefers_installed_default_before_parallel_workers(self):
         fake_list = SimpleNamespace(returncode=0, stdout="stable-x86_64-unknown-linux-gnu (default)\n")

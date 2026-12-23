@@ -481,20 +481,54 @@ LEGACY_ARTIFACT = re.compile(
 TEST_TARGETS = ("test-lib-", "test-bin-", "test-integration-test-")
 
 
+def default_features_enabled(metadata):
+    features = metadata.get("features") or {}
+    if "default" not in features:
+        return set()
+    enabled = {"default"}
+    pending = list(features["default"])
+    while pending:
+        name = pending.pop()
+        if name in enabled:
+            continue
+        enabled.add(name)
+        pending.extend(features.get(name, ()))
+    return enabled
+
+
 def workspace_executable_targets():
     declared = {}
     for package, metadata in workspace_packages().items():
+        defaults = default_features_enabled(metadata)
         stems = set()
         for target in metadata["targets"]:
             name = target["name"]
             if "test" in target["kind"]:
                 stems.add("test-integration-test-" + name)
             elif "bin" in target["kind"]:
-                stems.update(("bin-" + name, "test-bin-" + name))
-            else:
+                required = target.get("required-features") or ()
+                if set(required).issubset(defaults):
+                    stems.add("bin-" + name)
+                    if target.get("test") is not False:
+                        stems.add("test-bin-" + name)
+            elif target.get("test") is not False:
                 stems.add("test-lib-" + name)
         declared[package] = stems
     return declared
+
+
+def gated_workspace_bins(declared):
+    if not declared:
+        return set()
+    live_bins = {stem[4:] for stems in declared.values() for stem in stems if stem.startswith("bin-")}
+    gated = set()
+    for package, metadata in workspace_packages().items():
+        if package not in declared:
+            continue
+        for target in metadata["targets"]:
+            if "bin" in target["kind"] and target["name"] not in live_bins:
+                gated.add(target["name"])
+    return gated
 
 
 def cargo_units(directory, active, *, test_cache=False):
@@ -627,8 +661,9 @@ def propagate_stale_dependencies(units, providers, current, reasons, variants):
                 pending.append(unit)
 
 
-def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, complete_graph=False, test_cache=False):
-    declared = workspace_executable_targets() if test_cache else {}
+def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, complete_graph=False, test_cache=False, declared=None):
+    if declared is None:
+        declared = workspace_executable_targets() if test_cache else {}
     units = {}
     variants = {}
     current = set()
@@ -683,9 +718,11 @@ def prune_stale_artifacts(active, directories=None, *, focused_packages=(), cuto
         return
     debug = target_root() / "debug"
     try:
+        target_dirs = directories or [debug]
+        declared = workspace_executable_targets() if test_cache else {}
         stale = stale_cargo_units(
-            directories or [debug], active, focused_packages, cutoff=cutoff, complete_graph=complete_graph,
-            test_cache=test_cache,
+            target_dirs, active, focused_packages, cutoff=cutoff, complete_graph=complete_graph,
+            test_cache=test_cache, declared=declared,
         )
         removed = Counter()
 
@@ -698,14 +735,33 @@ def prune_stale_artifacts(active, directories=None, *, focused_packages=(), cuto
             shutil.rmtree(path)
 
         legacy = {}
+        deleted_bins = set()
         for unit, reason in stale.items():
             if unit.parent.name == ".fingerprint":
                 directory = unit.parent.parent
+                if reason == "deleted targets":
+                    for marker in unit.glob("bin-*.json"):
+                        deleted_bins.add((directory, marker.stem[4:]))
                 legacy.setdefault(directory / "deps", {})[unit.name.rsplit("-", 1)[1]] = reason
                 build = directory / "build" / unit.name
                 if build.is_dir() and build.resolve() == build:
                     remove_tree(build, reason)
+            else:
+                if reason == "deleted targets" and unit.parent.parent.name == "build":
+                    directory = unit.parent.parent.parent
+                    for marker in (unit / "fingerprint").glob("bin-*.json"):
+                        deleted_bins.add((directory, marker.stem[4:]))
             remove_tree(unit, reason)
+        if test_cache and not complete_graph and cutoff is None:
+            for name in gated_workspace_bins(declared):
+                for directory in target_dirs:
+                    deleted_bins.add((directory, name))
+        for directory, name in deleted_bins:
+            for candidate in (directory / name, directory / f"{name}.exe"):
+                if candidate not in active and candidate.is_file() and not candidate.is_symlink():
+                    if test_cache:
+                        removed["deleted targets"] += candidate.stat().st_size
+                    candidate.unlink()
         for deps, hashes in legacy.items():
             if not deps.is_dir() or deps.resolve() != deps:
                 continue
