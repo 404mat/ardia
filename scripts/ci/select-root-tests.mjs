@@ -41,7 +41,6 @@ const HEAVY_SECONDS = {
   "scripts/agent/locked.test.mjs": 45,
   "scripts/linux/smoke-gpui-wayland.test.mjs": 38,
   "scripts/linux/smoke-gpui-wayland-input.test.mjs": 32,
-  "scripts/symbolicate-crash.test.mjs": 29,
   "scripts/agent/kill-while-deleting.test.mjs": 26,
   "scripts/release/publish.test.mjs": 25,
   "scripts/agent/warm-main.test.mjs": 23,
