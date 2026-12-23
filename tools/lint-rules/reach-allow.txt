@@ -22,8 +22,6 @@ crates/ardia-app/src/automation_rules.rs::stamp_of from change_approvals metadat
 crates/ardia-app/src/automation_rules.rs::stamp_of from refresh_from metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
 crates/ardia-app/src/automations.rs::recent_link_apps from crates/ardia-app/src/coordinator/ui_host.rs::recent_source_apps load_recent_apps+metadata the list of link senders, read again only after it changed, while Settings shows it (#13194)
 crates/ardia-app/src/automations.rs::recent_link_apps from main load_recent_apps+metadata the list of link senders, read again only after it changed, while Settings shows it (#13194)
-crates/ardia-app/src/bookmark_actions.rs::export_bookmarks_of from crates/ardia-app/src/coordinator/ui_host.rs::export_bookmarks write writes the bookmarks to the file the person picked, which can be on a network share (#13194)
-crates/ardia-app/src/bookmark_actions.rs::export_bookmarks_of from main write writes the bookmarks to the file the person picked, which can be on a network share (#13194)
 crates/ardia-app/src/calendar/source.rs::raw from calendars read the calendar fixture, which only test instances use
 crates/ardia-app/src/calendar/source.rs::raw from events read the calendar fixture, which only test instances use
 crates/ardia-app/src/close_warnings/dialog_test.rs::test_answer from crates/ardia-app/src/close_warnings.rs::ask_dismissable_warning read_to_string+remove_file+rename+write the scripted answer file exists only in scratch test instances that set the test key
@@ -228,9 +226,6 @@ crates/ardia-app/src/saved_history.rs::restore_saved_history from crates/ardia-a
 crates/ardia-app/src/saved_history.rs::restore_saved_history from finish_reopen_restore metadata the saved Back history when a tab's page is made; the fix for #13392 removes it for new tabs
 crates/ardia-app/src/saved_history.rs::restore_saved_history from main metadata the saved Back history when a tab's page is made; the fix for #13392 removes it for new tabs
 crates/ardia-app/src/saved_history.rs::retire_history_file from retire_saved_history remove_file+rename+symlink_metadata renames or deletes one saved history file after its tab came back under a new id (#13501)
-crates/ardia-app/src/settings_services.rs::export_bookmarks_for_settings from main write writes the bookmarks to the file the person picked, which can be on a network share (#13194)
-crates/ardia-app/src/settings_services.rs::export_bookmarks_for_settings from run_settings_call write writes the bookmarks to the file the person picked, which can be on a network share (#13194)
-crates/ardia-app/src/settings_services.rs::import_passwords_csv from run_settings_call read_to_string reads the CSV the person picked, which can be on a network share (#13194)
 crates/ardia-app/src/shared_folders/storage.rs::save_folders from crates/ardia-app/src/shared_folders/bindings.rs::save replace saves the shared folder list with a disk flush when one is removed (#13501)
 crates/ardia-app/src/system_probe/linux.rs::is_flatpak from login_item_supported exists one check for /.flatpak-info, cached for the whole run
 crates/ardia-app/src/system_probe/linux.rs::is_flatpak from set_open_at_login exists one check for /.flatpak-info, cached for the whole run
