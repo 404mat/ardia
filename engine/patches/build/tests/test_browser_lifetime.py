@@ -99,9 +99,16 @@ struct ProfileDestroyer {
   }
 };
 
+struct LoadedProfiles {
+  std::vector<Profile*> loaded;
+  LoadedProfiles* operator->() { return this; }
+  std::vector<Profile*> GetLoadedProfiles() const { return loaded; }
+};
 struct BrowserProcess {
   bool shutting_down = false;
+  LoadedProfiles profiles;
   bool IsShuttingDown() const { return shutting_down; }
+  LoadedProfiles* profile_manager() { return &profiles; }
 } process;
 BrowserProcess* g_browser_process = &process;
 
@@ -236,10 +243,25 @@ struct SessionRestore {
   static constexpr int RESTORE_APPS = 0;
   static inline std::unique_ptr<ScopedProfileKeepAlive> running;
   static void RestoreSession(Profile* profile, std::nullptr_t, int, std::vector<int>) {
+    assert(!process.shutting_down);
     running = ScopedProfileKeepAlive::TryAcquire(profile, ProfileKeepAliveOrigin::kBrowserWindow);
     assert(running);
   }
 };
+
+int engine_starts = 0;
+int app_starts = 0;
+void StartApplyingProfilePrefs() { ++engine_starts; }
+void InstallPermissionPrompts() {}
+void StartMediaCaptureObserver() {}
+void InstallExternalAppPrompts() {}
+void StartPictureInPictureObserver() {}
+void StartHostVisibility() {}
+void StartVideoUpscaling() {}
+namespace ardia {
+void StartTabHistoryCleaner() {}
+void InstallCliTabInterceptors() {}
+}
 
 struct BrowserActiveStateManager {
   static BrowserActiveStateManager* From(Browser*) {
@@ -300,6 +322,8 @@ class BrowserLifetime(unittest.TestCase):
             section(closing, 'void WindowHost::CloseBrowserlessWindows', 'int WindowHost::DownloadsCancelledByClose'),
             section(mac, 'void ReleaseOffTheRecordProfile', 'void ApplyAutoPictureInPicture'),
             section(mac, 'void RestoreAppWindows', 'class ProfilePrefsApplier'),
+            section(mac, 'void OnEngineStarted()', 'int OnProfileAcquired()').replace(
+                '[g_delegate engineDidStart];', '++app_starts;'),
             'auto release_windows_impl = ' + section(windows_end, '[](base::WeakPtr<DesktopPrivateSessions>', ',\n          weak_factory_.GetWeakPtr(), weak));') + ';',
             'DesktopPrivateSessions desktop_sessions;',
             'auto release_windows = [](base::WeakPtr<Profile> p) { release_windows_impl(base::WeakPtr<DesktopPrivateSessions>{&desktop_sessions}, p); };',
@@ -475,6 +499,20 @@ int main() {
   process.shutting_down = false;
   assert(incognito.window_keep_alives == 0 && !SessionRestore::running);
   assert(erased.window_keep_alives == 0 && late.window_keep_alives == 0);
+
+  Profile quit_first{.otr = false, .folder = "Profile 6"};
+  process.profiles.loaded = {&quit_first};
+  process.shutting_down = true;
+  RestoreAppWindows(&quit_first);
+  OnEngineStarted();
+  assert(engine_starts == 0 && app_starts == 0);
+  assert(quit_first.window_keep_alives == 0 && !SessionRestore::running);
+  process.shutting_down = false;
+  OnEngineStarted();
+  assert(engine_starts == 1 && app_starts == 1);
+  assert(quit_first.window_keep_alives == 2 && SessionRestore::running);
+  SessionRestore::running.reset();
+  WindowHost::ReleaseAllProfileKeepAlives();
 }
 """,
         ])
