@@ -196,10 +196,11 @@ public final class SyncCoordinator {
   }
 
   private func stamped(_ pairing: SyncPairing) -> SyncPairing {
-    guard pairing.expoSeen == nil, let stamp = try? LegacySyncPairing.expoStamp(directory: paths.sync) else { return pairing }
+    guard pairing.expoSeen == nil, let expo = try? LegacySyncPairing.unhandledExpo(directory: paths.sync) else { return pairing }
     var updated = pairing
-    updated.expoSeen = stamp
-    try? pairingStore.save(updated)
+    updated.expoSeen = expo.stamp
+    updated.ghosts = SyncStopping.unique(expo.deviceIds + pairing.ghosts, excluding: pairing.deviceId)
+    if (try? pairingStore.save(updated)) != nil { LegacySyncPairing.markHandled(stamp: expo.stamp, directory: paths.sync) }
     return updated
   }
 
@@ -831,15 +832,18 @@ public final class SyncCoordinator {
       guard !Task.isCancelled else { return false }
       let stopping = SyncStopping.read(directory: paths.sync)
       let stopped = stopping.list?.deviceIds ?? []
-      let replaced = (self.pairing.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
+      let current = self.pairing ?? (try? pairingStore.load())
+      let expo = try? LegacySyncPairing.unhandledExpo(directory: paths.sync, connecting: true)
+      let replaced = (current.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
       let retiring = try? LegacySyncPairing.retiring(directory: paths.sync)
-      let kept = [self.pairing?.deviceId, stopping.list?.pending?.deviceId].compactMap(\.self) + lostExpoDeviceIds + (retiring ?? [])
+      let kept = [current?.deviceId, stopping.list?.pending?.deviceId].compactMap(\.self) + (expo?.deviceIds ?? []) + lostExpoDeviceIds + (retiring ?? [])
       let ghosts = SyncStopping.unique(kept + replaced, excluding: deviceId)
       try syncPrepareFresh(store: ProtectedLocalStore(directory: paths.sync), deviceId: deviceId, ghosts: ghosts)
       let pairing = SyncPairing(
         deviceId: deviceId, deviceName: deviceName, folderBookmark: bookmark, folderName: found.subfolder ?? url.lastPathComponent,
-        folderIdentity: SyncPairing.identity(of: url, subfolder: found.subfolder), folderSubfolder: found.subfolder, ghosts: ghosts, expoSeen: try? LegacySyncPairing.expoStamp(directory: paths.sync))
+        folderIdentity: SyncPairing.identity(of: url, subfolder: found.subfolder), folderSubfolder: found.subfolder, ghosts: ghosts, expoSeen: expo?.stamp)
       try pairingStore.save(pairing)
+      if let expo { LegacySyncPairing.markHandled(stamp: expo.stamp, directory: paths.sync) }
       pairingUnread = false
       for id in replaced where id != deviceId { secrets.remove(deviceId: id) }
       stopping.clear()

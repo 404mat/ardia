@@ -473,22 +473,71 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
-  @Test("A pairing isn't stamped as if the Expo sync file were missing when that file can't be read")
-  func unreadExpoStamp() async throws {
+  @Test(
+    "A pairing isn't stamped while the Expo sync file or its handled marker can't be read",
+    arguments: [LegacySyncPairing.expoFile, LegacySyncPairing.handledFile])
+  func unreadExpoStamp(file: String) async throws {
     let scratch = try Scratch()
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
-    _ = try writeExpo(scratch)
+    let expo = try writeExpo(scratch)
+    try Data(LegacySyncPairing.fingerprint(expo).utf8).write(to: scratch.paths.sync.appending(path: LegacySyncPairing.handledFile))
     var pairing = try pair(scratch)
     pairing.expoSeen = nil
     try SyncPairingStore(directory: scratch.paths.sync).save(pairing)
     try items.write(try derived(entropy), to: material)
-    try setReadable(false, LegacySyncPairing.expoFile, scratch)
+    try setReadable(false, file, scratch)
     let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
     await sync.start()
     #expect(sync.pairing?.deviceId == device)
     #expect(sync.pairing?.expoSeen == nil)
     await runtime.close()
+  }
+
+  @Test(
+    "Connecting again retires an old device that couldn't be read at launch, and turning sync off later leaves it off",
+    arguments: ["expo file", "expo file until relaunch", "expo marker", "expo key", "pairing"])
+  func connectingOverAnUnreadDevice(unread: String) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let file = ["pairing": "pairing.json", "expo marker": LegacySyncPairing.handledFile][unread] ?? LegacySyncPairing.expoFile
+    if unread == "pairing" { _ = try pair(scratch) } else { _ = try writeExpo(scratch) }
+    if unread == "expo marker" { try Data("earlier".utf8).write(to: scratch.paths.sync.appending(path: file)) }
+    if unread == "expo key" {
+      items.state.withLock { $0.readProblem = .unavailable }
+    } else {
+      try setReadable(false, file, scratch)
+    }
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing == nil)
+    items.state.withLock { $0.readProblem = nil }
+    let foundWhileConnecting = unread != "expo file until relaunch"
+    if foundWhileConnecting, unread != "expo marker" { try setReadable(true, file, scratch) }
+    let phrase = try syncPhraseOf(entropy: entropy)
+    #expect(sync.usePhrase(phrase))
+    let folder = scratch.root.appending(path: "New Sync", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    #expect(await sync.useFolder(folder))
+    let connected = try #require(sync.pairing)
+    #expect(connected.deviceId != device)
+    #expect(connected.ghosts == (foundWhileConnecting ? [device] : []))
+    try await sync.session?.retire()
+    await runtime.close()
+    try setReadable(true, file, scratch)
+    let (reopened, _) = await scratch.openRuntime()
+    let relaunched = SyncCoordinator(runtime: reopened, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await relaunched.start()
+    let kept = try #require(relaunched.pairing)
+    #expect(kept.deviceId == connected.deviceId)
+    #expect(kept.ghosts == [device])
+    #expect(await relaunched.stop())
+    let stopped = SyncCoordinator(runtime: reopened, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await stopped.start()
+    #expect(stopped.pairing == nil)
+    #expect(stopped.health == .off)
+    await reopened.close()
   }
 
   @Test("An Expo pairing whose key couldn't be read at launch carries over once it can be")
