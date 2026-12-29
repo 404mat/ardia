@@ -196,7 +196,9 @@ public final class SyncCoordinator {
   }
 
   private func stamped(_ pairing: SyncPairing) -> SyncPairing {
-    guard pairing.expoSeen == nil, let expo = try? LegacySyncPairing.unhandledExpo(directory: paths.sync) else { return pairing }
+    guard let expo = try? LegacySyncPairing.unhandledExpo(directory: paths.sync),
+      pairing.expoSeen == nil || (pairing.expoSeen == expo.stamp && !expo.isHandled)
+    else { return pairing }
     var updated = pairing
     updated.expoSeen = expo.stamp
     updated.ghosts = SyncStopping.unique(expo.deviceIds + pairing.ghosts, excluding: pairing.deviceId)
@@ -955,8 +957,10 @@ public final class SyncCoordinator {
 
   public func stop() async -> Bool {
     guard !isStopping else { return false }
-    if let pairing {
-      do { try SyncStopping.record(pairing, directory: paths.sync) } catch { return false }
+    if let current = pairing {
+      let settled = stamped(current)
+      updatePairing(of: current.deviceId) { $0 = settled }
+      do { try SyncStopping.record(settled, directory: paths.sync) } catch { return false }
       try? LegacySyncPairing.markRecovered(directory: paths.sync)
     }
     stopGeneration += 1

@@ -540,6 +540,46 @@ struct SyncSecretsTests {
     await reopened.close()
   }
 
+  @Test(
+    "Turning sync off leaves it off when connecting couldn't finish with the old Expo device",
+    arguments: ["key gone", "key kept", "device not kept", "file unread, no relaunch"])
+  func stoppingAfterUnfinishedConnect(left: String) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try writeExpo(scratch)
+    if left == "key gone" { items.delete(.expoSyncEntropy(deviceId: device)) }
+    let relaunches = left != "file unread, no relaunch"
+    try setReadable(relaunches, LegacySyncPairing.expoFile, scratch)
+    var sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    let phrase = try syncPhraseOf(entropy: Data((32..<64).map { UInt8($0) }))
+    #expect(sync.usePhrase(phrase))
+    let folder = scratch.root.appending(path: "New Sync", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    #expect(await sync.useFolder(folder))
+    var connected = try #require(sync.pairing)
+    try setReadable(true, LegacySyncPairing.expoFile, scratch)
+    if relaunches {
+      try FileManager.default.removeItem(at: scratch.paths.sync.appending(path: LegacySyncPairing.handledFile))
+      if left == "device not kept" {
+        connected.ghosts = []
+        try SyncPairingStore(directory: scratch.paths.sync).save(connected)
+      }
+      try await sync.session?.retire()
+      sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+      await sync.start()
+      #expect(sync.pairing?.deviceId == connected.deviceId)
+      #expect(sync.pairing?.ghosts == [device])
+    }
+    #expect(await sync.stop())
+    #expect(SyncStopping.load(directory: scratch.paths.sync)?.deviceIds.contains(device) == true)
+    let stopped = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await stopped.start()
+    #expect(stopped.pairing == nil)
+    #expect(stopped.health == .off)
+    await runtime.close()
+  }
+
   @Test("An Expo pairing whose key couldn't be read at launch carries over once it can be")
   func unreadExpoKey() async throws {
     let scratch = try Scratch()
