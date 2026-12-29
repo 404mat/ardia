@@ -4,7 +4,7 @@ mod appkit {
 
     use engine::macos::dialogs::{Alert, FilePanel};
     use engine::macos::menu::{
-        MenuBookmark, MenuBookmarks, MenuContext, ProfileEntry, dia_menu_bar,
+        MenuBookmark, MenuBookmarks, MenuContext, ProfileEntry, app_menu_bar,
     };
     use engine::macos::{missing_classes, platform, retain_window};
     use engine::{Modifiers, NativeWindow, NativeWindowHandle};
@@ -53,7 +53,7 @@ mod appkit {
     }
 
     fn menu_bar_materializes_through_appkit(_: MainThreadMarker) -> Result<(), String> {
-        let described = dia_menu_bar(&context())
+        let described = app_menu_bar(&context())
             .build_and_describe()
             .map_err(|e| e.to_string())?;
         let menus = described["menus"].as_array().ok_or("no menus")?;
@@ -1400,7 +1400,7 @@ mod appkit {
             url: None,
             children: Some(vec![link("inside")]),
         };
-        let bar = dia_menu_bar(&MenuContext {
+        let bar = app_menu_bar(&MenuContext {
             bookmarks: MenuBookmarks {
                 bar: vec![link("first"), folder],
                 other: vec![link("other")],
@@ -1457,7 +1457,7 @@ mod appkit {
 
     fn menu_installs_as_the_main_menu(mtm: MainThreadMarker) -> Result<(), String> {
         use engine::macos::menu::{MenuItem, Shortcut};
-        let mut bar = dia_menu_bar(&context());
+        let mut bar = app_menu_bar(&context());
         bar.install().map_err(|e| e.to_string())?;
         let app = NSApplication::sharedApplication(mtm);
         let menu = app.mainMenu().ok_or("no main menu")?;
@@ -1532,7 +1532,7 @@ mod appkit {
             roots() == after,
             "an identical install preserves every submenu",
         )?;
-        dia_menu_bar(&context())
+        app_menu_bar(&context())
             .install()
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -1639,7 +1639,7 @@ mod appkit {
         let app = NSApplication::sharedApplication(mtm);
         platform::install_bridge_host_for_test(note)
             .map_err(|e| format!("the bridge takes this host: {e}"))?;
-        dia_menu_bar(&context())
+        app_menu_bar(&context())
             .install()
             .map_err(|e| e.to_string())?;
         print_preview::stand_in_for_the_key_window();
@@ -1706,7 +1706,7 @@ mod appkit {
         platform::install_background_guard().map_err(|e| e.to_string())?;
         let app = NSApplication::sharedApplication(mtm);
         app.finishLaunching();
-        let mut bar = dia_menu_bar(&context());
+        let mut bar = app_menu_bar(&context());
         bar.install().map_err(|e| e.to_string())?;
         let first = app.mainMenu().ok_or("no main menu")?;
         let customized = character_palette_items(&first)?;
