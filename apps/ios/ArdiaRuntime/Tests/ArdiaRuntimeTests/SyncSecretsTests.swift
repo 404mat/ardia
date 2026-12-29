@@ -645,6 +645,64 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
+  @Test("Choosing the folder that holds Ardia Sync finds the sync folder inside it", .timeLimit(.minutes(1)))
+  func parentOfSyncFolder() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let drive = scratch.root.appending(path: "Drive", directoryHint: .isDirectory)
+    let chain = drive.appending(path: "Ardia Sync/zseyjilvl6xq2alynk5nzp5suy", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: chain, withIntermediateDirectories: true)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    #expect(sync.usePhrase(try syncPhraseOf(entropy: entropy)))
+    #expect(await sync.useFolder(drive))
+    #expect(sync.pairing?.folderSubfolder == "Ardia Sync")
+    #expect(sync.pairing?.folderName == "Ardia Sync")
+    guard case .ok = sync.health else {
+      Issue.record("sync stayed at \(sync.health)")
+      return
+    }
+    #expect(await sync.useFolder(drive.appending(path: "Ardia Sync", directoryHint: .isDirectory)))
+    #expect(sync.pairing?.folderSubfolder == nil)
+    #expect(sync.usePhrase(try syncPhraseOf(entropy: entropy)))
+    #expect(await sync.useFolder(drive))
+    #expect(sync.pairing?.folderSubfolder == "Ardia Sync")
+    #expect(try !FileManager.default.contentsOfDirectory(atPath: chain.path(percentEncoded: false)).isEmpty)
+    await runtime.close()
+  }
+
+  @Test("The sync folder that matches the code wins, and a chosen sync folder is never replaced by one inside it")
+  func findsMatchingFolder() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let drive = scratch.root.appending(path: "Drive", directoryHint: .isDirectory)
+    let chain = "zseyjilvl6xq2alynk5nzp5suy"
+    func add(_ path: String) throws {
+      try FileManager.default.createDirectory(at: drive.appending(path: path), withIntermediateDirectories: true)
+    }
+    try add("Photos")
+    #expect(await SyncCoordinator.find(secret: entropy, in: drive) == .init(subfolder: nil, check: .noSyncData))
+    try add("Ardia Sync")
+    #expect(await SyncCoordinator.find(secret: entropy, in: drive) == .init(subfolder: "Ardia Sync", check: .noSyncData))
+    try add("Netnyahoo Sync/\(chain)")
+    #expect(await SyncCoordinator.find(secret: entropy, in: drive) == .init(subfolder: "Netnyahoo Sync", check: .matches))
+    try add("Ardia Sync/\(chain)")
+    #expect(await SyncCoordinator.find(secret: entropy, in: drive) == .init(subfolder: "Ardia Sync", check: .matches))
+    try add(chain)
+    #expect(await SyncCoordinator.find(secret: entropy, in: drive) == .init(subfolder: nil, check: .matches))
+  }
+
+  @Test("A sync folder from another recovery phrase is reported, not skipped for an empty one", arguments: [("Ardia Sync", "Netnyahoo Sync"), ("Netnyahoo Sync", "Ardia Sync")])
+  func reportsMismatchedFolder(other: String, empty: String) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let drive = scratch.root.appending(path: "Drive", directoryHint: .isDirectory)
+    for path in ["\(other)/gbcx4r55mk3rlaegbggknyx4ta", empty] {
+      try FileManager.default.createDirectory(at: drive.appending(path: path), withIntermediateDirectories: true)
+    }
+    #expect(await SyncCoordinator.find(secret: entropy, in: drive) == .init(subfolder: other, check: .mismatch))
+  }
+
   func paired(_ scratch: Scratch) async throws -> (CoreRuntime, SyncCoordinator) {
     let (runtime, _) = await scratch.openRuntime()
     _ = try pair(scratch)

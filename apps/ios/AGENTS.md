@@ -204,6 +204,8 @@ Sync
 - A session keeps the folder it opened. When a cycle can't list it, `SyncCoordinator.reopenFolder` resolves the saved
   bookmark again and starts a new session only if that folder has the sync data. It never uses `change_folder`, which
   is for a different folder and resets what the phone knows about it (#15347).
+- A chosen folder without sync data is searched for a sync folder inside it (`SyncCoordinator.find`). One from another
+  recovery phrase is reported on purpose, not skipped for an empty folder, which would connect to nothing (#18843).
 - `movePairing` puts back the `chainSeen` from before the folder check on purpose: a sync that ends during the check
   saw the old folder, not the new one (#15734).
 - Spaces belong to the Mac and are read-only on the phone. Bookmarks are add-only: the phone queues a SaveBookmark

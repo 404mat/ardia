@@ -5,7 +5,7 @@ nonisolated public enum LegacySyncPairing {
   public static let expoFile = "sync.json"
   public static let handledFile = "sync.expo-handled"
   public static let retireFile = "retire.json"
-  public static let subfolderNames: Set<String> = ["Ardia Sync", "Netnyahoo Sync"]
+  public static let subfolderNames = ["Ardia Sync", "Netnyahoo Sync"]
 
   public enum Outcome: Hashable, Sendable {
     case nothing
