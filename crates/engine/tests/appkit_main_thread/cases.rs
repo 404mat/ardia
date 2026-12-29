@@ -1273,8 +1273,8 @@ mod appkit {
             -> i32;
         }
 
-        extern "C-unwind" fn is_page_view(_: &AnyClass, _: Sel, _: &AnyObject) -> Bool {
-            Bool::YES
+        extern "C-unwind" fn is_page_view(_: &AnyClass, _: Sel, view: &AnyObject) -> Bool {
+            Bool::new(view.class().name() == c"ArdiaTestRenderWidget")
         }
 
         let mut page = ClassBuilder::new(c"ArdiaCorePageView", NSObject::class())
@@ -1286,20 +1286,24 @@ mod appkit {
             );
             page.register();
             let container: Retained<AnyObject> = msg_send![class!(NSView), new];
-            let widget: Retained<AnyObject> = msg_send![class!(NSView), new];
+            let renderer = ClassBuilder::new(c"ArdiaTestRenderWidget", class!(NSView))
+                .ok_or("unexpected test widget class")?
+                .register();
+            let widget: Retained<AnyObject> = msg_send![renderer, new];
             let _: () = msg_send![&*container, addSubview: &*widget];
             let _: () = msg_send![&*widget, setWantsLayer: true];
             let root: Retained<AnyObject> = msg_send![&*widget, layer];
             let tree: Retained<AnyObject> = msg_send![class!(CALayer), new];
             let _: () = msg_send![&*root, addSublayer: &*tree];
-            let frame = || -> Result<_, String> {
+            let frame_of = |target: &Retained<AnyObject>| -> Result<_, String> {
                 let mut mark = 0;
                 let mut hidden = false;
-                let view = Retained::as_ptr(&widget) as *mut c_void;
+                let view = Retained::as_ptr(target) as *mut c_void;
                 let status = ardia_bridge_page_frame(view, &mut mark, &mut hidden);
                 ensure(status == 0, format!("page frame status {status}"))?;
                 Ok((mark, hidden))
             };
+            let frame = || frame_of(&container);
             let _: () = msg_send![&*container, setHidden: true];
             ensure(frame()?.1, "no frame behind a hidden container")?;
             let host: Retained<AnyObject> = msg_send![class!(CALayerHost), new];
@@ -1325,7 +1329,47 @@ mod appkit {
             ensure(
                 !hidden && drawn != empty,
                 "software contents supply a frame",
-            )
+            )?;
+
+            let restored: Retained<AnyObject> = msg_send![renderer, new];
+            let _: () = msg_send![&*container, addSubview: &*restored];
+            let _: () = msg_send![&*restored, setWantsLayer: true];
+            let restored_root: Retained<AnyObject> = msg_send![&*restored, layer];
+            let restored_tree: Retained<AnyObject> = msg_send![class!(CALayer), new];
+            let _: () = msg_send![&*restored_root, addSublayer: &*restored_tree];
+            let _: () = msg_send![&*restored_tree, addSublayer: &*host];
+            let _: () = msg_send![&*widget, setHidden: true];
+            let _: () = msg_send![&*restored, setHidden: true];
+            let (before, hidden) = frame()?;
+            ensure(hidden, "a hidden tab still needs a frame")?;
+            let _: () = msg_send![&*restored, setHidden: false];
+            let (after, hidden) = frame()?;
+            ensure(
+                !hidden && before != after,
+                "a cached history entry masked the restored page's first frame",
+            )?;
+
+            for parent_hidden in [false, true] {
+                for first_hidden in [false, true] {
+                    for second_hidden in [false, true] {
+                        let _: () = msg_send![&*container, setHidden: parent_hidden];
+                        let _: () = msg_send![&*widget, setHidden: first_hidden];
+                        let _: () = msg_send![&*restored, setHidden: second_hidden];
+                        let expected = if first_hidden && !second_hidden {
+                            &restored
+                        } else {
+                            &widget
+                        };
+                        ensure(
+                            frame()? == frame_of(expected)?,
+                            format!(
+                                "wrong frame for parent={parent_hidden} first={first_hidden} second={second_hidden}"
+                            ),
+                        )?;
+                    }
+                }
+            }
+            Ok(())
         }
     }
 
