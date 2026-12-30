@@ -5,7 +5,7 @@ use rows::Rows;
 pub use rows::{SharedEntry, key as page_key, same_entry};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashSet};
 use std::ops::Range;
 
 mod map;
@@ -187,6 +187,41 @@ pub struct History {
 pub struct HistoryDelta<'a> {
     pub changed: Vec<&'a HistoryEntry>,
     pub removed: Vec<&'a str>,
+}
+
+pub fn engine_deletions<'a>(
+    history: Option<&'a History>,
+    removed: &[String],
+    incoming: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
+    if removed.is_empty() {
+        return Vec::new();
+    }
+    let gone: HashSet<_> = removed.iter().map(|url| page_key(url)).collect();
+    let aliases = history
+        .into_iter()
+        .flat_map(|h| h.entries.possible_aliases())
+        .filter(|url| !gone.contains(&page_key(url)));
+    let protected: HashSet<_> = aliases
+        .chain(incoming)
+        .filter_map(|url| url::Url::parse(url).ok())
+        .map(|url| crate::omnibox::suggest::page_key(url.as_str()))
+        .collect();
+    removed
+        .iter()
+        .filter(|url| {
+            let Ok(engine) = url::Url::parse(url) else {
+                return true;
+            };
+            let address = engine.as_str();
+            let listed = !gone.contains(&page_key(address))
+                && history.is_some_and(|h| h.get(address).is_some());
+            !listed
+                && (protected.is_empty()
+                    || !protected.contains(&crate::omnibox::suggest::page_key(address)))
+        })
+        .cloned()
+        .collect()
 }
 
 impl History {
@@ -444,6 +479,42 @@ mod tests {
     use browsing::history::DAY_MS;
 
     const NOW: Millis = 1_795_656_501_578;
+
+    #[test]
+    fn engine_deletions_preserve_every_surviving_spelling_and_only_its_page() {
+        let urls = [
+            "https://a.example?x=1",
+            "https://a.example/?x=1",
+            "https://A.example:443/?x=1",
+            "https://a.example/?x=2",
+            "https://a.example/?x=1#/route",
+        ];
+        for present in 0..32 {
+            let mut history = History::default();
+            for (i, url) in urls.iter().enumerate() {
+                if present & (1 << i) != 0 {
+                    history.record_visit(url, "", None, NOW);
+                }
+            }
+            for deleted in 0..32 {
+                let remove: Vec<_> = urls
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| deleted & (1 << i) != 0)
+                    .map(|(_, url)| (*url).to_owned())
+                    .collect();
+                let mut expected = remove.clone();
+                if present & !deleted & 7 != 0 {
+                    expected.retain(|url| !urls[..3].contains(&url.as_str()));
+                }
+                assert_eq!(
+                    engine_deletions(Some(&history), &remove, std::iter::empty()),
+                    expected,
+                    "{present} {deleted}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn visits_accumulate_per_page_and_keep_recent_times() {
