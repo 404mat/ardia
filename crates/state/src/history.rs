@@ -259,11 +259,28 @@ impl History {
     }
 
     pub fn record_visit(&mut self, url: &str, title: &str, favicon: Option<&str>, at: Millis) {
+        self.record_visits(url, title, favicon, at, |entry| {
+            entry.visits = entry.visits.saturating_add(1);
+            entry.visit_times.push(at);
+        });
+    }
+
+    fn record_visits(
+        &mut self,
+        url: &str,
+        title: &str,
+        favicon: Option<&str>,
+        at: Millis,
+        append: impl FnOnce(&mut HistoryEntry),
+    ) {
         if url.is_empty() || crate::omnibox::url::is_javascript_url(url) {
             return;
         }
         let entry = if let Some(entry) = self.entries.get_mut_if(url, |_| true) {
             url.clone_into(&mut entry.url);
+            if entry.visit_times.is_empty() && entry.visits > 0 {
+                entry.visit_times.push(entry.last_visit);
+            }
             entry
         } else {
             self.entries.insert(HistoryEntry {
@@ -282,9 +299,8 @@ impl History {
         if favicon.is_some() {
             entry.favicon = favicon.map(str::to_owned);
         }
-        entry.visits = entry.visits.saturating_add(1);
         entry.last_visit = entry.last_visit.max(at);
-        entry.visit_times.push(at);
+        append(entry);
         entry.keep_newest_visits();
         self.trim();
     }
