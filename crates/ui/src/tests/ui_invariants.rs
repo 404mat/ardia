@@ -682,6 +682,7 @@ fn strip_drag_routes_overlapping_windows_to_the_source_first() {
                 y: 0.0,
                 w: 400.0,
                 h: 400.0,
+                scale: 1.0,
             },
         );
         strip_drag::note_bounds(
@@ -691,6 +692,7 @@ fn strip_drag_routes_overlapping_windows_to_the_source_first() {
                 y: 0.0,
                 w: 500.0,
                 h: 400.0,
+                scale: 1.0,
             },
         );
         strip_drag::moved(&front, &tab, (200.0, 50.0));
