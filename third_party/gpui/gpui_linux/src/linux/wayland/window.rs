@@ -3632,7 +3632,7 @@ impl PlatformWindow for WaylandWindow {
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
         let mut state = self.borrow_mut();
         if let Some(adapter) = state.accesskit_adapter.as_mut() {
-            adapter.update_if_active(|| tree_update);
+            adapter.update_if_active(|| crate::fast::a11y::for_at_spi(tree_update));
         }
     }
 
@@ -3647,7 +3647,7 @@ struct TrivialActivationHandler {
 
 impl accesskit::ActivationHandler for TrivialActivationHandler {
     fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
-        (self.callback)()
+        (self.callback)().map(crate::fast::a11y::for_at_spi)
     }
 }
 
