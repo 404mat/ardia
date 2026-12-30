@@ -4348,6 +4348,18 @@
       "detected": false
     },
     {
+      "id": "mobile-core:customSiteSearches",
+      "source": "phone-legacy",
+      "guard": "Imported site searches must fit a 256 KiB array. Only the first 100 readable searches with distinct IDs and shortcuts and valid HTTP(S) templates can become active. Configured engines keep their shortcuts. Editing the list preserves unreadable entries.",
+      "checks": [
+        "crates/browsing/src/settings/site_searches.rs#pub fn read(",
+        "crates/omnibox/src/site_search.rs#pub fn readable_site_searches",
+        "crates/mobile-store/tests/integration/sites.rs#fn an_unreadable_site_search_hides_only_itself_and_survives_every_save(",
+        "crates/mobile/src/browsing_tests.rs#fn recovered_site_searches_leave_configured_engine_shortcuts_alone("
+      ],
+      "detected": false
+    },
+    {
       "id": "mobile-core:remoteSuggestions",
       "source": "search-engine",
       "guard": "Suggestion replies over 256 KiB are dropped unparsed; at most 20 queries and 20 sites are kept, queries are clamped to the query limit, site URLs must be clean and titles are cleaned before they reach the omnibox",
