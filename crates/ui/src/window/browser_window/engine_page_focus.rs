@@ -15,12 +15,13 @@ pub(super) fn after_two_frames(
 
 impl BrowserWindowView {
     pub(super) fn focus_engine_page(
-        &self,
+        &mut self,
         tab: TabId,
         restore: FocusRestore,
         window: &mut Window,
         cx: &Context<Self>,
     ) {
+        self.owed_page_focus = Default::default();
         let host = Arc::clone(&self.host);
         let page_focus = self.natives.focus_handle(&tab, cx);
         let viewless = self
