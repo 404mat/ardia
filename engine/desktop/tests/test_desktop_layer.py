@@ -3893,6 +3893,27 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
     app_host = (LINUX / 'ac_linux_app_host.cc').read_text()
 
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_windows_remembers_the_last_activation_before_another_app_takes_focus(self):
+        host = (WIN / 'host.cc').read_text()
+
+        def methods(source, owner, names):
+            blocks = []
+            for name in names:
+                start = source.index(f'{owner}::{name}(')
+                block = source[source.rindex('\n', 0, start):source.index('\n}', start) + 2]
+                blocks.append(block.replace(f'{owner}::', '', 1))
+            return '\n'.join(blocks)
+
+        start = self.patch.index('+  void RememberActivation(')
+        record = self.patch[start:self.patch.index('\n+  }', start) + 5]
+        run_with_real_code('windows_extension_activation_test.cc', {
+            'HOST': methods(host, 'Host', ['ParentOfBrowser', 'IsUsersParent', 'RememberActivation', 'ParentActivated',
+                                           'PageActivationChanged']),
+            'DESKTOP': methods(self.host, 'DesktopExtensionWindows', ['ClearOtherFocus', 'WindowActivated']),
+            'RECORD': re.sub(r'(?m)^\+', '', record),
+        })
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_group_objects_use_the_member_window_and_the_host_after_removal(self):
         start = self.patch.index(' int GetWindowIdOfGroup(')
         end = self.patch.index('\n }\n', start)

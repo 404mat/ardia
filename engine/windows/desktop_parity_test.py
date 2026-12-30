@@ -19,6 +19,7 @@ WINDOWS_ONLY_WINDOW_OPS = {
     'pageInFront': 'only the Windows host keeps every visible page in its own Browser, so only it must hear which is in front',
 }
 WINDOWS_ONLY_REGISTRY_CALLS = {
+    'WindowActivated': 'Windows may switch away from an owner or its page before the posted focus update runs',
     'FocusMoved': 'only on Windows is a page a top-level window that takes activation from the app window that owns it',
 }
 LINUX_ONLY_ENGINE_OPS = {

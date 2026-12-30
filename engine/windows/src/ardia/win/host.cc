@@ -358,7 +358,8 @@ LRESULT CALLBACK PageProcedure(HWND window,
                            *reinterpret_cast<const WINDOWPOS*>(l_param));
   }
   if (message == WM_ACTIVATE) {
-    Host::Get()->PageActivationChanged();
+    Host::Get()->PageActivationChanged(LOWORD(w_param) == WA_INACTIVE ? nullptr
+                                                                      : window);
   }
   if (message == WM_NCDESTROY) {
     Host::Get()->PageDestroyed(window);
@@ -1698,7 +1699,7 @@ void Host::ExtensionViewClosed(const std::string& key) {
 }
 
 void Host::ExtensionViewFocusChanged(HWND window, bool focused) {
-  PageActivationChanged();
+  PageActivationChanged(focused ? window : nullptr);
   for (auto& entry : extension_views_) {
     ardia::desktop::DesktopExtensionView* view = entry.second.view.get();
     if (!view || WindowOfNative(view->native_window()) != window) {
@@ -2091,7 +2092,17 @@ void Host::ActivateFrontPage(HWND parent) {
   state->DidBecomeActive();
 }
 
+void Host::RememberActivation(HWND parent) {
+  if (!attached_windows_.contains(parent) ||
+      automation_parents_.contains(parent) || IsOwnPageParent(parent)) {
+    return;
+  }
+  users_parent_ = parent;
+  extension_windows_.WindowActivated(ParentId(parent));
+}
+
 void Host::ParentActivated(HWND parent) {
+  RememberActivation(parent);
   if (front_pages_.contains(parent)) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&Host::ActivateFrontPage,
@@ -2257,7 +2268,10 @@ void Host::PageMoved(HWND window, const WINDOWPOS& change) {
       base::BindOnce(&Host::PutBack, weak_factory_.GetWeakPtr(), window));
 }
 
-void Host::PageActivationChanged() {
+void Host::PageActivationChanged(HWND activated) {
+  if (activated) {
+    RememberActivation(::GetAncestor(activated, GA_ROOTOWNER));
+  }
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce([](Host* host) { host->extension_windows_.FocusMoved(); },
