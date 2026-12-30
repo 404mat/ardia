@@ -3194,3 +3194,25 @@ fn an_undone_clear_after_reopening_a_cleaned_copy_leaves_no_key_shared() {
     let checked = keeps_the_state_consistent(&ops);
     assert!(checked.is_ok(), "{checked:?}");
 }
+
+#[test]
+fn moving_a_shared_tab_behind_keeps_the_destination_page() {
+    use Op::*;
+    replay(&[
+        NewTab(0, true, None, false),
+        Close(vec![0], false),
+        NewNestedGroup(0),
+        Settings(130),
+        ClosePeek(0),
+        NewTab(0, false, None, true),
+        OpenWindow(0, true),
+        Clear(11),
+        ClosePeek(0),
+        DropIntoSplit(92, 64, 0),
+        Activate(0),
+        PinTabs(vec![0], 0),
+        Reopen(None),
+        OpenWindow(0, true),
+        MoveBehind(105, 160, None),
+    ]);
+}

@@ -29,6 +29,14 @@ struct State {
     backoff: backoff::Backoff,
 }
 
+impl Root {
+    fn appeared_since(&self, previous: &Root) -> bool {
+        previous.stream != previous.real
+            && (self.stream == self.real
+                || (self.name_only && std::fs::symlink_metadata(&self.watched).is_ok()))
+    }
+}
+
 impl State {
     fn covered(&self) -> bool {
         if self.ancestors.as_ref().is_some_and(|relay| !relay.live()) {
@@ -409,13 +417,9 @@ impl FolderWatcher {
         let previous = Self::set_roots(shared, &mut state, next, reopen || rebuild);
         let appeared = previous
             .into_iter()
-            .filter(|root| {
-                rebuild
-                    || rescanned(root)
-                    || (root.stream != root.real
-                        && std::fs::symlink_metadata(&root.watched).is_ok())
-            })
-            .map(|root| root.watched)
+            .zip(&state.roots)
+            .filter(|(old, new)| rebuild || rescanned(old) || new.appeared_since(old))
+            .map(|(root, _)| root.watched)
             .collect();
         (appeared, missed || rebuild)
     }

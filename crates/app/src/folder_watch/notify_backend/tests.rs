@@ -293,6 +293,22 @@ fn rescan_and_partial_registration_retry() {
 }
 
 #[test]
+fn a_folder_created_after_the_watch_plan_waits_for_the_next_refresh() {
+    let (_dir, base) = tmp_sub("config");
+    let parent = base.join("google-chrome");
+    let folder = parent.join("NativeMessagingHosts");
+    let initial = Root::new(&folder);
+    mkdir(&parent);
+    let intermediate = initial.again();
+    mkdir(&folder);
+    let inside = intermediate.again();
+    assert!(!intermediate.appeared_since(&initial));
+    assert!(inside.appeared_since(&intermediate));
+    assert!(inside.appeared_since(&initial));
+    assert!(!inside.appeared_since(&inside));
+}
+
+#[test]
 fn a_missing_folder_watches_its_parent_alone_until_it_appears() {
     let (dir, sibling) = tmp_sub("config/other-app/Default/Extensions");
     let config = fs::canonicalize(dir.path().join("config")).unwrap();
