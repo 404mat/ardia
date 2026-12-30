@@ -24,6 +24,7 @@ import {
   shellSleeps,
   shellUncheckedFolders,
   swiftSkipMarkers,
+  swiftTimeoutSucceeds,
 } from "./houseRules.mjs";
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "./scanners.mjs";
 import { unusedScripts } from "./unusedScripts.mjs";
@@ -928,6 +929,31 @@ if (ARGS.includes("--expired")) {
       );
     });
   }
+
+  test("an iPhone test's time limit fails instead of handing back what arrived so far as a success (#15539)", () => {
+    const succeeds = (text) => swiftTimeoutSucceeds(scanFile(text, "swift").code);
+    for (const text of [
+      "queue.asyncAfter(deadline: .now() + 3) { reader.finishWithBuffer() }",
+      "queue.asyncAfter(deadline: t) { lock.withLock { if once.take() { continuation.resume(returning: buffer) } } }",
+      "queue.asyncAfter(deadline: clock.next(delay(for: .seconds(3))), execute: { lock.withLock { if once.take() { reader.finishWithBuffer() } } })",
+      "queue.asyncAfter(deadline: .now() + 3) {\n  if once.take() { continuation.resume(returning: buffer) }\n}",
+      "queue.asyncAfter(deadline: .now() + 3) { reader.finish(.success(buffer)) }",
+      "queue.asyncAfter(deadline: t, execute: { reader.finishWithBuffer() })",
+    ]) assert.ok(succeeds(text), text);
+    for (const text of [
+      "queue.asyncAfter(deadline: .now() + .seconds(30)) { reader.finish(.failure(timeout)) }",
+      "queue.asyncAfter(deadline: .now() + 3) {\n  if once.take() { continuation.resume(throwing: timeout) }\n}",
+      "queue.asyncAfter(deadline: .now() + 3) { continuation.resume() }\nreader.finishWithBuffer()",
+      "queue.asyncAfter(deadline: .now() + 3) { connection.cancel() }",
+      "queue.asyncAfter(deadline: t) { stream.finish(throwing: e) }",
+      "queue.asyncAfter(deadline: t) { lock.withLock { if once.take() { reader.finish(.failure(timeout)) } } }\nreader.finishWithBuffer()",
+      "queue.asyncAfter(deadline: t) { continuation.resume(with: Result.failure(e)) }",
+      "queue.asyncAfter(deadline: t, execute: item)\nif isDone() { reader.finishWithBuffer() }",
+    ]) assert.ok(!succeeds(text), text);
+    const files = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/ios/*.swift"]).toString().split("\0").filter((path) => path.includes("/Tests/") && existsSync(REPO + path));
+    assert.ok(files.length > 5);
+    assert.deepEqual(files.filter((path) => succeeds(readFileSync(REPO + path, "utf8"))), [], "finish with a timeout error when the limit expires");
+  });
 
   test("a closing JSX tag doesn't hide a comment after it", () => {
     assert.deepEqual(violationsOf("packages/phone/src/Hello.tsx", "<Text>Hello</Text>; // comment\n"), { comments: 1 });
