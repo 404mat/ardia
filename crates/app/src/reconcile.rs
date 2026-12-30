@@ -1707,6 +1707,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_profile_binding(&self, profile: &ProfileId) {
+        self.close_profile_extension_views(profile);
         let state = self.store().snapshot();
         let mut bridge = self.bridge.lock();
         bridge.bump_profile_generation(profile);
