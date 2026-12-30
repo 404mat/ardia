@@ -2259,6 +2259,18 @@
       ]
     },
     {
+      "id": "other-app-file-dialog:linux",
+      "source": "other-app",
+      "guard": "A file dialog accepts a portal Response only from the unique D-Bus sender that returned its handle and only on that request path. Only URIs that convert to local paths reach the caller. A change of portal owner ends a pending request only when the departing owner accepted that request.",
+      "checks": [
+        "third_party/gpui/gpui_linux/src/linux/file_dialog.rs#async fn wait_for_choice",
+        "third_party/gpui/gpui_linux/src/linux/file_dialog/tests.rs#only_the_service_and_handle_that_accepted_the_dialog_can_answer_or_end_it",
+        "third_party/gpui/gpui_linux/src/linux/platform.rs#fn prompt_for_paths_in",
+        "third_party/gpui/gpui_linux/src/linux/platform.rs#fn prompt_for_new_path"
+      ],
+      "detected": false
+    },
+    {
       "id": "other-app-drag:linux",
       "source": "other-app",
       "guard": "Files, links and text dragged from another program on X11 and Wayland: DropReader asks only for the types it knows (text/uri-list, then text/x-moz-url if that gave no link, then one kind of plain text), one at a time, and keeps file URLs that name a path here, addresses that parse as a URL and valid UTF-8 text. A value over ExternalItems::MAX_BYTES (4 MiB) is left out whole: X11 never asks the server for more, and Wayland stops reading the pipe there, or when PIPE_READ_TIMEOUT is over for the whole drag. Data that an X11 program sends in pieces (INCR) is left out at any size, and its marker is never deleted, because that tells the program to start sending; each request names a property of its own, which is used again only once its answer has come and its data was read (or after 1024 that weren't), so an abandoned sender can't write into the next request. Text that is only file URLs counts as files. On X11 a reply counts only for the window, type, time and property of its own request; a refusal names no property and counts for the oldest request that matches, and a reply that names any other property counts for nothing. A move, drop or leave counts only for the drag of its source and window. After a drop on X11, a type that is not answered in XDND_WAIT_AFTER_DROP, or XDND_LAST_WAIT_AFTER_DROP for the last one that can save the drop, is given up and a late reply does not count. A drag that left or was replaced never drops",

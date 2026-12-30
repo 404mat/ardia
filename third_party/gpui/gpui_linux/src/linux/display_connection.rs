@@ -199,21 +199,11 @@ impl DisplayConnection {
     }
 
     #[cfg(any(feature = "wayland", feature = "x11"))]
-    pub(crate) fn window_identifier(
-        &self,
-    ) -> futures::future::BoxFuture<'static, Option<ashpd::WindowIdentifier>> {
-        dispatch!(
-            self,
-            connection => Box::pin(connection.window_identifier()),
-            headless => Box::pin(std::future::ready(None))
-        )
-    }
-
-    #[cfg(any(feature = "wayland", feature = "x11"))]
     pub(crate) fn open_picker(
         &self,
-    ) -> Result<Option<super::open_pickers::OpenPicker>, super::open_pickers::PickerIsOpen> {
-        dispatch!(self, connection => connection.open_picker(), headless => Ok(None))
+        parent: Option<AnyWindowHandle>,
+    ) -> Result<super::open_pickers::Picker, super::open_pickers::PickerIsOpen> {
+        dispatch!(self, connection => connection.open_picker(parent), headless => Ok((Box::pin(std::future::ready(None)), None)))
     }
 
     #[cfg(feature = "screen-capture")]
