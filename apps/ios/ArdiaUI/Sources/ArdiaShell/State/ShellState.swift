@@ -2,7 +2,7 @@ import ArdiaDesign
 import Foundation
 
 nonisolated public enum ShellEvent: Hashable, Sendable {
-  case tabsChanged(selectedHasPage: Bool)
+  case tabsChanged(selectedHasPage: Bool, lostLastTab: Bool)
   case showSelectedTab(hasPage: Bool)
   case openDeck
   case closeDeck(selectedHasPage: Bool)
@@ -48,8 +48,8 @@ nonisolated public struct ShellState: Hashable, Sendable {
 
   public mutating func handle(_ event: ShellEvent) {
     switch event {
-    case .tabsChanged(let selectedHasPage):
-      if surface == .browsing, !selectedHasPage { surface = .start }
+    case .tabsChanged(let selectedHasPage, let lostLastTab):
+      if lostLastTab || (surface == .browsing && !selectedHasPage) { surface = .start }
     case .showSelectedTab(let hasPage):
       search = nil
       surface = hasPage ? .browsing : .start

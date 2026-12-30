@@ -509,6 +509,38 @@ struct DeckModelTests {
     #expect(deck.tabs.map(\.title) == ["Tab 1", "Tab 2", "Tab 3", "Tab 4", "Tab 5"])
   }
 
+  @Test(arguments: [false, true])
+  func `flicking the last tab away goes back to the start page`(reduceMotion: Bool) throws {
+    app.send(.openDeck)
+    let geometry = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62)
+    _ = source.perform(.closeAllPrivate)
+    deck.refresh()
+    for tab in deck.tabs.reversed() {
+      #expect(app.shell.surface == .deck)
+      deck.throwAway(tab.id, geometry: geometry, reduceMotion: reduceMotion)
+    }
+    #expect(app.tabs.tabs.isEmpty)
+    #expect(app.shell.surface == .start)
+  }
+
+  @Test func `closing all tabs goes back to the start page and undo returns to Tabs`() {
+    app.send(.openDeck)
+    deck.confirm(.closeAll(count: 5, includesIncognito: true))
+    #expect(app.tabs.tabs.isEmpty)
+    #expect(app.shell.surface == .start)
+    deck.undoClose(refocus: nil)
+    #expect(app.shell.surface == .deck)
+    #expect(deck.tabs.count == 5)
+  }
+
+  @Test func `closing the last regular tab stays in Tabs while an incognito tab is open`() {
+    app.send(.openDeck)
+    for tab in deck.tabs { deck.close(tab.id) }
+    #expect(deck.tabs.isEmpty)
+    #expect(deck.hasIncognitoTabs)
+    #expect(app.shell.surface == .deck)
+  }
+
   @Test func `close all with incognito tabs asks first and counts both sides`() {
     deck.requestCloseAll()
     #expect(deck.confirmation == .closeAll(count: 6, includesIncognito: true))

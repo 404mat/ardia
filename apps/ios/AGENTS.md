@@ -278,6 +278,9 @@ UI
   the shared core). `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab
   never reshuffles the cards on screen (#12910). Closing the current tab there makes the card under it current. Grid,
   keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
+- With no tabs left, Start is the home screen: closing the last tab, by any route, leaves Tabs for it, and a relaunch
+  doesn't reopen an empty Tabs. Start opens search by itself only when Ardia starts with no tabs, so closing the last
+  one shows the icon and not the keyboard (#3235).
 - The front card of a stack sits right of the centre on purpose, to leave room for the pile on its left. A card on its
   own is centred over the bar. Place the current deck's cards with `DeckModel.placed(_:)`, which glides between the two.
   A preview of another space goes by its own card count, and a card or page on its way out keeps the value it left with.

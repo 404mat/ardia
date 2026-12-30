@@ -14,7 +14,9 @@ public final class AppModel {
   public let toasts: ToastCenter
 
   public private(set) var shell: ShellState
-  public private(set) var tabs: CoreTabsSnapshot
+  public private(set) var tabs: CoreTabsSnapshot {
+    didSet { if !hadTabs, !tabs.tabs.isEmpty { hadTabs = true } }
+  }
   public private(set) var scenePhase: ScenePhase = .inactive
   public private(set) var memoryWarnings = 0
   public private(set) var pageReveals = 0
@@ -56,8 +58,9 @@ public final class AppModel {
   @ObservationIgnored private var linkEpoch = 0
   @ObservationIgnored private var launchHasDestination = false
   @ObservationIgnored private var launchSearchWaiting = false
+  private var hadTabs: Bool
   @ObservationIgnored private(set) var personMoves = 0
-  @ObservationIgnored private var restoredSurface: Surface?
+  private var restoredSurface: Surface?
   @ObservationIgnored private(set) var modeBeforeDetour: Bool?
   @ObservationIgnored private var detourHidesCover = false
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
@@ -92,6 +95,7 @@ public final class AppModel {
     let opening = core.isOpening
     let snapshot = core.tabsSnapshot()
     tabs = snapshot
+    hadTabs = !snapshot.tabs.isEmpty
     shell = ShellState(surface: snapshot.selected?.hasPage == true ? .browsing : .start)
     awaitingHydration = opening
   }
@@ -220,6 +224,14 @@ public final class AppModel {
     }
   }
 
+  public var startsWithoutTabs: Bool {
+    !hadTabs && restoredSurface != .deck
+  }
+
+  public var startOpensSearch: Bool {
+    startsWithoutTabs && shell.surface == .start && shell.search == nil && !shell.isPresenting && !shell.isOnboarding
+  }
+
   public func openSearchOnLaunch() {
     launchSearchWaiting = true
     openWaitingLaunchSearch()
@@ -235,6 +247,7 @@ public final class AppModel {
 
   public func send(_ event: ShellEvent, by mover: Mover = .person) {
     if mover == .person { personActed() }
+    if mover == .person, event == .openDeck { restoredSurface = nil }
     if event == .dismissAll || event == .dismissForNavigation || event.opensSearch { launchHasDestination = true }
     if isSearchClosing, case .openSearch(let requested) = event, resumesFold(requested) {
       isSearchClosing = false
@@ -292,12 +305,12 @@ public final class AppModel {
   }
 
   private func close(_ id: String, by mover: Mover, after first: CoreTabAction?) {
-    let previous = tabs.selectedId
+    let previous = tabs
     do {
       if let first { tabs = try core.apply(first, nowMs: wallClockMs()) }
       tabs = try core.apply(.close(id: id), nowMs: wallClockMs())
-      send(.tabsChanged(selectedHasPage: tabs.selected?.hasPage == true), by: mover)
-      followSelection(from: previous)
+      send(.tabsChanged(selectedHasPage: tabs.selected?.hasPage == true, lostLastTab: tabs.lostLastTab(since: previous)), by: mover)
+      followSelection(from: previous.selectedId)
     } catch {
       reportStorage(error)
     }
@@ -555,6 +568,7 @@ public final class AppModel {
 
   public func forgetSession() {
     tabs = core.tabsSnapshot()
+    hadTabs = !tabs.tabs.isEmpty
     restoredSurface = nil
     send(.dismissAll)
     isIncognito = false
@@ -569,10 +583,10 @@ public final class AppModel {
   private func reloadTabs() {
     let next = core.tabsSnapshot()
     guard next != tabs else { return }
-    let previous = tabs.selectedId
+    let previous = tabs
     tabs = next
-    send(.tabsChanged(selectedHasPage: next.selected?.hasPage == true), by: .app)
-    followSelection(from: previous)
+    send(.tabsChanged(selectedHasPage: next.selected?.hasPage == true, lostLastTab: next.lostLastTab(since: previous)), by: .app)
+    followSelection(from: previous.selectedId)
   }
 
   public func listen() async {
@@ -613,6 +627,7 @@ public final class AppModel {
       } else {
         links.forEach(perform)
       }
+      if restoredSurface == .deck, tabs.tabs.isEmpty { restoredSurface = nil }
     }
     guard hydrationPending, tabs.revision > 0 || !tabs.tabs.isEmpty else { return }
     hydrationPending = false
@@ -636,7 +651,8 @@ public final class AppModel {
     restoredSurface = restoration.surface
     let hasPage = tabs.selected?.hasPage == true
     switch restoration.surface {
-    case .deck: send(.openDeck, by: .app)
+    case .deck:
+      if !tabs.tabs.isEmpty { send(.openDeck, by: .app) }
     case .browsing, .start: send(.showSelectedTab(hasPage: hasPage), by: .app)
     }
     if let sheet = restoration.sheet { send(.present(sheet), by: .app) }
