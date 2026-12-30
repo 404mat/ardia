@@ -46,6 +46,13 @@ nonisolated public struct SyncSecrets: Sendable {
     }
   }
 
+  func deviceIds() -> [String] {
+    guard let accounts = try? items.accounts(in: KeychainItem.syncService) else { return [] }
+    var seen = Set<String>()
+    let ids = accounts.map { KeychainItem.syncDeviceId(account: $0) }
+    return ids.filter { LegacySyncPairing.isDeviceId($0) && seen.insert($0).inserted }
+  }
+
   @concurrent
   public func save(entropy: Data, deviceId: String) async throws(KeychainProblem) {
     do throws(SealFailure) {

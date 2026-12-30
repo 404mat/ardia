@@ -449,6 +449,69 @@ struct SyncSecretsTests {
       [.posixPermissions: readable ? 0o600 : 0], ofItemAtPath: scratch.paths.sync.appending(path: name).path(percentEncoded: false))
   }
 
+  @Test("Every combination of native and Expo keys identifies a device at most once")
+  func storedDeviceIds() throws {
+    let keys = [legacy, sealed, material, KeychainItem.expoSyncEntropy(deviceId: device)]
+    try items.write(entropy, to: .syncEntropy(deviceId: "invalid.id"))
+    for mask in 0..<(1 << keys.count) {
+      for (index, key) in keys.enumerated() {
+        if mask & (1 << index) == 0 { items.delete(key) } else { try items.write(entropy, to: key) }
+      }
+      #expect(secrets.deviceIds() == (mask == 0 ? [] : [device]))
+    }
+  }
+
+  @Test("Connecting again while the pairing file can't be read retires the device it held", arguments: [true, false])
+  func connectsAgainOverUnreadPairing(expoKey: Bool) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try pair(scratch)
+    let key = expoKey ? KeychainItem.expoSyncEntropy(deviceId: device) : material
+    try items.write(expoKey ? entropy : derived(entropy), to: key)
+    try setReadable(false, "pairing.json", scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing == nil)
+    let phrase = try syncPhraseOf(entropy: entropy)
+    #expect(sync.usePhrase(phrase))
+    #expect(await sync.useFolder(scratch.root.appending(path: "Ardia Sync", directoryHint: .isDirectory)))
+    let pairing = try #require(sync.pairing)
+    #expect(pairing.deviceId != device)
+    #expect(pairing.ghosts == [device])
+    #expect(items[key] == nil)
+    await runtime.close()
+  }
+
+  @Test("Stopped devices take priority over Keychain ids, which are only used if the pairing remains unreadable", arguments: [true, false])
+  func stoppedBeforeKeychain(readableAgain: Bool) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try pair(scratch)
+    try setReadable(false, "pairing.json", scratch)
+    try SyncStopping.ghost(["recent"], directory: scratch.paths.sync)
+    let keys = (0..<SyncStopping.mostGhosts).map { KeychainItem.syncEntropy(deviceId: "older-\($0)") }
+    for key in keys { try items.write(entropy, to: key) }
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing == nil)
+    if readableAgain { try setReadable(true, "pairing.json", scratch) }
+    let phrase = try syncPhraseOf(entropy: entropy)
+    #expect(sync.usePhrase(phrase))
+    #expect(await sync.useFolder(scratch.root.appending(path: "Ardia Sync", directoryHint: .isDirectory)))
+    let ghosts = try #require(sync.pairing).ghosts
+    if readableAgain {
+      #expect(ghosts == [device, "recent"])
+    } else {
+      #expect(ghosts.first == "recent")
+      #expect(ghosts.count == SyncStopping.mostGhosts)
+    }
+    for key in keys { #expect((items[key] != nil) == readableAgain) }
+    #expect(SyncStopping.load(directory: scratch.paths.sync) == nil)
+    await runtime.close()
+  }
+
   @Test("An Expo sync file that couldn't be read at launch is read again, and the pairing carries over")
   func unreadExpoFile() async throws {
     let scratch = try Scratch()
@@ -522,8 +585,7 @@ struct SyncSecretsTests {
     await sync.start()
     #expect(sync.pairing == nil)
     items.state.withLock { $0.readProblem = nil }
-    let foundWhileConnecting = unread != "expo file until relaunch"
-    if foundWhileConnecting, unread != "expo marker" { try setReadable(true, file, scratch) }
+    if unread != "expo file until relaunch", unread != "expo marker" { try setReadable(true, file, scratch) }
     let phrase = try syncPhraseOf(entropy: entropy)
     #expect(sync.usePhrase(phrase))
     let folder = scratch.root.appending(path: "New Sync", directoryHint: .isDirectory)
@@ -531,7 +593,7 @@ struct SyncSecretsTests {
     #expect(await sync.useFolder(folder))
     let connected = try #require(sync.pairing)
     #expect(connected.deviceId != device)
-    #expect(connected.ghosts == (foundWhileConnecting ? [device] : []))
+    #expect(connected.ghosts == [device])
     try await sync.session?.retire()
     await runtime.close()
     try setReadable(true, file, scratch)

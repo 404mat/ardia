@@ -96,7 +96,7 @@ cd apps/ios/ArdiaUI && swift test
 cd apps/ios/ArdiaRuntime && xcodebuild test -scheme ArdiaRuntime -destination 'platform=iOS Simulator,name=<iPhone>'
 cd mobile/core && xcodebuild test -scheme ArdiaMobileCore -destination 'platform=iOS Simulator,name=<iPhone>'
 cargo test -p mobile -p mobile-store -p mobile-sync -p omnibox -p sync-merge -p content-rules
-node apps/browser/src/conventions.test.mjs
+node tools/checks/conventions/conventions.test.mjs
 ```
 
 - The `Ardia` target's first build phase, "Check Mobile Core", runs `build-core.sh --check`. A missing or stale
@@ -141,6 +141,8 @@ Storage
   it is, and the next launch adds the old device ids. Connecting sync again before that passes them to the new pairing, and
   deletes `retire.json` only if it could be read. The ids in a `retire.json` that was kept wait for the next connect,
   because the Rust core takes old device ids only when a new pairing first starts.
+  If no pairing can be loaded at connect time, sync fills any remaining retirement slots after stopped devices
+  with ids from the Keychain. It reads them before saving the new key, ahead of Expo key cleanup (#15794).
 - A launch deletes Expo's sync keys only once `sync.json` is gone or was dealt with. Until then the phrase isn't moved
   behind Face ID. Connecting deletes matching Expo keys after the new pairing is saved and sealed. Turning sync off
   records the cleanup with the pending stop. If Expo holds the only key, Ardia saves and checks native sync material
@@ -197,7 +199,7 @@ App identity
   `retire.json` so a later stop stays off. The ids stay there until the next connect, even if the pairing is replaced
   (#15838). A new loss resets the flag. Connecting before the file was dealt with, or while
   `sync.expo-handled` can't be read, gives its device ids to the new pairing to retire and marks it handled. If
-  `sync.json` can't be read then, the next launch that can read it adds the ids to the pairing, and they retire at the
+  `sync.json` can't be read then, the next launch that can read it adds any missing ids to the pairing for the
   next connect. If the file is the one the pairing has seen but isn't marked handled, each launch and turning sync off
   save its ids in the pairing first and then mark it. `LegacySyncPairingTests` proves `sync.json`
   keeps its bytes, inode and mtime through every outcome.

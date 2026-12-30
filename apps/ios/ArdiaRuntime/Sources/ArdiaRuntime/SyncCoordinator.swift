@@ -835,6 +835,7 @@ public final class SyncCoordinator {
       let deviceId = try syncNewDeviceId()
       var installed = false
       defer { if Task.isCancelled, !installed { secrets.remove(deviceId: deviceId) } }
+      let keyed = self.pairing == nil ? secrets.deviceIds() : []
       try await secrets.save(entropy: entropy, deviceId: deviceId)
       guard !Task.isCancelled else { return false }
       await setAsideDamagedSession()
@@ -843,7 +844,7 @@ public final class SyncCoordinator {
       let stopped = stopping.list?.deviceIds ?? []
       let current = self.pairing ?? (try? pairingStore.load())
       let expo = try? LegacySyncPairing.unhandledExpo(directory: paths.sync, connecting: true)
-      let replaced = (current.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
+      let replaced = current.map { [$0.deviceId] + $0.ghosts + stopped } ?? (stopped + keyed)
       let retiring = try? LegacySyncPairing.retiring(directory: paths.sync)
       let kept = [current?.deviceId, stopping.list?.pending?.deviceId].compactMap(\.self) + (expo?.deviceIds ?? []) + lostExpoDeviceIds + (retiring ?? [])
       let ghosts = SyncStopping.unique(kept + replaced, excluding: deviceId)
