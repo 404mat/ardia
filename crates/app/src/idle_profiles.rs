@@ -881,7 +881,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use engine::{BrowserEngine, EngineWindowId, MockBrowserEngine, Rect, ServiceEvent};
-    use serde_json::{Map, Value, json};
+    use serde_json::{Value, json};
     use state::actions::{Action, NewTab};
     use state::ids::IdGen;
     use state::model::TabPin;
@@ -902,6 +902,8 @@ mod tests {
     use crate::hidden_windows::{HiddenReservation, LONGEST_RETRY, Purpose, State as HiddenState};
     use crate::reconcile::{ExpectedProfile, canonical_profile_folder};
     use crate::tab_lifecycle::tests::World;
+    use crate::telemetry::test_client::count_field;
+    use crate::test_fixtures::settle as pump_parked;
 
     const FIVE_MIN: Millis = 5 * 60_000;
 
@@ -909,22 +911,9 @@ mod tests {
         items.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    fn count_field(counts: &Map<String, Value>, name: &str) -> u64 {
-        counts.get(name).and_then(Value::as_u64).unwrap_or(0)
-    }
-
     fn pump_app(app: &AppCoordinator) {
         for _ in 0..8 {
             if app.pump().rounds == 0 {
-                break;
-            }
-        }
-    }
-
-    fn pump_parked(app: &AppCoordinator) {
-        for _ in 0..12 {
-            app.poll_parked();
-            if app.pump().rounds == 0 && app.poll_parked() == 0 {
                 break;
             }
         }
