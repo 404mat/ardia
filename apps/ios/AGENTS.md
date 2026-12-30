@@ -253,10 +253,13 @@ UI
 - After a Stop during a redirect to another site, WebKit can drop the load without a callback and keep `isLoading` and
   `url` on it. `StoppedLoad` ends it on our side; read `WebTab.pageURL`, not `webView.url`, for the page on screen. The
   dropped load is also in WebKit's saved state, so the tab keeps its last save while that still holds the page on screen.
-  Otherwise it saves the dropped load, and the tab reopens on it with that page one Back away (#15725).
+  If the page moved since then, the tab marks the new save and refuses the dropped request on restore. Once WebKit
+  finishes cancelling it, reading and reapplying `interactionState` opens the current item with both lists intact.
+  Going straight to the already-current item did not reopen the page (#15725, #16237, #16075).
 - After Back to a page that now needs its own process (COOP), WebKit commits it but keeps `isLoading` and the old `url`,
   and its history entry stays old too. `StoppedLoad` ends that load when the page finishes, and `pageURL` reads WebKit's
-  `_committedURL` (SPI) from the commit on (#15758).
+  `_committedURL` (SPI) from the commit on (#15758). The history entry can still point at the old page, so only a
+  stopped redirect gets the current-item marker on save (#16075).
 - After Stop ends a Back or Forward to another site, WebKit's history stays on the page never reached. `WebTab` asks for
   that page again and refuses it, which puts history back without a reload; until then it shows the page's own address
   and holds the next Back, Forward, Reload or typed address (#15800).
@@ -271,9 +274,13 @@ UI
   doesn't. So `goBack()` and `goForward()` in `WebTab` stop that page first, and only then: stopping a page that has
   shown would cut off what it still loads. `hasAllowedPage` is there because `isLoading` is false while a link to another
   site waits to start. A stop during a redirect to another site goes through `StoppedLoad` too, or a step within the
-  page would show that site's address and load for good. Two gaps are left: WebKit can ignore the stop in the few
-  milliseconds around its policy answer or a redirect (#16221), and a swipe goes straight to WebKit, so it still loses
-  the history (#16068, #15927).
+  page would show that site's address and load for good. WebKit asks the navigation delegate `shouldGoTo` before it
+  moves the history cursor, including for a completed swipe within a page. It asks for a page's own `history.back()`
+  too, which must not stop what the person just opened, so `PastHistorySwipe` watches WebKit's edge recognizers and
+  `lastSwipe` marks the step that follows within a second. A cancelled swipe sets it too. Only stop a previously
+  allowed or provisional page there, outside history repair. The step itself can already look like a new load (#15927,
+  #16075). WebKit can still ignore a stop in the few milliseconds around its policy answer or a redirect (#16068,
+  #16221).
 - Stack puts the tab you used last on top, and bar swipes follow the same order, ignoring tab groups (`stack_order` in
   the shared core). `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab
   never reshuffles the cards on screen (#12910). Closing the current tab there makes the card under it current. Grid,
