@@ -1777,7 +1777,7 @@ classify_actions! {
         DeleteContainer ApplySyncedSettings InferSettings SetShortcut ResetShortcut SetFind
         SetPopover SetCommandBar PushToast DismissToast RemoveDownload RemoveDownloads
         NoteEngineDownloadsListed ClearDownloadAddresses KeepDownloadAddresses SettleDownloadAddresses ForgetEngineRemovals RecordVisit UpdateVisit RemoveHistory RemoveHistoryPages
-        DropHistoryPages ClearHistory RecordTypedRedirect ReplaceHistory AddBookmark RemoveBookmark MoveBookmark
+        DropHistoryPages DropHistoryRanges ClearHistory RecordTypedRedirect ReplaceHistory AddBookmark RemoveBookmark MoveBookmark
         SetAirTraffic RenameBookmark UpdateBookmark AddBookmarkFolder AddBookmarkAt
         MoveBookmarks RemoveBookmarks RestoreBookmarks
     }

@@ -604,6 +604,11 @@ pub enum Action {
         profile: ProfileId,
         urls: Vec<String>,
     },
+    DropHistoryRanges {
+        profile: ProfileId,
+        ranges: Option<Vec<(Millis, Millis)>>,
+        wipe_cache: bool,
+    },
     ClearHistory {
         profile: ProfileId,
         since: Option<Millis>,

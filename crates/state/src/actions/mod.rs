@@ -6,7 +6,7 @@ use crate::closed::{
 };
 use crate::downloads::Download;
 use crate::groups::{self, FolderLook, GroupColor, TabGroup};
-use crate::history::{History, HistoryMap};
+use crate::history::History;
 use crate::ids::{
     BookmarkId, ContainerId, EntryId, GroupId, IdGen, ProfileId, SplitId, TabId, WindowId,
 };
@@ -382,12 +382,6 @@ impl<'a> Tx<'a> {
 
     fn resolve_url(&self, input: &str, profile: &ProfileId) -> String {
         resolve_input(input, &self.s.default_search_engine(profile).url)
-    }
-
-    fn history_mut(&mut self, profile: &ProfileId) -> (&mut HistoryMap, String) {
-        let key = self.s.engine_profile(profile);
-        self.out.changes.note(Topics::HISTORY, false);
-        (Arc::make_mut(&mut self.s.history), key)
     }
 
     fn bookmarks_mut(&mut self, profile: &ProfileId) -> &mut BookmarkTree {
@@ -994,6 +988,11 @@ impl<'a> Tx<'a> {
             Action::RemoveHistory { profile, url } => self.remove_history(profile, url),
             Action::RemoveHistoryPages { profile, urls } => self.remove_pages(profile, urls),
             Action::DropHistoryPages { profile, urls } => self.drop_pages(profile, urls),
+            Action::DropHistoryRanges {
+                profile,
+                ranges,
+                wipe_cache,
+            } => self.drop_history_ranges(profile, ranges, wipe_cache),
             Action::ClearHistory {
                 profile,
                 since,
