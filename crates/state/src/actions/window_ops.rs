@@ -287,12 +287,7 @@ impl Tx<'_> {
             .values()
             .filter(|s| s.window_id == w.id)
             .filter_map(|s| {
-                let at: Option<Vec<TabId>> = s
-                    .tab_ids()
-                    .iter()
-                    .map(|t| index_of(t).map(|i| TabId::new(i.to_string())))
-                    .collect();
-                at.map(|at| SplitShape::of(&s.with_pane_ids(&at)))
+                SplitShape::of(s).remap(|t| index_of(t).map(|i| TabId::new(i.to_string())))
             })
             .collect();
         let shown = w.active_tab().and_then(|t| self.s.tabs.get(t));
@@ -592,12 +587,7 @@ impl Tx<'_> {
                 .values()
                 .filter(|v| v.window_id == w.id)
                 .filter_map(|v| {
-                    let keys: Option<Vec<TabId>> = v
-                        .tab_ids()
-                        .iter()
-                        .map(|t| pane_keys.get(t).map(|k| TabId::new(*k)))
-                        .collect();
-                    keys.map(|keys| SplitShape::of(&v.with_pane_ids(&keys)))
+                    SplitShape::of(v).remap(|t| pane_keys.get(t).map(|k| TabId::new(*k)))
                 })
                 .collect();
             let groups = pinned_groups
@@ -977,20 +967,18 @@ impl Tx<'_> {
         self.settle_groups();
         self.reorder_window(window);
         for shape in parked.splits.clone().unwrap_or_default() {
-            let view = shape.into_view(self.ids.split(), window.clone());
-            let panes: Option<Vec<TabId>> = view
-                .tab_ids()
-                .iter()
-                .map(|key| tab_of.get(key.as_str()).cloned())
-                .collect();
-            let Some(panes) = panes.filter(|p| {
-                p.len() >= 2
-                    && p.iter().collect::<HashSet<_>>().len() == p.len()
-                    && p.iter().all(|t| self.s.split_of(t.as_str()).is_none())
-            }) else {
+            let Some(view) = shape.restore(
+                self.ids.split(),
+                window.clone(),
+                |key| tab_of.get(key.as_str()).cloned(),
+                |g| {
+                    let key = g.pin_key.as_deref().unwrap_or(g.id.as_str());
+                    group_of.get(key).filter(|_| g.pinned).cloned()
+                },
+                |t| self.s.split_of(t.as_str()).is_some(),
+            ) else {
                 continue;
             };
-            let view = view.with_pane_ids(&panes).normalized();
             self.splits_mut().insert(view.id.clone(), Arc::new(view));
         }
         self.reorder_window(window);
