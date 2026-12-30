@@ -564,6 +564,12 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
             text: text(event, "text"),
             modifiers: object(event, "modifiers"),
         },
+        "hideElementFromContextMenu" => EngineEvent::HideElementFromContextMenu {
+            tab,
+            url: optional_text(event, "url")?,
+            document_count: i32::try_from(event.get("documentCount")?.as_u64()?).ok()?,
+            point: pointer(event).filter(|p| p.iter().all(|v| (0.0..=1e6).contains(v))),
+        },
         "shareFromContextMenu" => EngineEvent::ShareFromContextMenu {
             tab,
             share: object(event, "share"),

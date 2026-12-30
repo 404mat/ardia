@@ -1519,6 +1519,12 @@ impl AppCoordinator {
             } => {
                 self.context_menu_command(tab, &item, &text, &modifiers);
             }
+            EngineEvent::HideElementFromContextMenu {
+                tab,
+                url,
+                document_count,
+                point,
+            } => self.hide_element_from_context_menu(tab, &url, document_count, point),
             EngineEvent::ShareFromContextMenu { tab, share } => {
                 self.share_from_context_menu(tab, &share);
             }

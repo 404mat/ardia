@@ -788,8 +788,12 @@ Everything `decode_bridge_value` decodes except `TAB_TOPIC_EVENTS` and `MAC_ONLY
 | Titles | `shownTitle` | `ShownTitleChanged` |
 | Picture in picture | `pip`, `pipActivity` | `PipChanged`, `PipActivity` |
 | Page | `pageMessage`, `appUrl`, `preferredSize`, `activation`, `blockedRequests` | `PageMessage`, `AppUrlRequested`, `PreferredSizeChanged`, `ActivationRequested`, `RequestsBlocked` |
-| Context menu | `contextMenuCommand`, `contextMenuShown`, `shareFromContextMenu` | the same names |
+| Context menu | `contextMenuCommand`, `contextMenuShown`, `shareFromContextMenu`, `hideElementFromContextMenu` | the same names |
 | App | `openUrls`, `openWindow`, `continueActivity`, `reopen`, `menuCommand` | `OpenUrls`, `WindowRequested`, `ContinuedActivity`, `DockReopen`, `MenuCommand` |
+
+Windows sends `hideElementFromContextMenu` for the bundled blocker's command. The tab's `key`, `url` and
+`documentCount` identify the page that opened the menu. The optional `pointer` is an [x, y] pair in CSS pixels
+from the top left of the main frame. For subframes the picker starts without a highlighted element.
 
 `preferredSize` carries an extension popup's autoresized `width` and `height` in Chromium DIPs and, from v2 Windows and Linux
 engines, the `scale` Chromium draws the popup at (`RenderWidgetHostView::GetDeviceScaleFactor`). On Windows that
