@@ -128,3 +128,11 @@ The history lists `docs`, `docs/` and `docs#part` as one entry, but each address
 
 What stays, only with six steps and a deletion: next to a device with the old version, 5 of about 600,000 orders lose a visit that
 two old ones keep. In a few orders deleted visits come back, for the same reason as at one address (#18476).
+
+## Passwords that arrive from another device
+
+Sync needs a complete list before it adds, changes or removes a password. Otherwise it could mistake a login it can't
+read for one that's already gone. On Windows, Chromium enables `kSkipUndecryptablePasswords` by default, but
+`chromium-win-strict-login-list.patch` makes `GetAllLogins` fail if even one login can't be decrypted. Sync can keep
+the Windows default and stop the write on a read error (#15417). On macOS and Linux, `PasswordReadsCanBePartial`
+blocks both Sync reads and writes when that feature is enabled.
