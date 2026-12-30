@@ -267,6 +267,17 @@
       ]
     },
     {
+      "id": "desktop-shortcut:kde",
+      "source": "native",
+      "guard": "KDE cleanup checks the component, exact Ardia action name or chord-specific ID and matching action label before releasing a saved shortcut. A press must name a bound ID in the current portal session and match the registry ticket.",
+      "checks": [
+        "crates/app/src/global_hotkey/linux/kde.rs#only_exact_ardia_actions_can_be_retired",
+        "crates/app/src/global_hotkey/linux/kde.rs#every_change_releases_old_keys_before_kde_binds_the_complete_set",
+        "crates/app/src/global_hotkey/linux/portal.rs#fn target"
+      ],
+      "detected": false
+    },
+    {
       "id": "desktop-notification:response",
       "source": "native",
       "guard": "Linux accepts notification signals from the current D-Bus service owner and invalidates old records on name handoff. The expected native ID and action identify the displayed post. A bounded Wayland activation token comes from its desktop signal or the portal click. Windows WinRT responses match a retained toast generation, and Action Center COM activations must name Ardia and provide a live per-toast UUID. Site responses can activate a tab only while the current, unremoved post owns the matching engine ID and post token.",
