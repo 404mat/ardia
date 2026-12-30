@@ -366,18 +366,6 @@
     },
     true,
   );
-  if (isTop)
-    document.addEventListener(
-      "ardia:app-badge",
-      (e) => {
-        let data = null;
-        try {
-          data = typeof e.detail === "string" ? JSON.parse(e.detail) : null;
-        } catch (error) {}
-        if (data && typeof data === "object") post("appBadge", data);
-      },
-      true,
-    );
   let pipVideo = null;
   let pipEnded = false;
   let pipEndedPending = false;
@@ -830,102 +818,9 @@
         } catch (e) {}
       };
     ARDIA_SELECTION_POPOVER
-    if (isTop) try {
-      const DRAG_MIN = 40;
-      const getter = (proto, name) => {
-        const get = Object.getOwnPropertyDescriptor(proto, name).get;
-        return (o) => apply(get, o, []);
-      };
-      const target = getter(Event.prototype, "target");
-      const nodeType = getter(Node.prototype, "nodeType");
-      const parent = getter(Node.prototype, "parentElement");
-      const closest = Element.prototype.closest;
-      const href = getter(HTMLAnchorElement.prototype, "href");
-      const transfer = getter(DragEvent.prototype, "dataTransfer");
-      const dropEffect = getter(DataTransfer.prototype, "dropEffect");
-      const [clientX, clientY, screenX, screenY] = ["clientX", "clientY", "screenX", "screenY"].map((n) => getter(MouseEvent.prototype, n));
-      const width = getter(window, "innerWidth");
-      const height = getter(window, "innerHeight");
-      const test = RegExp.prototype.test;
-      const { hypot } = Math;
-      let linkDrag = null;
-      document.addEventListener(
-        "dragstart",
-        guard((e) => {
-          linkDrag = null;
-          let el = target(e);
-          if (!e.isTrusted || !el) return;
-          if (nodeType(el) !== 1) el = parent(el);
-          const a = el && apply(closest, el, ["a[href]"]);
-          const url = a && href(a);
-          if (url && apply(test, /^https?:/, [url])) linkDrag = { url, x: screenX(e), y: screenY(e) };
-        }),
-        true,
-      );
-      document.addEventListener(
-        "dragend",
-        guard((e) => {
-          const drag = linkDrag;
-          linkDrag = null;
-          const data = drag && e.isTrusted && transfer(e);
-          if (!data || dropEffect(data) !== "none") return;
-          const x = clientX(e), y = clientY(e);
-          const over = x > 0 && y > 0 && x < width(window) && y < height(window);
-          if (over && hypot(screenX(e) - drag.x, screenY(e) - drag.y) >= DRAG_MIN) send("linkDrop", { url: drag.url });
-        }),
-        true,
-      );
-    } catch (e) {}
   }
 
-  const guard = (fn) =>
-    function () {
-      try {
-        return Reflect.apply(fn, this, arguments);
-      } catch (e) {}
-    };
-  const later = (fn, ms) => {
-    let queued = false;
-    return () => {
-      if (queued) return;
-      queued = true;
-      setTimeout(() => {
-        queued = false;
-        guard(fn)();
-      }, ms);
-    };
-  };
-  const onReady = (fn) => (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", fn, { once: true }) : fn());
-  ARDIA_FIELD_PROVIDER_KIT
-  const fieldProviders = fieldProviderKit({
-    document,
-    send: post,
-    guard,
-    later,
-    onReady,
-    revealed: () => null,
-    addListener: EventTarget.prototype.addEventListener,
-    apply: Reflect.apply,
-    FrameMutationObserver: window.MutationObserver,
-    setTimeout,
-    addEventListener,
-    requestAnimationFrame,
-    isTop,
-    intrinsics: fieldProviderIntrinsics(window),
-  });
-  post("fieldProviderHello", null);
-  addEventListener("pageshow", (e) => e.isTrusted && e.persisted && post("fieldProviderHello", null));
-
   window.__ardia = {
-    fieldProvider(state) {
-      fieldProviders.configure(state);
-    },
-    fieldFocusQuery(query) {
-      fieldProviders.focusQuery(query);
-    },
-    fieldProviderHint(state) {
-      fieldProviders.hint(state);
-    },
     blockAutoplay() {
       if (isTop) askedPlay ??= askedPlayback();
     },
