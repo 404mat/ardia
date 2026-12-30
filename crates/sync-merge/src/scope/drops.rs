@@ -33,6 +33,9 @@ impl ScopeState {
         self.keep_dropped(keys);
         drop_keys(&mut self.skipped_oversized, keys);
         let dropped = drop_keys(&mut self.records, keys);
+        for key in &dropped {
+            self.runtime.count_record_write(key, true);
+        }
         if let Some((records, _)) = &mut self.runtime.touched {
             records.extend(dropped);
         }
@@ -47,7 +50,7 @@ impl ScopeState {
             OnceLock::take(index);
         }
         for key in &dropped {
-            self.count_base_write(key);
+            self.count_base_write(key, true);
         }
     }
 }
@@ -92,6 +95,7 @@ mod tests {
             let (mut batched, mut single) = (state_of(size), state_of(size));
             let keys = keys_at(&batched, step);
             assert_eq!(batched.base_keys_with("h:"), single.base_keys_with("h:"));
+            assert_eq!(batched.records_with("h:"), single.records_with("h:"));
             batched.drop_records(&keys);
             batched.drop_bases(&keys);
             for key in &keys {
@@ -103,6 +107,7 @@ mod tests {
                 single.to_value().to_string()
             );
             assert_eq!(batched.base_keys_with("h:"), single.base_keys_with("h:"));
+            assert_eq!(batched.records_with("h:"), single.records_with("h:"));
             assert_eq!(
                 batched.base_writes_under("h:"),
                 single.base_writes_under("h:")

@@ -120,11 +120,9 @@ pub(super) fn insert_ghost_pin(engine: &SyncEngine, scope: &str, with_base: bool
         v: serde_json::json!({"u": "https://ghost.example/"}),
         o: ("ghost".into(), 1),
     };
-    stale.records.insert(key.clone(), rec);
+    stale.put_record(&key, rec);
     if with_base {
-        stale
-            .base
-            .insert(key, "{\"u\":\"https://ghost.example/\"}".into());
+        stale.put_base(&key, "{\"u\":\"https://ghost.example/\"}".into());
     }
 }
 

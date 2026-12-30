@@ -15,6 +15,7 @@ mod apply_records;
 mod drops;
 mod extraction;
 mod interrupted;
+mod key_lists;
 mod parts;
 mod superseded;
 mod turns;
@@ -150,6 +151,8 @@ pub struct ScopeRuntime {
     interruptions: u32,
     snapshot_wait: Option<turns::Wait>,
     clock: waits::ClockWatch,
+    record_keys: key_lists::KeyLists,
+    base_keys: key_lists::KeyLists,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -280,6 +283,7 @@ impl ScopeState {
             self.skipped_oversized.shift_remove(key);
         }
         let old = self.records.insert(key.to_owned(), record);
+        self.runtime.count_record_write(key, old.is_none());
         self.runtime.keep_replaced(key, old);
         if let Some((records, _)) = &mut self.runtime.touched {
             records.insert(key.to_owned());
@@ -290,6 +294,7 @@ impl ScopeState {
         self.skipped_oversized.shift_remove(key);
         let old = self.records.shift_remove(key);
         if old.is_some() {
+            self.runtime.count_record_write(key, true);
             self.runtime.keep_replaced(key, old);
             if let Some((records, _)) = &mut self.runtime.touched {
                 records.insert(key.to_owned());
@@ -297,7 +302,10 @@ impl ScopeState {
         }
     }
 
-    fn count_base_write(&mut self, key: &str) {
+    fn count_base_write(&mut self, key: &str, keys_changed: bool) {
+        if keys_changed {
+            self.runtime.base_keys.forget_of(key);
+        }
         if let Some((_, base)) = &mut self.runtime.touched {
             base.insert(key.to_owned());
         }
@@ -318,7 +326,7 @@ impl ScopeState {
         {
             buckets.add(key, index);
         }
-        self.count_base_write(key);
+        self.count_base_write(key, previous.is_none());
     }
 
     pub fn drop_base(&mut self, key: &str) {
@@ -326,7 +334,7 @@ impl ScopeState {
             if let Some(index) = &mut self.runtime.base_index {
                 index.take();
             }
-            self.count_base_write(key);
+            self.count_base_write(key, true);
         }
     }
 
@@ -347,18 +355,30 @@ impl ScopeState {
     }
 
     pub fn visible(&self, prefix: &str) -> IndexMap<String, Value> {
-        self.records
-            .iter()
-            .filter(|(key, record)| key.starts_with(prefix) && !record.v.is_null())
+        self.records_with(prefix)
+            .into_iter()
+            .filter(|(_, record)| !record.v.is_null())
             .map(|(key, record)| (key.clone(), record.v.clone()))
             .collect()
     }
 
     pub fn records_with(&self, prefix: &str) -> Vec<(&String, &SyncRecord)> {
-        self.records
-            .iter()
-            .filter(|(key, _)| key.starts_with(prefix))
-            .collect()
+        let kept = &self.runtime.record_keys;
+        let scan = || {
+            self.records
+                .iter()
+                .filter(|(key, _)| key.starts_with(prefix))
+        };
+        if let Some(keys) = kept.under(prefix) {
+            debug_assert!(keys.iter().eq(scan().map(|(key, _)| key)));
+            return keys
+                .iter()
+                .filter_map(|key| self.records.get_key_value(key))
+                .collect();
+        }
+        let found: Vec<_> = scan().collect();
+        kept.keep(prefix, found.iter().map(|(key, _)| *key));
+        found
     }
 
     pub fn base_keys_with(&self, prefix: &str) -> Vec<String> {
@@ -366,10 +386,25 @@ impl ScopeState {
     }
 
     fn matching_base_keys(&self, prefix: &str, include: impl Fn(&str) -> bool) -> Vec<String> {
-        let matches = |key: &&String| key.starts_with(prefix) && include(key);
+        let kept = &self.runtime.base_keys;
+        if let Some(keys) = kept.under(prefix) {
+            let scan = || self.base.keys().filter(|key| key.starts_with(prefix));
+            debug_assert!(keys.iter().eq(scan()));
+            return keys.iter().filter(|key| include(key)).cloned().collect();
+        }
+        let keys = self.scan_base_keys(prefix);
+        kept.keep(prefix, keys.iter().copied());
+        keys.into_iter()
+            .filter(|key| include(key))
+            .cloned()
+            .collect()
+    }
+
+    fn scan_base_keys(&self, prefix: &str) -> Vec<&String> {
+        let matches = |key: &&String| key.starts_with(prefix);
         let (Some(index), Some((bucket, _))) = (&self.runtime.base_index, prefix.split_once(':'))
         else {
-            return self.base.keys().filter(matches).cloned().collect();
+            return self.base.keys().filter(matches).collect();
         };
         let buckets = index.get_or_init(|| {
             let mut buckets = BaseIndex::default();
@@ -385,7 +420,6 @@ impl ScopeState {
             .flatten()
             .filter_map(|&i| self.base.get_index(i).map(|(key, _)| key))
             .filter(matches)
-            .cloned()
             .collect()
     }
 
@@ -2276,6 +2310,7 @@ mod rest_value_tests {
         state.runtime.base_index = None;
         state.base.shift_remove("pin:g:1");
         state.base.insert("h:3".into(), "3".into());
+        state.runtime.base_keys.forget_all();
         assert_eq!(state.base_keys_with("pin:"), ["pin:t:2"]);
         assert_eq!(state.base_keys_with("h:"), ["h:3"]);
     }
