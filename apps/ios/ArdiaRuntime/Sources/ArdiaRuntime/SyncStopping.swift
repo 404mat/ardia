@@ -32,6 +32,13 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
     var problem: (any Error)?
     var stored = 0
 
+    func finishExpoCleanup(using secrets: SyncSecrets) throws {
+      guard var list, let stopped = list.pending, stopped.needsExpoCleanup == true else { return }
+      try secrets.removeMatchingExpo(deviceId: stopped.deviceId)
+      list.pending?.needsExpoCleanup = nil
+      try save(list)
+    }
+
     func save(_ list: SyncStopping) throws {
       var next = list
       next.savedAt = max(Int64(Date.now.timeIntervalSince1970 * 1_000_000), (self.list?.savedAt ?? 0) + 1)

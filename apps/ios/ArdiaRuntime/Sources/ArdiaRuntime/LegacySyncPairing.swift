@@ -129,6 +129,11 @@ nonisolated public enum LegacySyncPairing {
     return fingerprint(expo) != seen
   }
 
+  static func expoSettled(for pairing: SyncPairing, directory: URL) -> Bool {
+    guard let seen = pairing.expoSeen, let stamp = try? expoStamp(directory: directory) else { return false }
+    return stamp.isEmpty || stamp == seen
+  }
+
   public static func expoIdentity(scope: URL, subfolder: String?) -> String {
     let folder = subfolder.map { scope.appending(path: $0, directoryHint: .isDirectory) } ?? scope
     return folder.resolvingSymlinksInPath().standardizedFileURL.absoluteString
