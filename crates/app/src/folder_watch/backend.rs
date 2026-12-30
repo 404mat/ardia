@@ -339,7 +339,7 @@ fn deliver_each(
 fn recursive_mode(mode: WatchMode) -> RecursiveMode {
     match mode {
         WatchMode::Recursive => RecursiveMode::Recursive,
-        WatchMode::NonRecursive => RecursiveMode::NonRecursive,
+        WatchMode::Entries | WatchMode::Names => RecursiveMode::NonRecursive,
     }
 }
 
@@ -447,7 +447,7 @@ impl FolderWatcher {
         let start = || platform::Folders::new(noticing.clone(), notify::Config::default());
         let mut primary = plan
             .iter()
-            .any(|watch| watch.mode == WatchMode::Recursive)
+            .any(|watch| watch.mode != WatchMode::Names)
             .then(start);
         let (relay, plan) = platform::Ancestors::watch(plan, noticing.clone());
         state.ancestors = relay;
@@ -489,8 +489,8 @@ impl FolderWatcher {
     ) -> Vec<Root> {
         let same = next
             .iter()
-            .map(|r| (&r.real, &r.stream))
-            .eq(state.roots.iter().map(|r| (&r.real, &r.stream)));
+            .map(|r| (&r.real, &r.stream, r.mode))
+            .eq(state.roots.iter().map(|r| (&r.real, &r.stream, r.mode)));
         let missing = same && !state.covered();
         *shared.roots.lock() = next.clone();
         let previous = std::mem::replace(&mut state.roots, next);
@@ -517,6 +517,10 @@ impl FolderWatcher {
 
     pub fn watch(&self, paths: Vec<String>) {
         self.watch_paths(paths.into_iter().map(PathBuf::from).collect());
+    }
+
+    pub(crate) fn watch_entries(&self, path: String) {
+        self.watch_roots(vec![Root::entries(path)]);
     }
 
     pub(crate) fn watch_with_names(&self, paths: Vec<String>, names: Vec<PathBuf>) {

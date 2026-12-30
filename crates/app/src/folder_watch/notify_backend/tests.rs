@@ -24,6 +24,18 @@ impl Drop for OpenWatch {
 }
 
 impl FolderWatcher {
+    #[cfg(not(windows))]
+    pub(crate) fn assert_watches_entries(&self, folder: &Path) {
+        let writes = (inotify::WatchMask::MODIFY | inotify::WatchMask::CLOSE_WRITE).bits();
+        let masks = inotify_masks(folder);
+        assert_eq!(masks.len(), 1);
+        assert_eq!(masks[0] & writes, writes);
+        for entry in fs::read_dir(folder).unwrap() {
+            let child = entry.unwrap().path();
+            assert!(inotify_masks(&child).is_empty(), "{child:?}");
+        }
+    }
+
     pub(crate) fn open_watches(&self) -> Arc<std::sync::atomic::AtomicUsize> {
         Arc::clone(&self.shared.open)
     }
@@ -157,6 +169,7 @@ fn state_after(steps: &[Step], folders: &[String; 2]) -> State {
 
 #[test]
 fn no_order_of_refusals_watches_and_drops_leaves_a_watcher_silent_or_running() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
     let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let folders = [to_s(one.path()), to_s(two.path())];
     let mut seen = std::collections::HashSet::from([state_after(&[], &folders)]);
@@ -318,7 +331,7 @@ fn a_missing_folder_watches_its_parent_alone_until_it_appears() {
     assert_eq!(root.stream, config);
     assert_eq!(
         streams::stream_mode(std::slice::from_ref(&root), &root.stream),
-        WatchMode::NonRecursive
+        WatchMode::Names
     );
     let (watcher, rx, roots) = watch_channel(std::slice::from_ref(&missing));
     {
@@ -361,7 +374,7 @@ fn a_missing_folder_watches_its_parent_alone_until_it_appears() {
         assert_ne!(root.stream, root.real);
         assert_eq!(
             streams::stream_mode(std::slice::from_ref(&root), &root.stream),
-            WatchMode::NonRecursive
+            WatchMode::Names
         );
     }
 
@@ -754,7 +767,7 @@ fn an_ancestor_relay_stops_at_startup_and_while_events_keep_coming() {
     let top = dir.path().to_path_buf();
     let quiet = |path: PathBuf| streams::StreamWatch {
         path,
-        mode: WatchMode::NonRecursive,
+        mode: WatchMode::Names,
         is_root: false,
     };
     let missing = quiet(top.join("missing"));
