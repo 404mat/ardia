@@ -503,6 +503,10 @@ pub enum Action {
         patch: SettingsPatch,
         from_sync: bool,
     },
+    ApplyConfigSettings {
+        patch: SettingsPatch,
+        since: crate::settings::SettingsEdits,
+    },
     ApplySyncedSettings {
         patch: SettingsPatch,
         choice_revisions: Vec<(String, u64)>,

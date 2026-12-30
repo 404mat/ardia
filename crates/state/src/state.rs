@@ -62,6 +62,7 @@ pub struct BrowserState {
     pub closed: Arc<ClosedLists>,
     pub settings: Arc<Settings>,
     pub settings_meta: Arc<SettingsMeta>,
+    pub settings_edits: crate::settings::SettingsEdits,
     pub last_profile_id: Option<ProfileId>,
     pub downloads: Arc<DownloadList>,
     pub history: Arc<HistoryMap>,

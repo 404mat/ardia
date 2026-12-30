@@ -572,19 +572,7 @@ impl<'a> Tx<'a> {
                     w.chrome.sidebar_peeking = peeking
                 })
                 .map(|_| ()),
-            Action::SetTabLayout {
-                window: Some(window),
-                layout,
-            } => self
-                .edit_window(&window, Topics::WINDOWS, |w| w.tab_layout = Some(layout))
-                .map(|_| ()),
-            Action::SetTabLayout {
-                window: None,
-                layout,
-            } => {
-                self.update_settings(&SettingsPatch::new().set("tabLayout", layout), false);
-                Ok(())
-            }
+            Action::SetTabLayout { window, layout } => self.set_tab_layout(window.as_ref(), layout),
             Action::Dock { window, op } => self
                 .edit_window(&window, Topics::WINDOWS, |w| {
                     w.docks.apply(op);
@@ -916,12 +904,19 @@ impl<'a> Tx<'a> {
                 self.update_settings(&patch, from_sync);
                 Ok(())
             }
+            Action::ApplyConfigSettings { mut patch, since } => {
+                self.s.settings_edits.retain_current(&since, &mut patch.0);
+                if !patch.is_empty() {
+                    self.write_settings(&patch, settings_ops::Source::Config);
+                }
+                Ok(())
+            }
             Action::ApplySyncedSettings {
                 patch,
                 choice_revisions,
             } => self.apply_synced_settings(&patch, &choice_revisions),
             Action::InferSettings { patch } => {
-                self.write_settings(&patch, false, true);
+                self.write_settings(&patch, settings_ops::Source::Inferred);
                 Ok(())
             }
             Action::SetShortcut { id, shortcut } => self.set_shortcut(id, shortcut),
