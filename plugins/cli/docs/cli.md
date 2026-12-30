@@ -755,7 +755,12 @@ no error count the picks. `close` and `tab close` close only tabs this session o
 uses (reserved through the tab registry; the answer says which stayed open); the guard refuses `Browser.close` on every
 socket. `tab list --profile <name or id>` keeps one profile's tabs; the name is looked up
 as for `tab new --profile`, and `openOrAttachTab`, `listTabs({ profile })` and MCP's `browser_repl` use it, because a row's
-`profile` is an id. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
+`profile` is an id. A `browser_repl` call that names a profile or container switches to it before its code runs, and
+`ardia mcp` remembers it only when the switch succeeds. A failed switch leaves the profile, container, tab and
+variables intact. If the code fails after a successful switch, the new selection stays in effect. Each
+`browser_repl` call waits for earlier ones to finish, including any pending reset. `browser_act` also waits,
+except for `close` and commands the daemon can run alongside a script, such as `console` and `errors` without
+`--clear` and listening `cdp` calls. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
 session is closing), with the `tab-…` id `ardia windows` prints when the app reports the tab's target, and which
 session opened or uses each. `tab clone [--tab t] [--foreground] [--fresh]` forks the user's tab (the focused window's
 active tab, or `--tab`) into a background copy through the control socket's `tabs.clone`: the copy keeps the same
