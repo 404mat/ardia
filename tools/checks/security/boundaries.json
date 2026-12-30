@@ -4429,12 +4429,13 @@
     {
       "id": "native:default-browser-settings",
       "source": "native",
-      "guard": "Settings checks eligibility on a worker before probing or changing the default. Linux and Windows skip isolated instances. Outside Flatpak, Linux bounds the first ardia.desktop to 64 KiB, requires both web schemes and matches its Exec to this installation without running it. Linux refuses empty or relative search components before a match in XDG data directories or a bare Exec or TryExec lookup, and rejects XDG paths subject to shell expansion. Before using a lower-priority registration, Linux checks for nested entries in earlier directories, stopping at 32 levels or 8,192 entries. Outside Flatpak, Ardia selects the first regular xdg-settings file its effective user can execute on PATH and runs it only if its path is absolute. Separate xdg-mime and link router queries and commands run by xdg-settings still use the inherited PATH. Windows bounds registry strings to 64 KiB, checks both URL associations and matches the registered command to the current executable. Only a fixed Default Apps URI is opened.",
+      "guard": "Settings checks eligibility on a worker before probing or changing the default. Linux and Windows skip isolated instances. Outside Flatpak, Linux bounds the first ardia.desktop to 64 KiB, requires both web schemes and matches an absolute Exec path to this installation without running it. Linux refuses empty or relative search components before a match in XDG data directories or a bare TryExec lookup, and rejects XDG paths subject to shell expansion. Before using a lower-priority registration, Linux checks for nested entries in earlier directories, stopping at 32 levels or 8,192 entries. Outside Flatpak, Ardia selects the first regular xdg-settings file its effective user can execute on PATH and runs it only if its path is absolute. Separate xdg-mime and link router queries and commands run by xdg-settings still use the inherited PATH. Windows bounds registry strings to 64 KiB, checks both URL associations and matches the registered command to the current executable. Only a fixed Default Apps URI is opened.",
       "checks": [
         "crates/app/src/system_probe/linux_browser.rs#installed",
         "crates/app/src/system_probe/linux_browser.rs#xdg_settings",
         "crates/fs/src/fs_modes/unix.rs#is_runnable_file",
         "crates/app/src/system_probe/linux_browser.rs#matches_installation",
+        "crates/app/src/system_probe/linux_browser.rs#browser_command",
         "crates/app/src/system_setup/linux.rs#registered_browser",
         "crates/app/src/system_probe/windows.rs#query_string",
         "crates/app/src/system_probe/windows_login.rs#windows_browser_registered",

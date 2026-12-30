@@ -2647,8 +2647,8 @@ open Settings → General.
 Use absolute paths for the XDG data directories. Avoid wildcards and remove leading or doubled
 colons in `XDG_DATA_DIRS`. An empty component can make GNOME or XFCE open links with a copy
 from the calling app's working directory. Leave `XDG_DATA_HOME` unset to use `~/.local/share`.
-When a launcher is named without an absolute path, keep all `PATH` directories through that launcher
-absolute. An empty component or `.` lets the calling app's directory change which program runs.
+Replace `Exec=ardia %U` in a custom entry with an absolute launcher, for example `Exec=/opt/ardia/bin/ardia %U`.
+Settings skips bare commands because apps opening links can search different directories on `PATH`.
 Keep the first `xdg-settings` your account can execute in an absolute directory on Ardia's `PATH`.
 
 Linux stores the shared desktop ID. If an update changes the registration while you switch browsers,
