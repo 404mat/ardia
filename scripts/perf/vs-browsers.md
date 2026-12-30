@@ -1,7 +1,7 @@
-# Ardia against Dia, Helium and Chrome
+# Ardia against Helium and Chrome
 
-A cross-browser benchmark for ardia.dev on the release gate's rows (docs/perf/0.2.36-to-0.2.37.md) that can be
-measured the same way in any Chromium browser. Harness: `apps/browser/scripts/perf/xbench.mjs` (`--help`). Results:
+A cross-browser benchmark for ardia.dev on the release gate's rows that can be
+measured the same way in any Chromium browser. Harness: `scripts/perf/desktop/xbench.mjs` (`--help`). Results:
 `apps/site/src/data/bench.json` (written by `xbench.mjs report`).
 Speedometer 3.1, which xbench doesn't run, has its own harness and write-up: [speedometer.md](speedometer.md).
 
@@ -11,22 +11,22 @@ Five rounds, interleaved and rotated. Each round has 2 launches of each kind and
 median (min–max, n) over runs, measured with the Mac in normal use by the owner (see Method). Out dir:
 `/tmp/ac-xbench/final`.
 
-| Row | Ardia 0.2.37 | Dia 1.53.0 | Helium 0.19.2.1 | Google Chrome 155.0.8059.85 |
-|---|---|---|---|---|
-| Cold launch → page painted (link opened from another app) | 543 ms (513–817, n=10) | 2643 ms (2307–3076, n=10) | 527 ms (455–805, n=10) | **484 ms** (434–738, n=10) |
-| Cold launch → window on screen | **358 ms** (329–590, n=10) | 2262 ms (2003–2547, n=10) | 499 ms (431–724, n=10) | 424 ms (405–681, n=10) |
-| Cold launch → restored tab painted | 494 ms (475–805, n=10) | – (never, see below) | 508 ms (457–746, n=10) | **438 ms** (413–676, n=10) |
-| New tab → first paint | 80 ms (71–81, n=5) | 89 ms (85–96, n=5) | 71 ms (63–75, n=5) | **54 ms** (46–63, n=5) |
-| Tab switch → shown | 40 ms (33–40, n=5) | 24 ms (24–31, n=5) | 8.5 ms (8–33, n=5) | **8 ms** (7–8.5, n=5) |
-| New window → first paint | – (no window, see below) | 144 ms (131–153, n=5) | **95 ms** (83–104, n=5) | 100 ms (83–103, n=5) |
-| Memory, 1 tab | **290 MB** (273–291, n=5) | 480 MB (478–485, n=5) | 375 MB (372–378, n=5) | 370 MB (367–379, n=5) |
-| Memory, 10 tabs | 763 MB (750–767, n=5) | 1273 MB (1113–1278, n=5) | 776 MB (773–804, n=5) | **692 MB** (690–700, n=5) |
-| Memory, 20 tabs | 1183 MB (1171–1191, n=5) | 1822 MB (1602–1835, n=5) | 1125 MB (1124–1292, n=5) | **919 MB** (919–934, n=5) |
-| Memory, back to 1 tab after 20 | **361 MB** (359–366, n=5) | 538 MB (535–552, n=5) | 415 MB (409–440, n=5) | 406 MB (402–416, n=5) |
-| Idle CPU, 1 tab | 0.20 % (0.18–0.25, n=5) | 0.63 % (0.55–0.74, n=5) | 0.24 % (0.18–0.34, n=5) | 0.20 % (0.18–0.55, n=5) |
-| Idle CPU, 20 tabs | 1.42 % (1.34–1.64, n=5) | 1.05 % (0.95–1.45, n=5) | 1.43 % (1.10–1.52, n=5) | **0.62 %** (0.58–1.34, n=5) |
-| Idle wakeups, 1 tab | 6.9 /s (6.5–7.4, n=5) | 14.4 /s (13.5–19.9, n=5) | 6.5 /s (6.2–12.0, n=5) | 6.8 /s (6.4–7.3, n=5) |
-| Idle wakeups, 20 tabs | 29.8 /s (29.1–31.7, n=5) | 38.7 /s (36.3–45.0, n=5) | 34.1 /s (26.8–42.4, n=5) | 30.9 /s (28.4–32.2, n=5) |
+| Row | Ardia 0.2.37 | Helium 0.19.2.1 | Google Chrome 155.0.8059.85 |
+|---|---|---|---|
+| Cold launch → page painted (link opened from another app) | 543 ms (513–817, n=10) | 527 ms (455–805, n=10) | **484 ms** (434–738, n=10) |
+| Cold launch → window on screen | **358 ms** (329–590, n=10) | 499 ms (431–724, n=10) | 424 ms (405–681, n=10) |
+| Cold launch → restored tab painted | 494 ms (475–805, n=10) | 508 ms (457–746, n=10) | **438 ms** (413–676, n=10) |
+| New tab → first paint | 80 ms (71–81, n=5) | 71 ms (63–75, n=5) | **54 ms** (46–63, n=5) |
+| Tab switch → shown | 40 ms (33–40, n=5) | 8.5 ms (8–33, n=5) | **8 ms** (7–8.5, n=5) |
+| New window → first paint | – (no window, see below) | **95 ms** (83–104, n=5) | 100 ms (83–103, n=5) |
+| Memory, 1 tab | **290 MB** (273–291, n=5) | 375 MB (372–378, n=5) | 370 MB (367–379, n=5) |
+| Memory, 10 tabs | 763 MB (750–767, n=5) | 776 MB (773–804, n=5) | **692 MB** (690–700, n=5) |
+| Memory, 20 tabs | 1183 MB (1171–1191, n=5) | 1125 MB (1124–1292, n=5) | **919 MB** (919–934, n=5) |
+| Memory, back to 1 tab after 20 | **361 MB** (359–366, n=5) | 415 MB (409–440, n=5) | 406 MB (402–416, n=5) |
+| Idle CPU, 1 tab | 0.20 % (0.18–0.25, n=5) | 0.24 % (0.18–0.34, n=5) | 0.20 % (0.18–0.55, n=5) |
+| Idle CPU, 20 tabs | 1.42 % (1.34–1.64, n=5) | 1.43 % (1.10–1.52, n=5) | **0.62 %** (0.58–1.34, n=5) |
+| Idle wakeups, 1 tab | 6.9 /s (6.5–7.4, n=5) | 6.5 /s (6.2–12.0, n=5) | 6.8 /s (6.4–7.3, n=5) |
+| Idle wakeups, 20 tabs | 29.8 /s (29.1–31.7, n=5) | 34.1 /s (26.8–42.4, n=5) | 30.9 /s (28.4–32.2, n=5) |
 
 Bold is the best median. Ardia wins outright (ranges apart from every competitor) on memory at 1 tab and back to 1
 tab, and its median is best on window on screen and idle wakeups at 20 tabs, with ranges overlapping. The rest are
@@ -34,10 +34,10 @@ listed with margins and diagnoses below.
 
 Context, not a gate row (not in bench.json):
 
-| | Ardia 0.2.37 | Dia 1.53.0 | Helium 0.19.2.1 | Chrome 155 |
-|---|---|---|---|---|
-| Download (DMG) | 187 MB | 854 MB | 115 MB (arm64) | 276 MB (universal) |
-| App on disk | 446 MB | 1414 MB | 355 MB (arm64) | 758 MB (universal) |
+| | Ardia 0.2.37 | Helium 0.19.2.1 | Chrome 155 |
+|---|---|---|---|
+| Download (DMG) | 187 MB | 115 MB (arm64) | 276 MB (universal) |
+| App on disk | 446 MB | 355 MB (arm64) | 758 MB (universal) |
 
 ### Where Ardia loses or ties, and why
 
@@ -45,11 +45,11 @@ Margins are against the best competitor; "apart" means the ranges don't overlap.
 
 | Row | Ardia | Best | Margin | Verdict |
 |---|---|---|---|---|
-| Tab switch → shown | 40 ms | Chrome 8 ms | +32 ms (5×) | loses, apart; Helium 8.5 and Dia 24 also beat it |
+| Tab switch → shown | 40 ms | Chrome 8 ms | +32 ms (5×) | loses, apart; Helium also wins at 8.5 ms |
 | New tab → first paint | 80 ms | Chrome 54 ms | +26 ms | loses, apart; Helium 71 (ranges overlap) also better |
 | Memory, 20 tabs | 1183 MB | Chrome 919 MB | +264 MB (+29 %) | loses, apart; Helium 1125 (overlapping) also better |
 | Memory, 10 tabs | 763 MB | Chrome 692 MB | +71 MB (+10 %) | loses, apart |
-| Idle CPU, 20 tabs | 1.42 % | Chrome 0.62 % | +0.80 points (2.3×) | loses; ranges touch at 1.34. Dia 1.05 also better; Helium ties |
+| Idle CPU, 20 tabs | 1.42 % | Chrome 0.62 % | +0.80 points (2.3×) | loses; ranges touch at 1.34. Helium ties |
 | Cold launch → restored tab painted | 494 ms | Chrome 438 ms | +56 ms | loses on median, ranges overlap |
 | Cold launch → page painted (link) | 543 ms | Chrome 484 ms | +59 ms | loses on median, ranges overlap; Helium 527 also better |
 | Idle wakeups, 1 tab | 6.9 /s | Helium 6.5 /s | +0.4 /s | ties (overlap); Chrome 6.8 |
@@ -149,9 +149,8 @@ gain is several ms under this machine's load, not a precise figure. Main thread 
 **Memory at 10 and 20 tabs (+71 / +264 MB).** Every browser has the same process count, 1 renderer per tab: Ardia 25
 processes at 20 tabs, Chrome 27. GPU (142 against 291 MB) and network/storage are smaller in Ardia; the browser
 process is 168 against 132 MB. The gap is the renderers: 827 MB in Ardia against 475 MB in Chrome, 41 against
-24 MB per tab, and Helium is in between at 692 MB, 35 MB per tab. The browsers with a built-in content blocker
-(Ardia's uBlock Origin Lite, Helium's uBlock Origin, Dia's own) all have fat renderers; Chrome, which has none, is
-lean. Ardia also injects `page_script.js` into every frame. Suspects, in order:
+24 MB per tab, and Helium is in between at 692 MB, 35 MB per tab. Both browsers with a built-in content blocker
+(Ardia's uBlock Origin Lite and Helium's uBlock Origin) use more renderer memory than Chrome. Ardia also injects `page_script.js` into every frame. Suspects, in order:
 - uBlock Lite's content scripts (cosmetic filtering, scriptlets) in each renderer;
 - the page script;
 - a renderer-side flag that differs from Chrome's. Ardia runs with `--enable-features=WebContentsDiscard,…`, Chrome
@@ -254,15 +253,15 @@ generation in the manifest version), so it's parked; the diffs and reviews are i
 
 ### Per process kind (medians over the 5 sessions)
 
-| | Ardia | Dia | Helium | Chrome |
-|---|---|---|---|---|
-| memory at 1 tab, MB | browser 125, GPU 51, renderer 70, network 24, storage 19 | browser 185, GPU 120, renderer 82, AI utility 54, network 23, storage 17 | browser 76, GPU 132, renderer 61, extension 58, network 23, storage 19 | browser 98, GPU 172, renderer 78, network 12, storage 6 |
-| memory at 20 tabs, MB | browser 168, GPU 142, renderers 827 | browser 317, GPU 564, renderers 822, extension 27, AI 54 | browser 111, GPU 209, renderers 692, extension 60 | browser 132, GPU 291, renderers 475 |
-| idle wakeups/s at 1 tab | browser 3.3, renderer 2.0, GPU 0.8 | browser 9.5, renderer 2.0, GPU 1.2 | browser 1.7, renderer 1.5, GPU 0.9, extension 0.8 | browser 2.1, renderer 2.4, GPU 1.0 |
-| idle CPU % at 20 tabs | browser 0.22, renderers 1.17 | browser 0.46, renderers 0.43 | browser 0.30, renderers 0.89 | browser 0.17, renderers 0.39 |
+| | Ardia | Helium | Chrome |
+|---|---|---|---|
+| memory at 1 tab, MB | browser 125, GPU 51, renderer 70, network 24, storage 19 | browser 76, GPU 132, renderer 61, extension 58, network 23, storage 19 | browser 98, GPU 172, renderer 78, network 12, storage 6 |
+| memory at 20 tabs, MB | browser 168, GPU 142, renderers 827 | browser 111, GPU 209, renderers 692, extension 60 | browser 132, GPU 291, renderers 475 |
+| idle wakeups/s at 1 tab | browser 3.3, renderer 2.0, GPU 0.8 | browser 1.7, renderer 1.5, GPU 0.9, extension 0.8 | browser 2.1, renderer 2.4, GPU 1.0 |
+| idle CPU % at 20 tabs | browser 0.22, renderers 1.17 | browser 0.30, renderers 0.89 | browser 0.17, renderers 0.39 |
 
 Ardia's browser process wakes 3.3/s at 1 tab against Chrome's 2.1 and Helium's 1.7: React Native's timers and
-display link in the browser process (docs/perf/README.md, idle 5 s: 12–18 timers).
+display link in the browser process (scripts/perf/README.md, idle 5 s: 12–18 timers).
 
 ## Method
 
@@ -278,46 +277,34 @@ display link in the browser process (docs/perf/README.md, idle 5 s: 12–18 time
 - **The same profile state.** A template profile is made once per browser: one launch, the test page opened over CDP,
   every other page closed, 90 s to settle (components, filter lists, first-run work), quit. Every run starts from
   its own APFS clone of that template.
-  - All four restore the same one-tab session. Ardia and Dia restore by default; Chrome and Helium get
+  - All browsers restore the same one-tab session. Ardia restores by default. Chrome and Helium get
     `--restore-last-session` (their "Continue where you left off").
   - Ardia's template drops its blank tab and gets the same 1280×800 frame.
-  - Dia's template starts from a copy of a profile the owner signed in to once by hand, with a throwaway Atlassian
-    account (Dia can't get past onboarding otherwise).
 - **The same flags.**
   - Every instance: HOME and CFFIXED_USER_HOME point into its run folder, so nothing reaches the real `~/Library`.
     It also gets Ardia's background-mode switches `--disable-backgrounding-occluded-windows --mute-audio`, plus
     `--no-first-run --no-default-browser-check --password-store=basic`.
   - Chromium competitors also get `--user-data-dir --remote-debugging-port --remote-allow-origins=* --use-mock-keychain
-    --window-size=1280,800 --window-position=40,80`. Dia ignores the window size and opens at 1512×949.
+    --window-size=1280,800 --window-position=40,80`.
   - Ardia gets `ARDIA_BACKGROUND=1`, `ARDIA_DATA_DIR`, `ARDIA_REMOTE_DEBUGGING_PORT`, onboarding done,
     `ARDIA_INSTANCE` `updateFeed` at the local server, and `-NSAppSleepDisabled YES` (as native-bench).
 - **How each runs.** This is where the setups differ.
   - **Chrome and Helium run as shipped:** they bring themselves to the front at launch and at every
     `Target.activateTarget`. They fetch their Finch (variations) seed and components as usual: no
     `--disable-background-networking`, which would remove background work Chrome really does.
-  - **Dia runs in view without taking focus.**
   - **Ardia runs background-only,** in its test mode: it can't become the active app, its windows sit behind the
     owner's and report themselves as not occluded, and App Nap is off for it.
   - Background-only copies of Chrome were tried and rejected (A/B below): with their window behind the owner's,
     macOS treats them as occluded and switched-to tabs never get frames.
 - **Machine in use.** The owner was working on this Mac throughout (it was not idle or locked). Browsers are
-  interleaved item by item and rotated each round, so the owner's activity falls on all four alike, and every row is
+  interleaved item by item and rotated each round, so the owner's activity falls on each one equally, and every row is
   the median of 5–10 runs with min–max. Items ran one at a time under the perflab lock, 3 s apart. Chrome's and
   Helium's windows came to the front during their sessions.
 - **Copies, never the installed apps.**
   - Chrome is Google's universal DMG (Developer ID Google LLC, EQHXZ8M8AV, notarized, `codesign --verify --deep
     --strict` valid once the DMG's FinderInfo xattrs were removed).
   - Helium is a clone of `/Applications/Helium.app`.
-  - Dia is 1.53.0 from the vendor's DMG (S6N382Y83G, notarized), chmod a-w so Sparkle can't replace it. A 1.52.0
-    copy updated itself to 1.53.0 within a minute. 1.53.0 is current.
   - Ardia is a clone of `dist/0.2.37/export/Ardia.app`.
-- **Dia's defaults.** Dia writes its real defaults domain (`company.thebrowser.dia`) through cfprefsd, which ignores
-  CFFIXED_USER_HOME. Each Dia instance runs between `defaults export` (to a 0600 file) and `defaults delete` +
-  `defaults import`, so the owner's domain ends as it started; its contents are never read. Dia keeps its sign-in in
-  the login keychain under its own access group; the throwaway sign-in wrote an item there.
-- **Dia's restored tab.** Dia opens its window on its own start view at launch and leaves restored tabs hidden, even
-  activated, so "restored tab painted" is null for Dia. Its sessions activate the restored tab over CDP before
-  measuring.
 - **Resumable.** Results append to `<out>/samples.jsonl` (one line per item). A failed item is logged and retried on
   the next run; only a browser taking focus without `--allow-focus`, or a copy updating itself, stops a run.
 
@@ -344,13 +331,13 @@ display link in the browser process (docs/perf/README.md, idle 5 s: 12–18 time
   "harness": 1,
   "browsers": {
     "ardia": { "name": "Ardia", "version": "0.2.46", "chromium": "155.0.8059.84", "measured": "2026-11-09" },
-    "dia": { "name": "Dia", "version": "1.53.0", "chromium": "155.0.8059.80", "measured": "2026-10-16" }, "helium": {}, "chrome": {}
+    "helium": {}, "chrome": {}
   },
   "rows": [
     { "id": "newtab", "label": "New tab → first paint", "unit": "ms", "lowerIsBetter": true, "best": "ardia",
       "browsers": { "ardia": { "name": "Ardia", "version": "0.2.46", "chromium": "155.0.8059.84", "median": 54.9, "min": 52.1, "max": 57, "n": 3, "measured": "2026-11-09" } } }
   ],
-  "method": "docs/perf/vs-browsers.md",
+  "method": "scripts/perf/vs-browsers.md",
   "notes": ["…"]
 }
 ```
@@ -363,7 +350,7 @@ display link in the browser process (docs/perf/README.md, idle 5 s: 12–18 time
 - A variant run under its base name (`chrome-bg` as `chrome`) has `variant` set.
 - `date` is the newest measurement. `browsers.<name>.measured` is the day that browser's xbench rows were measured, and
   each row entry carries its own `measured` once a merge has written it; a file without them means every browser was
-  measured on `date`. The site shows one date while they agree and "Ardia 0.2.46 measured Nov 9 · Dia 1.53.0 and Helium
+  measured on `date`. The site shows one date while they agree and "Ardia 0.2.46 measured Nov 9 · Helium
   0.19.3.1 measured Oct 19, 2026" once they don't, and a row whose Ardia entry is older than Ardia's headline date (a row
   xbench doesn't measure, like Speedometer 3 or power) says "Ardia 0.2.38-nightly.8 from Oct 19" in its meta line.
 - `harness` is xbench's `HARNESS` revision. Bump it in the same commit as any change to what a row measures or how

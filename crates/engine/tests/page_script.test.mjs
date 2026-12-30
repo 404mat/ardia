@@ -2439,7 +2439,7 @@ function bandPage({ scrollY = 0, page = "rgb(255, 255, 255)", scriptPath } = {})
   return { env, band, themes, resample, scrollTo, fresh, settle, scroll };
 }
 
-test("the toolbar takes the header painted under it and ignores the page's theme-color, as Dia 1.60 does", () => {
+test("the toolbar takes the header painted under it and ignores the page's theme-color", () => {
   const page = bandPage({ page: "rgb(13, 17, 23)" });
   const meta = new page.env.sandbox.HTMLElement({ localName: "meta", attrs: { name: "theme-color", content: "#1e2327" } });
   page.env.document.querySelectorAll = (selector) => (String(selector).includes("theme-color") ? [meta] : []);
