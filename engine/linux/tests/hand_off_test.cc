@@ -2492,6 +2492,9 @@ void Args() {
          (Strings{"https://a/"}));
   assert(hand_off::LaunchArgs({"https://a/"}, {"ardia", "--data-dir=/custom/path", "https://a/"}) == (Strings{"https://a/"}));
   assert(hand_off::LaunchArgs({"--data-dir", "/x"}, {"ardia", "--", "--data-dir", "/x"}) == (Strings{"--data-dir", "/x"}));
+  assert(hand_off::LaunchArgs({"--data-dir", "/x", "https://a/"},
+                              {"ardia", "--data-dir", " -- ", "--data-dir", "/x", "https://a/"}) ==
+         (Strings{"--data-dir", "/x", "https://a/"}));
   assert(hand_off::LaunchArgs({"https://a/"}, {"ardia", "--data-dir", "--background", "https://a/"}) ==
          (Strings{"https://a/"}));
   assert(hand_off::LaunchArgs({"page.html", "page.html"}, {"ardia", "--data-dir", "page.html", "page.html"}) ==

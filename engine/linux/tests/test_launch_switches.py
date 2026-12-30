@@ -123,9 +123,10 @@ enum WhitespaceHandling { KEEP_WHITESPACE, TRIM_WHITESPACE };
 enum SplitResult { SPLIT_WANT_ALL, SPLIT_WANT_NONEMPTY };
 enum TrimPositions { TRIM_ALL };
 inline std::string_view TrimWhitespaceASCII(std::string_view text, TrimPositions) {
-  const auto first = text.find_first_not_of(" \t\r\n");
+  constexpr std::string_view whitespace = " \t\n\v\f\r";
+  const auto first = text.find_first_not_of(whitespace);
   return first == std::string_view::npos ? std::string_view() :
-      text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+      text.substr(first, text.find_last_not_of(whitespace) - first + 1);
 }
 inline bool IsStringASCII(std::string_view text) {
   for (unsigned char c : text) if (c > 127) return false;
@@ -306,7 +307,7 @@ int main(int argc, char** argv) {
   for (int i = 4; i < argc; ++i) {
     const std::string argument = argv[i];
     if (raw_mode) {
-      parse_switches &= argument != "--";
+      parse_switches &= base::TrimWhitespaceASCII(argument, base::TRIM_ALL) != "--";
       if (parse_switches && argument.starts_with("--") && argument.size() > 2) {
         const std::string body = argument.substr(2);
         const auto equals = body.find('=');
@@ -1125,17 +1126,22 @@ fn main() {
                 'FIXTURE_LAUNCH_ARG': '/custom/path',
             },
         )
-        self.run_case(
-            'app-library-data-dir',
-            '--',
-            '--data-dir',
-            '/tmp/ardia-ignored',
-            environment={
-                'FIXTURE_EXE_DIR': str(bundle),
-                'ARDIA_DATA_DIR': '/tmp/ardia-env',
-                'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-env',
-            },
-        )
+        for args in (
+            ('--', '--data-dir', '/tmp/ardia-ignored'),
+            (' -- ', '--data-dir', '/tmp/ardia-ignored'),
+            ('\t--\n', '--data-dir=/tmp/ardia-ignored'),
+            ('--data-dir', '\v--\f\r', '--data-dir=/tmp/ardia-ignored'),
+        ):
+            with self.subTest(args=args):
+                self.run_case(
+                    'app-library-data-dir',
+                    *args,
+                    environment={
+                        'FIXTURE_EXE_DIR': str(bundle),
+                        'ARDIA_DATA_DIR': '/tmp/ardia-env',
+                        'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-env',
+                    },
+                )
         self.run_case(
             'app-library-data-dir',
             environment={

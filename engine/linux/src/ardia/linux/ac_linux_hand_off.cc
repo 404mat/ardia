@@ -1108,8 +1108,10 @@ std::vector<std::string> LaunchArgs(std::vector<std::string> args, const std::ve
     if (TrimmedAsChromiumReadsIt(argv[i]) == "--") break;
     if (argv[i] != "--data-dir" || i + 1 >= argv.size()) continue;
     const std::string& value = argv[i + 1];
-    if (value.empty() || value == "--" || value.starts_with("--")) continue;
-    const auto found = std::ranges::find(args, TrimmedAsChromiumReadsIt(value));
+    const std::string_view trimmed = TrimmedAsChromiumReadsIt(value);
+    if (trimmed == "--") break;
+    if (value.empty() || value.starts_with("--")) continue;
+    const auto found = std::ranges::find(args, trimmed);
     if (found != args.end()) args.erase(found);
     ++i;
   }
