@@ -152,7 +152,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
 
 - **Where it runs:** `infra/telemetry/hexclave.deploy.ts` (ClickHouse, OpenTelemetry Collector, SeaweedFS; all
   private, images pinned by digest) and the routes in `infra/site/nginx.conf`. The SeaweedFS there (`ph-objects`)
-  holds replays only; Report a Problem's files are on `ardia-feedback-objects` (`infra/site/hexclave.deploy.ts`),
+  holds replays only; Report a Problem's files are on `ardia-feedback-objects` (`infra/feedback/hexclave.deploy.ts`),
   so a full replay disk can't refuse a report. Only nginx is public. It limits
   bodies (512 KB events, 2 MB replay chunks), rates per visitor (20/s events, 5/s replays), and only accepts
   OTLP logs (no traces or metrics).
