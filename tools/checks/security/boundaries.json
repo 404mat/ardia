@@ -2203,6 +2203,18 @@
       "detected": false
     },
     {
+      "id": "other-app-input-method:linux-x11",
+      "source": "other-app",
+      "guard": "Text an X11 input method sends over XIM: XimConnection rewrites only a GetProperty reply that holds an XIM_COMMIT with text or an XIM_PREEDIT_DRAW, and only the text in it. Every length in the message is checked against the bytes that came, so a message that is cut short, doesn't parse, or would outgrow its 16-bit text length is passed on unchanged. The text only gets escape sequences that name the character set it already had, and is never run or opened: it goes to the focused field like typed text",
+      "checks": [
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#fn rewrite_reply",
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#only_the_text_of_a_message_changes",
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#a_rewritten_reply_parses",
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#every_order_of_character_sets_keeps_its_text"
+      ],
+      "detected": false
+    },
+    {
       "id": "rust-external-drop:ui/src/window/file_drop.rs",
       "source": "other-app",
       "guard": "Files dropped on window chrome no closer target claims (root_drop, set on the browser window's root), or on a page owned by a regular profile: sort_dropped_files runs off the UI thread and sends a drop to the installer only when crx_paths finds every dropped path an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window (FileDrop::message); any other drop opens only regular files, never folders or app bundles, as hostless file:// URLs (see rust-external-drop:ui/src/window/page_overlays.rs) in new tabs, the first in front; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",

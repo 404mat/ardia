@@ -217,7 +217,7 @@ pub struct X11ClientState {
     family_windows: HashMap<xproto::Window, bool>,
     pub(crate) xkb: xkbc::State,
     keyboard_layout: LinuxKeyboardLayout,
-    pub(crate) ximc: Option<X11rbClient<Rc<XCBConnection>>>,
+    pub(crate) ximc: Option<crate::fast::xim_text::XimClient>,
     pub(crate) xim_handler: Option<XimHandler>,
     pub modifiers: Modifiers,
     pub capslock: Capslock,
@@ -571,7 +571,8 @@ impl X11Connection {
             }
         };
 
-        let ximc = X11rbClient::init(Rc::clone(&xcb_connection), x_root_index, None).ok();
+        let xim_connection = crate::fast::xim_text::XimConnection::new(&xcb_connection);
+        let ximc = X11rbClient::init(xim_connection, x_root_index, None).ok();
         let xim_handler = if ximc.is_some() {
             Some(XimHandler::new())
         } else {
@@ -2571,7 +2572,7 @@ impl X11ClientState {
         self.ximc.is_some() && self.xim_handler.is_some()
     }
 
-    fn take_xim(&mut self) -> Option<(X11rbClient<Rc<XCBConnection>>, XimHandler)> {
+    fn take_xim(&mut self) -> Option<(crate::fast::xim_text::XimClient, XimHandler)> {
         let ximc = self
             .ximc
             .take()
@@ -2586,7 +2587,7 @@ impl X11ClientState {
         }
     }
 
-    fn restore_xim(&mut self, ximc: X11rbClient<Rc<XCBConnection>>, xim_handler: XimHandler) {
+    fn restore_xim(&mut self, ximc: crate::fast::xim_text::XimClient, xim_handler: XimHandler) {
         self.ximc = Some(ximc);
         self.xim_handler = Some(xim_handler);
     }

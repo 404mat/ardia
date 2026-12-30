@@ -2827,6 +2827,7 @@ dependencies = [
  "wayland-protocols-plasma",
  "wayland-protocols-wlr",
  "x11rb",
+ "xim-ctext",
  "xkbcommon",
  "zed-scap",
  "zed-xim",
