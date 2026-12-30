@@ -323,6 +323,17 @@
       ]
     },
     {
+      "id": "chromium-navigation:openLinkInIncognito",
+      "source": "frame",
+      "guard": "Only a user-initiated private navigation can open an HTTP, HTTPS or file link of up to 32 KiB. The app requires a live source tab or a known source profile.",
+      "checks": [
+        "engine/patches/chromium-linux-private-links.patch#!params->is_renderer_initiated && params->user_gesture",
+        "engine/desktop/tests/test_shared_ops.py#TestPrivateLinks",
+        "crates/app/src/peek_links.rs#fn private_link_url"
+      ],
+      "detected": false
+    },
+    {
       "id": "chromium-page-message:peek",
       "source": "frame",
       "guard": "Needs a native left mouse-up over this view with matching modifiers, used once; other-site peeks main frame only; http(s) only",

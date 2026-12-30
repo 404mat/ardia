@@ -1361,6 +1361,9 @@ impl AppCoordinator {
                 self.open_url_seen(&url, crate::links::Batch::SINGLE, arrival);
             }
             EngineEvent::DockReopen => self.effect(ShellEffect::DockReopened),
+            EngineEvent::PrivateLinkRequested { profile, url } => {
+                self.open_popup_private_link(profile, url)
+            }
             EngineEvent::WindowRequested {
                 private,
                 urls,

@@ -789,6 +789,7 @@ Everything `decode_bridge_value` decodes except `TAB_TOPIC_EVENTS` and `MAC_ONLY
 | Picture in picture | `pip`, `pipActivity` | `PipChanged`, `PipActivity` |
 | Page | `pageMessage`, `appUrl`, `preferredSize`, `activation`, `blockedRequests` | `PageMessage`, `AppUrlRequested`, `PreferredSizeChanged`, `ActivationRequested`, `RequestsBlocked` |
 | Context menu | `contextMenuCommand`, `contextMenuShown`, `shareFromContextMenu`, `hideElementFromContextMenu` | the same names |
+| Private links without a bound tab (Linux and Windows) | `openPrivateLink` with `profile` and `url` | `PrivateLinkRequested` uses the original profile of the source WebContents. Unknown profiles are dropped. Bound tabs use `tab.openWindow` with disposition `incognito` and require a live source tab. |
 | App | `openUrls`, `openWindow`, `continueActivity`, `reopen`, `menuCommand` | `OpenUrls`, `WindowRequested`, `ContinuedActivity`, `DockReopen`, `MenuCommand` |
 
 Windows sends `hideElementFromContextMenu` for the bundled blocker's command. The tab's `key`, `url` and

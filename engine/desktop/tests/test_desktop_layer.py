@@ -52,8 +52,6 @@ class AppHostHookTests(unittest.TestCase):
             'g_ardia_linux_window_tab_count': 'Only a companion family aggregates close warnings across tab strips.',
             'g_ardia_linux_shell_passes_point': 'Only the transparent WebUI surface passes hits through to pages.',
         }
-        if not (DESKTOP / 'ac_desktop_private_links.cc').exists():
-            common['g_ardia_linux_off_the_record_navigation'] = 'Private link routing awaits #19346 for #18841.'
         linux_only = {
             'g_ardia_linux_auto_pip_allowed': 'FindPresenter requires an in-shell player. App PiP uses Chromium settings.',
             'g_ardia_linux_auto_pip_requested': 'Records intent for the in-shell player.',

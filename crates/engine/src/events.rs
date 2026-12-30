@@ -326,6 +326,10 @@ pub enum EngineEvent {
         pointer: Option<[f64; 2]>,
     },
     DockReopen,
+    PrivateLinkRequested {
+        profile: EngineProfileId,
+        url: String,
+    },
     WindowRequested {
         private: bool,
         urls: Vec<String>,
@@ -503,7 +507,9 @@ impl EngineEvent {
                 .iter()
                 .map(|path| std::mem::size_of::<String>() + path.len())
                 .sum(),
-            ContinuedActivity { url, .. } | HideElementFromContextMenu { url, .. } => url.len(),
+            ContinuedActivity { url, .. }
+            | HideElementFromContextMenu { url, .. }
+            | PrivateLinkRequested { url, .. } => url.len(),
             NotificationRefused { frame_id, id, .. } => frame_id.len() + id.len(),
             PermissionRequested { request, .. } => serialized_weight(request),
             ExtensionInstallPrompt { prompt, .. } => serialized_weight(prompt),
