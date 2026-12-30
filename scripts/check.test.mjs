@@ -81,6 +81,8 @@ function tool(name, body) {
 }
 tool("cargo", 'echo "cargo $*" >> "$FAKE_LOG"\nif [ -n "$ARDIA_GOLDENS" ]; then echo "pictures $ARDIA_GOLDENS $ARDIA_GOLDENS_OUT $FONTCONFIG_FILE for $*" >> "$FAKE_LOG"; fi\nif [ "$1" = metadata ]; then [ -z "$FAKE_METADATA_FAILS" ] || exit 101; cat "$FAKE_METADATA"; fi\nif [ "$1" = test ] && [ -n "$FAKE_BUILD" ]; then cat "$FAKE_BUILD"; fi\nif [ "$1" = fmt ]; then [ -z "$FAKE_FORMATTED" ] || cat "$FAKE_FORMATTED"; exit "${FAKE_FMT_EXIT:-0}"; fi\nexit 0');
 tool("rustfmt", 'echo "rustfmt $*" >> "$FAKE_LOG"\nif grep -q drift; then echo "Diff in <stdin>:1:"; fi\nexit 0');
+const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+tool("git", `unset SDKROOT DEVELOPER_DIR TOOLCHAINS\nexec ${JSON.stringify(realGit)} "$@"`);
 tool("uname", 'if [ "$1" = -s ]; then echo "$FAKE_UNAME"; else exec /usr/bin/uname "$@"; fi');
 tool("xvfb-run", 'echo "display $GPUI_ATTACHED_REQUIRE_DISPLAY $*" >> "$FAKE_LOG"\nshift 3\nexec "$@"');
 tool("xcrun", 'echo "xcrun $*" >> "$FAKE_LOG"\nif [ -n "$FAKE_METAL" ]; then echo "Apple metal version 32023.922"; exit 0; fi\necho \'xcrun: error: unable to find utility "metal", not a developer tool or in PATH\' >&2\nexit 72');
