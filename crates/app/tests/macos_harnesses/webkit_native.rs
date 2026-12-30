@@ -347,6 +347,9 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
             let _ = claim_every_list();
             std::process::exit(0);
         }
+        if base.join(HELPERS_WAIT).exists() {
+            let _ = std::fs::write(base.join("helper-started"), "");
+        }
         while base.join(HELPERS_WAIT).exists() {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -3991,6 +3994,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }
             return report(&run, &scratch);
         }
+        let pause = tell_helpers(HELPERS_WAIT, "");
         let rules_waiting = content_rules::state()["ready"].as_bool() != Some(true);
         let early_seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let early_tab = TabId::new("native-early-close");
@@ -4038,6 +4042,13 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             );
         page::load(&typed_closed_tab, &format!("{base}/typed-closed"));
         page::close(&typed_closed_tab);
+        let started = wait(20, || pause.with_file_name("helper-started").exists());
+        let compiling = content_rules::state();
+        let _ = std::fs::remove_file(pause);
+        run.check(
+            "a cold store stays unready while the first helper is compiling",
+            started && compiling["ready"] == false && !compiling["loading"].is_null(),
+        );
         let first_load_decided = wait(5, || content_rules::loads_waiting() == 0);
         if rules_waiting {
             run.check(

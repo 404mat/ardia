@@ -2,6 +2,7 @@ pub mod extras;
 #[deny(unused_imports)]
 mod mac;
 mod scripts;
+mod selection;
 
 pub use mac::{
     attach, configure, enter_if_requested, forget_strict_passes, host_trusted, is_filtering,

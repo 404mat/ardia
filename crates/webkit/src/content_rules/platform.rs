@@ -4,6 +4,9 @@ use std::time::Instant;
 use serde_json::Value;
 use state::settled::Settled;
 
+#[cfg(test)]
+mod selection;
+
 pub fn start(data_dir: Option<&Path>, resources: Option<PathBuf>) {
     let _ = (data_dir, resources);
 }
