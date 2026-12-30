@@ -611,15 +611,7 @@ impl BrowserState {
         };
         self.active_tab(found.window_id.as_str())
             .is_some_and(|active| active.id == found.id)
-            && found.url.is_empty()
-            && found.pin.is_none()
-            && found.live.navigation.is_none()
-            && !found.live.loading
-            && !found.live.can_go_back
-            && !found.live.can_go_forward
-            && !found.live.peek
-            && self.split_of(tab).is_none()
-            && self.still_where_it_opened(tab)
+            && self.untouched_blank_tab(found)
     }
 
     pub fn fresh_tab_returns_to(&self, tab: &str, previous: &str) -> bool {
