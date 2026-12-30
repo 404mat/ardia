@@ -102,6 +102,15 @@ What stays:
   tab awake, after a restart, or if sync was turned off and on just before.
 - If an earlier left-over tab was cleaned up on only one computer, a shared tab can become two (#18731).
 
+## One visit from another device
+
+After one page arrives, the next look at history reads only that page if nothing else in history changed (`try_incremental` in
+`adapters/history/extract.rs`). Otherwise it reads all of it: after a second change or a removal, on a new day, at the limit of
+100,000 pages, when a page moves to another address, and while sync joins, rebases, recovers or retries an apply.
+
+`HistoryExtractAnchor::source` is never read on purpose: the weak reference keeps the last list's address taken, because
+`source_of` recognises a list by its address (#18483, #19317). It can go once `source_of` stops using addresses.
+
 ## A page visited at two addresses
 
 The history lists `docs`, `docs/` and `docs#part` as one entry, but each address has a record of its own in sync (#18490).

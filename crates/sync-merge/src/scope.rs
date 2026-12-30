@@ -134,6 +134,7 @@ pub struct ScopeRuntime {
     base_index: Option<OnceLock<BaseIndex>>,
     extracted: HashMap<String, (u64, u64, bool)>,
     base_writes: HashMap<String, u64>,
+    single_apply: Option<(String, String)>,
     touched: Option<(HashSet<String>, HashSet<String>)>,
     settling: parking_lot::Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     pub(crate) recovering: HashSet<String>,
@@ -313,6 +314,11 @@ impl ScopeState {
             if key.starts_with(prefix.as_str()) {
                 *count += 1;
             }
+        }
+        if let Some((prefix, _)) = &self.runtime.single_apply
+            && key.starts_with(prefix.as_str())
+        {
+            self.runtime.single_apply = None;
         }
     }
 
@@ -755,6 +761,7 @@ pub struct Extraction {
 pub struct ExtractContext<'a> {
     state: &'a ScopeState,
     overrides: Option<&'a super::apply_batches::Overrides>,
+    pub single_apply: Option<&'a str>,
     queued: std::cell::OnceCell<HashSet<String>>,
     pub now: Millis,
 }
@@ -764,6 +771,7 @@ impl<'a> ExtractContext<'a> {
         ExtractContext {
             state,
             overrides: None,
+            single_apply: None,
             queued: std::cell::OnceCell::new(),
             now,
         }
@@ -848,6 +856,9 @@ pub trait Adapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool;
+    fn accepts_single_upsert(&self) -> bool {
+        false
+    }
     fn apply_waits(&self) -> bool {
         false
     }
@@ -1229,7 +1240,17 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
         }
     }
     let first = {
-        let cx = ExtractContext::new(state, now);
+        let mut cx = ExtractContext::new(state, now);
+        if let Some((applied, key)) = &state.runtime.single_apply
+            && *applied == prefix
+            && state
+                .applying
+                .iter()
+                .flatten()
+                .all(|b| b.p != prefix || (b.l == launch.id && b.ok.is_some()))
+        {
+            cx.single_apply = Some(key);
+        }
         adapter.extract(&cx)?
     };
     let extraction = if state.applying.is_some() {
@@ -1785,7 +1806,16 @@ fn apply_adapter(
     if mine.is_empty() {
         return true;
     }
-    let view = state.visible(&prefix);
+    let single = mine.len() == 1 && adapter.accepts_single_upsert();
+    let view = if single
+        && let Some(key) = mine.first()
+        && let Some(record) = state.records.get(key)
+        && !record.v.is_null()
+    {
+        IndexMap::from([(key.clone(), record.v.clone())])
+    } else {
+        state.visible(&prefix)
+    };
     let joined_now = state.joined;
     let apply_as = state.apply_as.get_or_insert_with(IndexMap::new);
     let mode = apply_as
@@ -1857,7 +1887,7 @@ fn apply_adapter(
         return false;
     }
     if let Some(apply_as) = state.apply_as.as_mut() {
-        apply_as.insert(prefix, "joined".into());
+        apply_as.insert(prefix.clone(), "joined".into());
     }
     let mut unbased = Vec::new();
     for key in &mine {
@@ -1869,7 +1899,12 @@ fn apply_adapter(
             None => view.get(key),
         };
         match settled {
-            Some(value) => state.put_base(key, canonical(value)),
+            Some(value) => {
+                state.put_base(key, canonical(value));
+                if single && changing.contains(key) {
+                    state.runtime.single_apply = Some((prefix.clone(), key.clone()));
+                }
+            }
             None => unbased.push(key),
         }
     }

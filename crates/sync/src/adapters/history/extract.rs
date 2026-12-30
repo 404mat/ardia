@@ -17,6 +17,7 @@ use crate::adapters::AdapterMemory;
 
 #[derive(Default)]
 struct HistoryExtractAnchor {
+    source: std::sync::Weak<History>,
     state: Option<AnchorState>,
     #[cfg(test)]
     incremental_hits: usize,
@@ -129,7 +130,8 @@ fn try_incremental(
 ) -> Option<Extraction> {
     let state = cx.state();
     let writes = state.base_writes(HISTORY);
-    if state.extracted(HISTORY) != Some((prev.source, writes, true)) {
+    let (source, before, joined) = state.extracted(HISTORY)?;
+    if source != prev.source || !joined {
         return None;
     }
     if prev.day != day
@@ -140,6 +142,17 @@ fn try_incremental(
         return None;
     }
     let delta = history.changed_since(&prev.history)?;
+    if writes != before || state.applying.is_some() {
+        let [entry] = delta.changed.as_slice() else {
+            return None;
+        };
+        if !delta.removed.is_empty()
+            || before.checked_add(1) != Some(writes)
+            || cx.single_apply?.strip_prefix(HISTORY)? != entry.url
+        {
+            return None;
+        }
+    }
     if delta.changed.iter().any(|entry| {
         prev.history
             .get(&entry.url)
@@ -204,8 +217,10 @@ pub(super) fn extract_for_adapter(
 ) -> Extraction {
     let slot_key = format!("history_extract:{}", profile.as_str());
     let state = cx.state();
-    let can_anchor =
-        state.joined && state.applying.is_none() && state.rebase.is_none() && !cx.has_overrides();
+    let can_anchor = state.joined
+        && (state.applying.is_none() || cx.single_apply.is_some())
+        && state.rebase.is_none()
+        && !cx.has_overrides();
     let day = now / 86_400_000;
     let source = source_of(&history, day);
     let prev = if can_anchor {
@@ -239,6 +254,7 @@ pub(super) fn extract_for_adapter(
     }
     #[cfg(not(test))]
     let _ = used_incremental;
+    slot.source = Arc::downgrade(&history);
     slot.state = can_anchor.then_some(AnchorState {
         history,
         day,

@@ -26,6 +26,8 @@ mod delete_calls_tests;
 mod extract;
 mod merge;
 #[cfg(test)]
+mod remote_visit_tests;
+#[cfg(test)]
 mod same_page_tests;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +100,8 @@ pub struct HistoryAdapter {
     cx: CycleContext,
     profile: ProfileId,
     #[cfg(test)]
+    reference: bool,
+    #[cfg(test)]
     clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
 }
 
@@ -106,6 +110,8 @@ impl HistoryAdapter {
         Self {
             cx,
             profile,
+            #[cfg(test)]
+            reference: false,
             #[cfg(test)]
             clock: None,
         }
@@ -190,6 +196,17 @@ impl Adapter for HistoryAdapter {
         HISTORY
     }
 
+    fn accepts_single_upsert(&self) -> bool {
+        #[cfg(test)]
+        {
+            !self.reference
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
+    }
+
     fn extract_uses_base(&self) -> bool {
         true
     }
@@ -213,13 +230,11 @@ impl Adapter for HistoryAdapter {
         let state = self.cx.view.profile_view(&self.profile)?;
         let history = state.history_of(&self.profile)?.clone();
         let now = self.now();
-        Some(extract::extract_for_adapter(
-            &self.cx.memory,
-            &self.profile,
-            history,
-            now,
-            cx,
-        ))
+        let extraction =
+            extract::extract_for_adapter(&self.cx.memory, &self.profile, history, now, cx);
+        #[cfg(test)]
+        remote_visit_tests::note_extraction(cx, &extraction);
+        Some(extraction)
     }
 
     fn apply_waits(&self) -> bool {
@@ -236,9 +251,28 @@ impl Adapter for HistoryAdapter {
         if !data_engine::history_ready(&self.cx, &self.profile) {
             return false;
         }
+        #[cfg(test)]
+        remote_visit_tests::WORK.update(|n| n + visible.len());
         let state = self.cx.host.state();
         let Some(history) = state.history_of(&self.profile).cloned() else {
             return false;
+        };
+        let mut with_alias;
+        let visible = if changed.len() == 1
+            && let Some(key) = changed.first()
+            && visible.contains_key(key)
+            && let Some(old) = history.get(record_id(HISTORY, key))
+            && old.url != record_id(HISTORY, key)
+            && let alias = format!("{HISTORY}{}", old.url)
+            && !visible.contains_key(&alias)
+            && let Some(record) = records.record(&alias)
+            && !record.v.is_null()
+        {
+            with_alias = visible.clone();
+            with_alias.insert(alias, super::from_legacy(&record.v));
+            &with_alias
+        } else {
+            visible
         };
         let Some(mut plan) = plan_apply(&history, visible, changed, self.now()) else {
             return false;
