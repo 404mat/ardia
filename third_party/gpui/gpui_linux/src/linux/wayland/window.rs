@@ -105,12 +105,25 @@ struct InProgressConfigure {
     tiling: Tiling,
 }
 
+fn floating_opening_limit(
+    minimum: Size<Pixels>,
+    recommended: Option<Size<Pixels>>,
+    output: Option<(Size<DevicePixels>, f32)>,
+) -> Option<Size<Pixels>> {
+    let available = recommended.or_else(|| {
+        let (mode, scale) = output?;
+        Some(mode.to_pixels(scale).map(|side| side.floor()))
+    })?;
+    Some(available.max(&minimum))
+}
+
 impl InProgressConfigure {
     fn resolve_size(
         &mut self,
         was_maximized: bool,
         was_fullscreen_or_tiled: bool,
         inset: Pixels,
+        opening_limit: Option<Size<Pixels>>,
         normal: &mut Bounds<Pixels>,
     ) {
         if self.fullscreen || self.maximized {
@@ -119,6 +132,10 @@ impl InProgressConfigure {
         let restore_normal = was_maximized || (self.size.is_none() && was_fullscreen_or_tiled);
         self.size = if restore_normal && !self.tiling.is_tiled() {
             Some(normal.size)
+        } else if self.size.is_none() && !self.tiling.is_tiled() {
+            opening_limit
+                .map(|limit| normal.size.min(&limit))
+                .filter(|size| *size != normal.size)
         } else {
             compute_outer_size(inset, self.size, self.tiling)
         };
@@ -161,6 +178,8 @@ pub struct WaylandWindowState {
     visibility: WindowVisibility,
     tiling: Tiling,
     window_bounds: Bounds<Pixels>,
+    window_min_size: Size<Pixels>,
+    configure_bounds: Option<Size<Pixels>>,
     pub(crate) client: WaylandClientStatePtr,
     handle: AnyWindowHandle,
     active: bool,
@@ -759,6 +778,8 @@ impl WaylandWindowState {
             visibility: WindowVisibility::Visible,
             tiling: Tiling::default(),
             window_bounds: options.bounds,
+            window_min_size: options.window_min_size.unwrap_or_default(),
+            configure_bounds: None,
             in_progress_configure: None,
             resize_throttle: false,
             interactive_resize: false,
@@ -811,6 +832,22 @@ impl WaylandWindowState {
         if let Some(renderer) = &mut self.renderer {
             renderer.set_subpixel_layout(is_bgr);
         }
+    }
+
+    fn opening_output(&self) -> Option<(Size<DevicePixels>, f32)> {
+        if let Some(parent) = &self.parent {
+            let parent = parent.state.borrow();
+            if let Some((_, output)) = &parent.display {
+                return Some((output.bounds.size, parent.scale));
+            }
+        }
+        let (_, output) = self.client.sole_output()?;
+        let scale = if self.scale == 1.0 {
+            output.scale as f32
+        } else {
+            self.scale
+        };
+        Some((output.bounds.size, scale))
     }
 
     pub fn primary_output_scale(&mut self) -> i32 {
@@ -872,6 +909,56 @@ mod placement_tests {
     use super::*;
 
     #[test]
+    fn an_unsized_floating_window_fits_on_open_and_restores_that_size() {
+        let minimum = size(px(720.), px(480.));
+        for (requested, output, scale, expected) in [
+            ((900., 660.), (960, 540), 1., (900., 540.)),
+            ((900., 660.), (1920, 1080), 2., (900., 540.)),
+            ((900., 660.), (1368, 768), 1.5, (900., 512.)),
+            ((900., 660.), (1920, 1080), 1.5, (900., 660.)),
+            ((1200., 800.), (1920, 1080), 2., (960., 540.)),
+            ((800., 500.), (1920, 1080), 2., (800., 500.)),
+            ((900., 660.), (640, 450), 1., (720., 480.)),
+        ] {
+            let original = size(px(requested.0), px(requested.1));
+            let expected = size(px(expected.0), px(expected.1));
+            let mode = size(DevicePixels(output.0), DevicePixels(output.1));
+            let limit = floating_opening_limit(minimum, None, Some((mode, scale)));
+            let mut normal = Bounds::new(Point::default(), original);
+            let mut configure = InProgressConfigure {
+                size: None,
+                fullscreen: false,
+                maximized: false,
+                resizing: false,
+                visibility: WindowVisibility::Visible,
+                tiling: Tiling::default(),
+            };
+            configure.resolve_size(false, false, px(0.), limit, &mut normal);
+            assert_eq!(
+                configure.size.unwrap_or(original),
+                expected,
+                "{output:?} at {scale}"
+            );
+            assert_eq!(normal.size, expected);
+            configure.size = None;
+            configure.resolve_size(false, true, px(0.), None, &mut normal);
+            assert_eq!(configure.size, Some(expected));
+        }
+    }
+
+    #[test]
+    fn compositor_bounds_are_logical_and_include_reserved_space() {
+        let minimum = size(px(720.), px(480.));
+        let work_area = size(px(960.), px(504.));
+        let mode = size(DevicePixels(1920), DevicePixels(1080));
+        assert_eq!(
+            floating_opening_limit(minimum, Some(work_area), Some((mode, 2.))),
+            Some(work_area)
+        );
+        assert_eq!(floating_opening_limit(minimum, None, None), None);
+    }
+
+    #[test]
     fn leaving_fullscreen_or_tiling_without_a_size_restores_the_normal_frame() {
         let original = gpui::size(px(960.), px(630.));
         for constrained in [false, true] {
@@ -884,7 +971,7 @@ mod placement_tests {
                 visibility: WindowVisibility::Visible,
                 tiling: Tiling::default(),
             };
-            configure.resolve_size(false, constrained, px(8.), &mut normal);
+            configure.resolve_size(false, constrained, px(8.), None, &mut normal);
             assert_eq!(configure.size, constrained.then_some(original));
             assert_eq!(normal.size, original);
         }
@@ -912,7 +999,13 @@ mod placement_tests {
                         visibility: WindowVisibility::Visible,
                         tiling,
                     };
-                    configure.resolve_size(unmaximized, false, px(inset), &mut normal);
+                    configure.resolve_size(
+                        unmaximized,
+                        false,
+                        px(inset),
+                        Some(size(px(800.), px(500.))),
+                        &mut normal,
+                    );
                     let horizontal = 2 - (edges & 12).count_ones();
                     let vertical = 2 - (edges & 3).count_ones();
                     let outer = gpui::size(
@@ -2068,10 +2161,23 @@ impl WaylandWindowStatePtr {
                         if configure.resizing {
                             state.resize_throttle = true;
                         }
+                        let opening_limit = if !self.is_configured()
+                            && state.role.parented
+                            && configure.size.is_none()
+                        {
+                            floating_opening_limit(
+                                state.window_min_size,
+                                state.configure_bounds,
+                                state.opening_output(),
+                            )
+                        } else {
+                            None
+                        };
                         configure.resolve_size(
                             was_maximized,
                             was_fullscreen_or_tiled,
                             state.inset(),
+                            opening_limit,
                             &mut state.window_bounds,
                         );
                     }
@@ -2232,6 +2338,11 @@ impl WaylandWindowStatePtr {
                     tiling,
                 });
 
+                false
+            }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                self.state.borrow_mut().configure_bounds =
+                    (width > 0 && height > 0).then(|| size(px(width as f32), px(height as f32)));
                 false
             }
             xdg_toplevel::Event::Close => {
