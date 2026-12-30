@@ -4550,6 +4550,54 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }),
         );
         page::set_zoom(&tab, 1.0);
+
+        let site_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let site_tab = TabId::new("native-default-zoom-site");
+        let blank_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let blank_tab = TabId::new("native-default-zoom-blank");
+        let both_open = page::open(spec(&site_tab, format!("{base}/"), &site_seen)).is_some()
+            && page::open(spec(&blank_tab, "about:blank".into(), &blank_seen)).is_some();
+        let site_loaded = both_open && wait(20, titled(&site_seen, "Native test"));
+        let rendering = |tab: &TabId, zoom: f64| {
+            page::web_of(tab).is_some_and(|web| (unsafe { web.pageZoom() } - zoom).abs() < 0.001)
+        };
+        let reported_default = |seen: &Seen| {
+            any(
+                seen,
+                |event| matches!(event, WebKitEvent::Zoom(z) if (*z - 1.25).abs() < 0.001),
+            )
+        };
+        page::set_zoom(&tab, 1.5);
+        run.check(
+            "two tabs on one site can show different zooms before the default changes",
+            site_loaded && rendering(&site_tab, 1.0) && rendering(&tab, 1.5),
+        );
+        page::set_default_zoom(1.25);
+        run.check(
+            "a page on a site with a saved zoom follows and reports the new default",
+            rendering(&site_tab, 1.25) && reported_default(&site_seen),
+        );
+        run.check(
+            "a page without a host follows and reports the new default",
+            rendering(&blank_tab, 1.25) && reported_default(&blank_seen),
+        );
+        run.check(
+            "a page at its own zoom neither adopts nor reports the new default",
+            rendering(&tab, 1.5) && !reported_default(&seen),
+        );
+        let fresh_tab = TabId::new("native-default-zoom-fresh");
+        let fresh_seen: Seen = Arc::default();
+        run.check(
+            "a new tab on the same site still opens at its saved zoom",
+            page::open(spec(&fresh_tab, format!("{base}/"), &fresh_seen)).is_some()
+                && rendering(&fresh_tab, 1.5),
+        );
+        page::close(&fresh_tab);
+        page::set_default_zoom(1.0);
+        page::set_zoom(&tab, 1.0);
+        page::close(&site_tab);
+        page::close(&blank_tab);
+
         page::set_muted(&tab, true);
         page::set_muted(&tab, false);
         page::set_visible(&tab, false);
