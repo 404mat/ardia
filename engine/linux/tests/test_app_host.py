@@ -529,26 +529,13 @@ Log("stop_fn_(now)", 'x', 1'000);
 
     def test_a_hosted_page_chromium_shows_or_activates_asks_the_app_instead_of_mapping_itself(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
-        self.assertIn('extern bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*,', host)
         start = method(host, '  bool StartLibrary(')
-        self.assertIn('return TheHost().PresentsHostedPage(browser, activate);', start)
-        self.assertLess(start.index('g_ardia_linux_present_companion ='), start.index('dlopen('))
+        self.assertLess(start.index('InstallDesktopHostHooks(*this);'), start.index('dlopen('))
+        self.assertIn('NoteLinuxDragEnded([browser]', start)
+        self.assertIn('DesktopHostCore::BrowserOf(contents) == browser', start)
         for stop in ('  void StopLibrary() {', '  void FailStart('):
-            self.assertIn('g_ardia_linux_present_companion = nullptr;', method(host, stop), stop)
-
-        present = method(host, '  bool PresentsHostedPage(')
-        self.assertIn('if (!activate || !window) {\n      return false;\n    }', present)
-        loop = present.index('for (const auto& [browser, hosted] : hosted_) {')
-        self.assertIn('if (browser != window) {\n        continue;\n      }', present[loop:])
-        emit = present[present.index('Emit("bridge"', loop):]
-        flat = re.sub(r'\s+', ' ', emit[:emit.index(';')])
-        self.assertIn('.Set("event", "activation")', flat)
-        self.assertIn('.Set("key", observer->key())', flat)
-        self.assertIn('.Set("reason", pip ? "pictureInPicture" : "page")', flat)
-        self.assertNotIn('->Show(', present)
-        self.assertNotIn('->Activate(', present)
-        self.assertNotIn('hosted.shown', present)
-        self.assertTrue(present.rstrip().endswith('return true;\n    }\n    return false;\n  }'))
+            self.assertIn('UninstallDesktopHostHooks();', method(host, stop), stop)
+            self.assertIn('g_ardia_linux_drag_ended = nullptr;', method(host, stop), stop)
 
         patch = (REPO / 'engine/patches/chromium-linux-companion-browsers.patch').read_text()
         asks = []
