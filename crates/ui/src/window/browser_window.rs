@@ -5130,7 +5130,7 @@ impl BrowserWindowView {
                 .place_at(page)
                 .when_some(
                     self.new_tab_linger
-                        .over(Some(&active.id))
+                        .seen_over(&self.window_id, &active.id)
                         .and_then(|from| self.state.tab(from.as_str())),
                     |this, from| {
                         let card = gpui::hot_call!(
