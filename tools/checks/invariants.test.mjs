@@ -1115,7 +1115,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(body(metal, "drop_spares"), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
   assert.match(body(metal, "observable_drawable"), /TransactionFrame::Chrome\(_\) => None/);
   assert.match(production(read(metal)), /\(!self\.uses_chrome_surfaces\(\)\)\.then_some\(drawable\)/);
-  assert.match(body(metal, "draw"), /self\.observe_display_time\(&drawable\)/);
+  assert.match(body(metal, "draw"), /self\.observe_display_time\(drawable\)/);
   assert.match(body(metal, "draw"), /command_buffer\.addCompletedHandler\(RcBlock::as_ptr\(&self\.failed_frame_observer\)\);[\s\S]*?if transactional \{[\s\S]*?submit\(&command_buffer\);/, "every window frame reports a GPU failure, however it is presented (#10244)");
   assert.match(body(metal, "observe_display_time"), /self\.observable_drawable\(drawable\)[\s\S]*?submitted\.set\(observed\.map\([\s\S]*?if let Some\(drawable\) = observed \{\s*unsafe \{ drawable\.addPresentedHandler/);
   assert.match(present, /this\.renderer\.observable_drawable\(drawable\)[\s\S]*?frames\.watch_gesture_display\(drawable\)[\s\S]*?log\.watch\(drawable,/);
