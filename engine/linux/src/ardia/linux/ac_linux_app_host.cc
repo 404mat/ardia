@@ -2245,9 +2245,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
                               current->second.profile == profile &&
                               current->second.owner_key == key;
     if (owns_browser && from->GetTabStripModel()->count() == 1) {
-      if (!current->second.shown.empty() &&
-          !current->second.app_owned_placement) {
-        HidePage(from, current->second, true);
+      if (!current->second.shown.empty()) {
+        HidePage(from, current->second, !current->second.app_owned_placement);
       } else if (current->second.parent != 0) {
         auto wanted = keyboard_wanted_.find(current->second.parent);
         if (wanted != keyboard_wanted_.end() && wanted->second == key) {
