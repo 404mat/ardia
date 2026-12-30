@@ -2121,6 +2121,57 @@ fn desktop_layout(layout: Option<ButtonSides>) -> Option<DesktopLayout> {
 }
 
 #[gpui::test]
+fn linux_utility_buttons_follow_each_desktop_edge_in_order(cx: &mut TestAppContext) {
+    use gpui::WindowButton as B;
+    let _linux = DrawnAsLinux::on();
+    let (host, settings) = super::support::open_settings(cx);
+    let (little, _) = super::little_ardia_counts::little_ardia(cx, &host, false);
+    for (desktop, layout) in DESKTOP_LAYOUTS {
+        let _desktop = desktop_layout(layout);
+        let (left, right) = layout.unwrap_or((&[], &[B::Minimize, B::Maximize, B::Close]));
+        for (handle, first, last) in [
+            (settings.into(), "settings-back", "settings-title"),
+            (little.into(), "little-back", "little-open"),
+        ] {
+            let mut visual = VisualTestContext::from_window(handle, cx);
+            visual.update(|window, _| window.refresh());
+            visual.run_until_parked();
+            let width = visual.update(|window, _| window.viewport_size().width);
+            let start = visual.debug_bounds(first).expect(first).left();
+            let end = visual.debug_bounds(last).expect(last).right();
+            for (buttons, mut edge, limit) in [
+                (left, gpui::px(0.), start.min(width / 2.)),
+                (right, end.max(width / 2.), width),
+            ] {
+                for button in buttons {
+                    let selector = match button {
+                        B::Minimize => "caption-minimize",
+                        B::Maximize => "caption-maximize",
+                        B::Close => "caption-close",
+                    };
+                    let bounds = visual.debug_bounds(selector).expect(selector);
+                    assert!(
+                        edge <= bounds.left() && bounds.right() <= limit,
+                        "{desktop}, {first}: {selector} at {bounds:?} outside {edge:?}..{limit:?}"
+                    );
+                    edge = bounds.right();
+                }
+            }
+            for (button, selector) in [B::Minimize, B::Maximize, B::Close]
+                .into_iter()
+                .zip(CAPTIONS)
+            {
+                assert_eq!(
+                    visual.debug_bounds(selector).is_some(),
+                    left.contains(&button) || right.contains(&button),
+                    "{desktop}, {first}: {selector}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn linux_window_buttons_never_sit_on_the_page_on_any_desktop(cx: &mut TestAppContext) {
     let _linux = DrawnAsLinux::on();
     let browser = Browser::open(cx);
