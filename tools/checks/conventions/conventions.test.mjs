@@ -29,7 +29,7 @@ import {
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "./scanners.mjs";
 import { unusedScripts } from "./unusedScripts.mjs";
 
-const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "process-exit", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
+const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "process-exit", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest", "iphone-app-storage"];
 const SIZE_CAP = { js: 400, native: 600 };
 const GENERATED = new Set([".github/pdd-kit/trust-gate.mjs"]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
@@ -576,6 +576,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   const sourced = new Set([...src.matchAll(SOURCES_HELP)].map((match) => match[1]).filter((name) => helpPrinters.has(name)));
   const { stray, codeAndStrings, code, parts } = scanFile(src, lang, { codeInStrings: structural, helpPrinters: sourced, path });
   add("comments", path, stray.length);
+  if (lang === "swift" && path.startsWith("apps/ios/")) add("iphone-app-storage", path, count(code, /@(?:SwiftUI\.)?AppStorage\b/g));
   if (lang === "docker") {
     const stages = new Set(["scratch"]);
     for (const [, image, alias] of src.matchAll(/^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim)) {
@@ -911,6 +912,11 @@ if (ARGS.includes("--expired")) {
   test("PDD Kit's Verus trust reasons and proof test markers are tool-read directives", () => {
     assert.deepEqual(violationsOf("crates/hello/src/lib.rs", "// TRUSTED: the build applies it\nimpl Clone for A {}\n// TRUSTED(From<u8>): widening\nimpl From<u8> for A {}\n/// pdd_spot: one plus one is two.\nfn spot() {}\n"), {});
     assert.deepEqual(violationsOf("crates/hello/src/lib.rs", "// TRUSTED\n// trusted: lower case\n/// pdd_spotted\nfn f() {}\n"), { comments: 3 });
+  });
+  test("iOS preferences use the settings bridge even with a qualified SwiftUI attribute", () => {
+    const path = "apps/ios/App/Reader.swift";
+    assert.deepEqual(violationsOf(path, '@AppStorage("reader.step") var step = 2\n@SwiftUI.AppStorage("reader.serif") var serif = true'), { "iphone-app-storage": 2 });
+    assert.deepEqual(violationsOf(path, 'let description = "@AppStorage"'), {});
   });
   test("a Swift package manifest's tools version line is a compiler directive", () => {
     assert.deepEqual(violationsOf("packages/phone/ios/PhoneSync/Package.swift", "// swift-tools-version:6.2\nimport PackageDescription\n"), {});

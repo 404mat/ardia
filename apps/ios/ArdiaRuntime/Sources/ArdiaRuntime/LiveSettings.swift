@@ -70,6 +70,7 @@ public final class LiveSettings: SettingsServices {
   public func start() async {
     guard let client = await runtime.openedClient() else { return }
     SettingsBridge.carryTalkToMe(client.settings, defaults: .standard)
+    await SettingsBridge.carryReaderPreferences(client.settings, defaults: .standard)
     reload()
     await customLists.load()
     hooks.refreshBlocking()
