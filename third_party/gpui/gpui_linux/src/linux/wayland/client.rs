@@ -2308,11 +2308,11 @@ fn write_clipboard_through_host(
             );
         }
     }
-    let written = item
-        .text()
-        .is_some_and(|text| host.write_clipboard_text(text));
-    done(written);
-    written
+    let Some(text) = item.text() else {
+        done(false);
+        return false;
+    };
+    host.write_clipboard_text(text, done)
 }
 
 impl WaylandConnection {
@@ -5230,7 +5230,8 @@ mod tests {
             true
         }
 
-        fn write_clipboard_text(&self, text: String) -> bool {
+        fn write_clipboard_text(&self, text: String, done: Box<dyn FnOnce(bool)>) -> bool {
+            done(true);
             self.written.borrow_mut().push(text);
             true
         }

@@ -40,7 +40,9 @@ use crate::popovers::context_menu::{context_menu_cached, forget_cached_menu};
 use crate::popovers::downloads::downloads;
 use crate::popovers::prompts::close_with_downloads;
 use crate::popovers::toast::toasts;
-use crate::primitives::text_input::{Edit, InputEvent, InputStyle, SubmitKind, TextInput};
+use crate::primitives::text_input::{
+    Edit, InputEvent, InputStyle, SelectionCopied, SubmitKind, TextInput,
+};
 use crate::primitives::theme_bridge::{traffic_light_origin, tucked_traffic_lights};
 use crate::sidebar::model::{Sections, sections};
 use crate::sidebar::{floating_sidebar, tab_strip};
@@ -427,6 +429,19 @@ impl BrowserWindowView {
                 })
             }),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
+            cx.subscribe_in(
+                &panel.input,
+                window,
+                |this, _, _: &SelectionCopied, _, cx| {
+                    let page = this.page_focus_target();
+                    if this
+                        .panel
+                        .copies_page_url(page.as_ref().map(|tab| tab.url.as_str()), cx)
+                    {
+                        this.panel.note_page_url_copied();
+                    }
+                },
+            ),
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
             cx.subscribe_in(&find_input, window, Self::on_find_input),
             cx.subscribe_in(&replace_input, window, Self::on_replace_input),

@@ -173,7 +173,6 @@ pub enum PanelMsg {
     Dictate,
     SiteControls,
     RowsHovered(bool),
-    Copying,
 }
 
 #[derive(Clone, Debug)]

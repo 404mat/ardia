@@ -13,6 +13,7 @@ use crate::host::{DevToolsPanel, HostCommand, PageCommand, UtilityWindowKind};
 use crate::msg::{FindMsg, Msg, RenameTarget};
 use crate::pages::{OpenPlan, PageKind, plan_open};
 use crate::popovers::menu_items::link_text;
+use crate::primitives::text_input::copy_text;
 use crate::settings::SettingsDestination;
 use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
@@ -177,10 +178,10 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !markdown && let Some(copied) = self.panel.copy_highlighted_url(cx) {
-            if let Ok(toast) = copied {
-                self.push_toast(toast, window, cx);
-            }
+        if !markdown && let Some((text, toast)) = self.panel.highlighted_url_to_copy() {
+            copy_text(text, self, window, cx, move |view, window, cx| {
+                view.push_toast(toast(), window, cx);
+            });
             return;
         }
         let selected: Vec<&Tab> = self
@@ -191,15 +192,15 @@ impl BrowserWindowView {
             .collect();
         let peek_shown = self.state.shown_peek(self.window_id.as_str()).is_some();
         if selected.len() > 1 && !peek_shown {
-            if let Some(text) = link_text(&selected, markdown)
-                && cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
-            {
-                telemetry::counts::count("url_copies");
-                telemetry::counts::count("url_copies_of_selected_tabs");
+            if let Some(text) = link_text(&selected, markdown) {
                 let count = selected.len().to_string();
-                let message = crate::i18n::tf("Copied {count} Links", &[("count", &count)]);
-                let toast = crate::popovers::toast::copied(message, motion_clock::now_ms());
-                self.push_toast(toast, window, cx);
+                copy_text(text, self, window, cx, move |view, window, cx| {
+                    telemetry::counts::count("url_copies");
+                    telemetry::counts::count("url_copies_of_selected_tabs");
+                    let message = crate::i18n::tf("Copied {count} Links", &[("count", &count)]);
+                    let toast = crate::popovers::toast::copied(message, motion_clock::now_ms());
+                    view.push_toast(toast, window, cx);
+                });
             }
             return;
         }

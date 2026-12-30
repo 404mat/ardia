@@ -21,7 +21,9 @@ use crate::msg::{Emit, Msg};
 use crate::omnibox::enter_keys::own_ctrl_enter_command;
 use crate::omnibox::{CommandPanel, Disposition, Outcome, PanelKey, PanelMsg, PanelRequest};
 use crate::primitives::icons::Icon;
-use crate::primitives::text_input::{InputEvent, SubmitKind, TextInput};
+use crate::primitives::text_input::{
+    InputEvent, SelectionCopied, SubmitKind, TextInput, copy_text,
+};
 use crate::primitives::theme_bridge::traffic_light_origin;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
@@ -172,6 +174,19 @@ impl LittleArdiaWindowView {
                 })
             }),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
+            cx.subscribe_in(
+                &panel.input,
+                window,
+                |this, _, _: &SelectionCopied, _, cx| {
+                    let page = this.state.active_tab(this.window_id.as_str());
+                    if this
+                        .panel
+                        .copies_page_url(page.map(|tab| tab.url.as_str()), cx)
+                    {
+                        this.panel.note_page_url_copied();
+                    }
+                },
+            ),
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
             cx.subscribe_in(&little_find.input, window, Self::on_find_input),
             cx.subscribe_in(&little_find.replace, window, Self::on_replace_input),
@@ -706,16 +721,6 @@ impl LittleArdiaWindowView {
                 ctrl,
             }) => self.panel.enter(meta, alt, shift, ctrl, &engine, cx),
             PanelMsg::Go => self.panel.submit(Disposition::Current, &engine, cx),
-            PanelMsg::Copying => {
-                let page = state.active_tab(self.window_id.as_str());
-                if self
-                    .panel
-                    .copies_page_url(page.map(|tab| tab.url.as_str()), cx)
-                {
-                    self.panel.note_page_url_copied();
-                }
-                Outcome::Stay
-            }
             PanelMsg::AddMenu(_)
             | PanelMsg::SwitchTo(_)
             | PanelMsg::OpenFile
@@ -783,7 +788,7 @@ impl LittleArdiaWindowView {
             }
             Msg::NativeMenuClosed => cx.notify(),
             Msg::Command(id) => self.run_command(&id, window, cx),
-            Msg::CopyTabUrl { tab, markdown } => self.copy_tab_url(&tab, markdown, cx),
+            Msg::CopyTabUrl { tab, markdown } => self.copy_tab_url(&tab, markdown, window, cx),
             Msg::Find(find) | Msg::FindIn(_, find) => self.find(find, window, cx),
             Msg::Site(msg) => self.site_msg(msg, window, cx),
             Msg::Navigate { tab, input } => {
@@ -878,26 +883,26 @@ impl LittleArdiaWindowView {
                     self.use_selection_for_find(tab, window, cx);
                 }
             }
-            "littleArdia:copyLink" => self.copy_link(cx),
+            "littleArdia:copyLink" => self.copy_url(true, window, cx),
             "littleArdia:profileMenu" => {}
             "std:quit:"
             | "std:undo:"
             | "std:redo:"
             | "searchWithLittleArdia"
             | "toggleKeepOnTop" => self.host.run_app_command(self.window_id.clone(), id),
-            "copyUrl" => match self.panel.copy_highlighted_url(cx) {
-                Some(Ok(toast)) => {
-                    telemetry::counts::count("little_ardia_url_copies");
-                    self.host.dispatch(Action::PushToast {
-                        window: self.window_id.clone(),
-                        toast,
+            "copyUrl" => {
+                if let Some((text, toast)) = self.panel.highlighted_url_to_copy() {
+                    copy_text(text, self, window, cx, move |view, _, _| {
+                        telemetry::counts::count("little_ardia_url_copies");
+                        view.host.dispatch(Action::PushToast {
+                            window: view.window_id.clone(),
+                            toast: toast(),
+                        });
                     });
+                } else {
+                    self.copy_url(false, window, cx);
                 }
-                Some(Err(_)) => {}
-                None => {
-                    self.copy_url(cx);
-                }
-            },
+            }
             "reload" | "forceReload" => {
                 if let Some(tab) = tab {
                     self.host

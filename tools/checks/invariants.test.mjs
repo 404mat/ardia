@@ -4754,7 +4754,7 @@ function sharedSeatDeviceBreaks(source) {
       write.indexOf("return write_clipboard_through_host(") < write.indexOf("self.write_to_data_device(item)") &&
       write.indexOf("self.write_to_data_device(item)") < write.indexOf(".set_selection("),
     "the host gets the PNG together with any text before the text-only fallback":
-      /fn write_clipboard_through_host.*?ClipboardEntry::Image.*?ImageFormat::Png.*?return host\.write_clipboard_image\( ?image\.format\.mime_type\(\), &image\.bytes, item\.text\(\), done,? ?\);.*?host\.write_clipboard_text\(text\)/.test(code),
+      /fn write_clipboard_through_host.*?ClipboardEntry::Image.*?ImageFormat::Png.*?return host\.write_clipboard_image\( ?image\.format\.mime_type\(\), &image\.bytes, item\.text\(\), done,? ?\);.*?host\.write_clipboard_text\(text, done\)/.test(code),
   };
   return Object.entries(rules).filter(([, kept]) => !kept).map(([rule]) => rule);
 }
@@ -4782,7 +4782,7 @@ test("GPUI on Chromium's shared Wayland display leaves the seat one data device,
 function unheardCopies(source) {
   const code = maskLiterals(production(source));
   const fns = braceSpans(code, /\bfn\s+(\w+)\b/g);
-  return [...code.matchAll(/(?<=[;{}]\s*)\bcx\s*\.write_to_clipboard\(/g)].flatMap(({ index }) => {
+  return [...code.matchAll(/\bcx\s*\.write_to_clipboard\(/g)].flatMap(({ index }) => {
     const name = innermost(fns, index)?.name;
     const claims = /\bdelete_selection\(|\btoast::copied\(|\btoast_copied_url\(|\bcopied_link_message\(|\.copied = Some\(/;
     return name && claims.test(functionBody(code, name) ?? "") ? [name] : [];
@@ -4791,17 +4791,18 @@ function unheardCopies(source) {
 
 test("nothing deletes text or says Copied without asking whether the clipboard took it (#17359)", () => {
   const offenders = [ui, app].flatMap(rust).flatMap((path) => unheardCopies(read(path)).map((name) => `${path}::${name}`));
-  assert.deepEqual(offenders, [], "another app can hold the clipboard: write_to_clipboard says whether the text is there");
+  assert.deepEqual(offenders, [], "use the clipboard completion before deleting text or claiming success (#17391)");
   const input = production(read(`${ui}/primitives/text_input.rs`));
-  assert.match(functionBody(input, "cut"), /^\{\s*if self\.copy_selection\(cx\) \{\s*self\.delete_selection\(cx\);\s*\}\s*\}$/);
-  assert.match(functionBody(input, "copy_selection"), /let copied = cx\.write_to_clipboard\([^]*\bcopied\s*\}/);
+  assert.match(functionBody(input, "cut"), /^\{\s*self\.copy_selection\(true, window, cx\);\s*\}$/);
+  assert.match(functionBody(input, "copy_selection"), /copy_text\(selected,[^]*input\.text_revision != revision[^]*input\.selection != selection[^]*return;[^]*input\.delete_selection\(cx\)/);
+  assert.match(functionBody(input, "copy_text"), /cx\.write_to_clipboard_with_result\([^]*Ok\(Some\(true\)\) => copied\([^]*if let Ok\(true\) = answer\.await/);
   const native = read("third_party/gpui/gpui_windows/src/clipboard.rs").split("mod native_tests {")[1] ?? "";
   const tests = native.match(/#\[test\]/g) ?? [];
   assert.ok(tests.length > 0);
   assert.equal((native.match(/#\[test\]\s*#\[ignore = /g) ?? []).length, tests.length, "a test that writes the real clipboard wipes what the person copied");
   assert.deepEqual(unheardCopies("fn cut(cx: &mut App) { let text = text(); cx.write_to_clipboard(text); self.delete_selection(cx); }"), ["cut"]);
   assert.deepEqual(unheardCopies("fn copy(cx: &mut App) {\n    cx.write_to_clipboard(text);\n    show(toast::copied(message, now));\n}"), ["copy"]);
-  assert.deepEqual(unheardCopies("fn copy(cx: &mut App) { if !cx.write_to_clipboard(text) { return; } show(toast::copied(message, now)); }"), []);
+  assert.deepEqual(unheardCopies("fn copy(cx: &mut App) { if !cx.write_to_clipboard(text) { return; } show(toast::copied(message, now)); }"), ["copy"]);
 });
 
 test("the shared seat device rule rejects every guard it targets when that guard is reverted", () => {

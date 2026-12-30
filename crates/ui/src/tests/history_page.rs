@@ -364,6 +364,13 @@ fn copying_a_download_link_from_its_menu_is_counted_as_uncleaned(cx: &mut TestAp
     browser.new_tab(cx, "ardia://downloads");
     browser.redraw(cx);
     let _ = telemetry::counts::take(on.as_ref());
+    let refuse = cx.defer_next_clipboard_write();
+    browser.host.set_menu_pick(Some(Some("copy".to_owned())));
+    browser.click(cx, "download-more-d4");
+    cx.run_until_parked();
+    refuse(false);
+    cx.run_until_parked();
+    assert!(!telemetry::counts::take(on.as_ref()).contains_key("url_copies_uncleaned"));
     browser.host.set_menu_pick(Some(Some("copy".to_owned())));
     browser.click(cx, "download-more-d4");
     cx.run_until_parked();
