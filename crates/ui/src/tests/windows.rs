@@ -2496,6 +2496,42 @@ fn opened_kind<V: 'static>(w: &mut Win<'_, V>) -> gpui::WindowKind {
     VisualTestContext::from_window(w.handle.into(), w.cx).window_kind()
 }
 
+#[test]
+fn little_ardia_only_needs_a_wayland_parent_for_tiling_or_a_child_popup() {
+    use crate::window::{client_frame::run_on_desktop, little_ardia_kind_on};
+    use gpui::WindowKind::{Floating, Normal};
+    use state::shortcuts::Platform::Linux;
+
+    for (desktop, expected) in [
+        ("GNOME", Normal),
+        ("ubuntu:GNOME", Normal),
+        ("KDE", Normal),
+        ("Hyprland", Floating),
+        ("sway:wlroots", Floating),
+        ("Regolith:GNOME", Floating),
+        ("", Normal),
+    ] {
+        run_on_desktop(desktop);
+        assert_eq!(
+            little_ardia_kind_on(Linux, true, false),
+            expected,
+            "{desktop}"
+        );
+        assert_eq!(
+            little_ardia_kind_on(Linux, false, false),
+            Normal,
+            "{desktop}"
+        );
+        for wayland in [false, true] {
+            assert_eq!(
+                little_ardia_kind_on(Linux, wayland, true),
+                Floating,
+                "{desktop}"
+            );
+        }
+    }
+}
+
 #[gpui::test]
 fn settings_import_and_alerts_float_over_the_browser_on_linux_while_little_ardia_stays_regular(
     cx: &mut TestAppContext,
