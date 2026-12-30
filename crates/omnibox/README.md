@@ -2,6 +2,10 @@
 
 Shared address bar logic for the desktop app and the phones: URL parsing and safety, search engines, bangs and suggestion ranking.
 
+## Suggestions
+
+- `count_words` counts repeats of the first 8 different words only and keeps later words one by one. That is on purpose: a page or command must match every word to score, so few still match after 8, and counting every word with a map made long texts without repeats 30% slower (#19341).
+
 ## Local read cache
 
 `local_store::LocalStore` keeps a profile's history and bookmarks (address, title, visit and typed counts, last visit, bookmark flag, favicon address) in `omnibox-cache.sqlite`, so suggestions can be answered before Chromium starts. It holds no page text. The phone apps don't use it: they already keep their history in `mobile-store`.
