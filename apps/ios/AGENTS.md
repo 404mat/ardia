@@ -266,7 +266,10 @@ UI
 - On every screen, `PageSideInsets` keeps the web view's scroll view on `.always` so UIKit folds both side safe
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar
-  or Duo toolbar exactly once, and `contentInset.bottom` stays `0` so keyboard insets are never clipped or offset.
+  or Duo toolbar exactly once. `obscuredContentInsets` doesn't extend how far a page scrolls, so
+  `contentInset.bottom` adds the open bar's room (`endRoom`) less what UIKit already adds for the home indicator or
+  the keyboard. `endRoom` stays the same when the bar folds: the bar opens at the end of a page, and an end that
+  moved with it could fold it again.
   The exception is a page moving to or from Tabs, or during a bar swipe (`heldInsets`): its safe area shrinks as its
   top moves down the screen, and following it scrolls the page, so the insets stay fixed on `.never` until the page is
   at rest (#13310, #14014). In landscape nothing is held: there is no top band to lose, and the sides need `.always`.

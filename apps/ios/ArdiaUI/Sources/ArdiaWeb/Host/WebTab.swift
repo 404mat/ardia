@@ -34,6 +34,7 @@ public final class WebTab: NSObject {
   private var pendingURL: URL?
   private var insets = UIEdgeInsets.zero
   private var heldInsets: UIEdgeInsets?
+  private var endRoom: CGFloat = 0
   private var steadyOffsetY: CGFloat?
   private var applyingInsets = false
   private var pendingState: Data?
@@ -614,7 +615,8 @@ public final class WebTab: NSObject {
     }
   }
 
-  func setInsets(top: CGFloat, bottom: CGFloat, held: UIEdgeInsets? = nil) {
+  func setInsets(top: CGFloat, bottom: CGFloat, endRoom: CGFloat? = nil, held: UIEdgeInsets? = nil) {
+    self.endRoom = endRoom ?? bottom
     heldInsets = held.flatMap { PageSideInsets(safeArea: $0).laysOutInsideSides ? nil : $0 }
     let wanted = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
     let previousTop = insets.top
@@ -641,10 +643,12 @@ public final class WebTab: NSObject {
     let adjustment = heldInsets == nil ? sides.adjustment : .never
     let changesAdjustment = scroll.contentInsetAdjustmentBehavior != adjustment
     let offset = scroll.contentOffset
+    let previousEnd = Self.endOffsetY(of: scroll)
     if changesAdjustment { scroll.contentInsetAdjustmentBehavior = adjustment }
     let previousContentInsetTop = scroll.contentInset.top
-    let contentInset = heldInsets.map { UIEdgeInsets(top: wanted.top, left: $0.left, bottom: $0.bottom, right: $0.right) }
-      ?? sides.contentInset(top: wanted.top)
+    let systemBottom = scroll.adjustedContentInset.bottom - scroll.contentInset.bottom
+    let contentInset = heldInsets.map { UIEdgeInsets(top: wanted.top, left: $0.left, bottom: max($0.bottom, endRoom), right: $0.right) }
+      ?? sides.contentInset(top: wanted.top, endRoom: endRoom, systemBottom: systemBottom)
     let indicatorTop = sides.indicatorTop(wanted: wanted.top)
     let wasAtTop = scroll.contentOffset.y <= -previousTop + 1
     if scroll.contentInset != contentInset {
@@ -665,10 +669,22 @@ public final class WebTab: NSObject {
       interacting: Self.interacting(with: scroll)
     ) {
       scroll.contentOffset.y = restored
+    } else if heldInsets == nil, let end = PageSideInsets.followedEndY(
+      current: scroll.contentOffset.y,
+      top: wanted.top,
+      previousEnd: previousEnd,
+      newEnd: Self.endOffsetY(of: scroll),
+      interacting: Self.interacting(with: scroll)
+    ) {
+      scroll.contentOffset.y = end
     }
     if abs(scroll.adjustedContentInset.top - wanted.top) <= 0.5 {
       steadyOffsetY = scroll.contentOffset.y
     }
+  }
+
+  private static func endOffsetY(of scroll: UIScrollView) -> CGFloat {
+    scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
   }
 
   public func expandBar() {
