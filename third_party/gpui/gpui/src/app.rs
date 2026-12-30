@@ -3521,6 +3521,11 @@ impl App {
         self.platform.on_session_end(Box::new(callback));
     }
 
+    #[expect(missing_docs)]
+    pub fn on_screen_lock(&self, callback: impl FnMut() + 'static) {
+        self.platform.on_screen_lock(Box::new(callback));
+    }
+
     /// Register a callback to be invoked when the application is about to restart.
     ///
     /// These callbacks are called before any `on_app_quit` callbacks.

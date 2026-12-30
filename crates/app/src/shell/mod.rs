@@ -481,7 +481,8 @@ pub fn install(
     crate::profiling::observe_keys(cx);
     crate::pip_activation::install(&coordinator);
     crate::system_contrast::install(cx, &coordinator);
-    crate::screen_lock::install(&coordinator);
+    crate::control_signals::install(cx);
+    crate::screen_lock::install(cx, &coordinator);
     crate::link_activation::install(&coordinator);
     crate::little_handoff::install(&coordinator);
     crate::updater::start_for(&coordinator);

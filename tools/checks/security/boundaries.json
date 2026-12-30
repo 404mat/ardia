@@ -79,6 +79,17 @@
       "detected": false
     },
     {
+      "id": "native:windows-system-signals",
+      "source": "native",
+      "guard": "The platform window subscribes to its own Windows session. Only WTS_SESSION_LOCK signals a screen lock. Suspend and automatic resume reach separate callbacks. Idle events report the configured threshold without exposing input or session identifiers.",
+      "checks": [
+        "third_party/gpui/gpui_windows/src/platform.rs#the_platform_distinguishes_screen_lock_from_suspend_and_resume",
+        "crates/app/src/control_signals/platform.rs#windows_idle_crosses_the_threshold_once_even_when_ticks_wrap",
+        "crates/app/src/control_signals.rs#an_unavailable_input_sample_never_changes_idle_state"
+      ],
+      "detected": false
+    },
+    {
       "id": "native:ui-response-diagnostics",
       "source": "native",
       "guard": "Native GPUI input and display callbacks produce only fixed activity, control, window and source categories, code line numbers, counts and timings. No event text, control labels, page content, positions or identifiers. Private browser windows count only under the fixed category private (spec/privacy.md: a private window adds to counts, never a URL or a title), and windows the store doesn't know stay unreported. Require the same sharing period to report an outcome. The local reporting CLI independently validates categories and numbers before printing.",
