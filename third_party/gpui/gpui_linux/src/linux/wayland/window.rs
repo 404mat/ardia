@@ -1646,6 +1646,15 @@ impl WaylandWindow {
 }
 
 impl WaylandWindowStatePtr {
+    pub(crate) fn trim_memory(&self) {
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            let visibility = state.visibility;
+            if let Some(renderer) = state.renderer.as_mut() {
+                renderer.trim_memory(visibility);
+            }
+        }
+    }
+
     pub(crate) fn begin_window_move(&self, press: Option<u32>) {
         let state = self.state.borrow();
         let serial =

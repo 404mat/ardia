@@ -832,6 +832,14 @@ impl X11Client {
         Ok(())
     }
 
+    pub(crate) fn trim_memory(&self) {
+        if let Ok(state) = self.0.try_borrow() {
+            for window in state.windows.values() {
+                window.trim_memory();
+            }
+        }
+    }
+
     pub(crate) fn has_windows(&self) -> bool {
         !self.0.borrow().windows.is_empty()
     }

@@ -1214,6 +1214,12 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().active_window()
     }
 
+    fn trim_memory(&self) {
+        if let Ok(connection) = self.connection.try_borrow() {
+            connection.trim_memory();
+        }
+    }
+
     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
         self.connection.borrow().window_stack()
     }

@@ -1178,6 +1178,15 @@ impl X11Window {
 }
 
 impl X11WindowStatePtr {
+    pub(crate) fn trim_memory(&self) {
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            let visibility = state.visibility;
+            if let Some(renderer) = state.renderer.as_mut() {
+                renderer.trim_memory(visibility);
+            }
+        }
+    }
+
     pub(crate) fn begin_window_move(&self) {
         if crate::fast::x11_window_move::started(self) {
             return;
