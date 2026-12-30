@@ -268,7 +268,7 @@ impl Shell {
                             if scrolled && !is_scroll {
                                 let drawn = handle.update(cx, |_, window, cx| {
                                     window.refresh();
-                                    window.draw(cx).clear(cx);
+                                    window.draw(cx);
                                 });
                                 if drawn.is_err() {
                                     return;

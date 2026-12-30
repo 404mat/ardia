@@ -4160,7 +4160,7 @@ mod tests {
             let steps = cx
                 .update(|cx| {
                     cx.update_window(window.into(), |_, window, cx| {
-                        window.draw(cx).clear(cx);
+                        window.draw(cx);
                         window.native_view_input_steps_for_test()
                     })
                 })
@@ -4569,8 +4569,8 @@ mod hole_tests {
         let mut renderer = WgpuHeadlessRenderer::new().expect("the hole test needs WGPU");
         window
             .update(cx, |_, window, cx| {
-                window.draw(cx).clear(cx);
-                window.draw(cx).clear(cx);
+                window.draw(cx);
+                window.draw(cx);
                 let scene = window.painted_scene();
                 let scale = window.scale_factor();
                 renderer.set_native_view_holes(holes.then(|| NativeViewHoles {
@@ -4723,8 +4723,8 @@ mod hole_tests {
             });
             window
                 .update(cx, |_, window, cx| {
-                    window.draw(cx).clear(cx);
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
+                    window.draw(cx);
                     let case = format!(
                         "rounds_hole {rounds_hole}, scroll-through catcher {scroll_through_catcher}"
                     );

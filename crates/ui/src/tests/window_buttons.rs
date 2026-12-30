@@ -1307,7 +1307,7 @@ fn windows_without_a_frame_never_ask_the_desktop_for_one(cx: &mut TestAppContext
 fn outer_corners(window: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> [f32; 4] {
     VisualTestContext::from_window(window, cx).update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let r = window.rendered_scene().client_corner_radii;
         [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(|r| r.0 / scale)
@@ -1562,7 +1562,7 @@ fn assert_centered_light_marks(
         visual.run_until_parked();
         let hovered_sprites: Vec<_> = visual.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let dpi = window.scale_factor();
             let left = f32::from(circle.left()) * dpi - 0.5;
             let right = f32::from(circle.right()) * dpi + 0.5;
@@ -1626,7 +1626,7 @@ fn assert_centered_light_marks(
     visual.run_until_parked();
     let unhovered_visible: usize = visual.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let dpi = window.scale_factor();
         circles
             .iter()

@@ -216,11 +216,13 @@ test("a Windows window the app dropped reports no hover, exit, popup input or hi
 
 test("every app update asks again for a frame a window still owes, so scrolls and pinches wake a window whose request was lost (#12020)", () => {
   const app = "third_party/gpui/gpui/src/app.rs";
-  const flush = rustFns(withoutComments(read(app))).find((fn) => fn.name === "flush_effects")?.body ?? "";
+  const fns = rustFns(withoutComments(read(app)));
+  const body = (name) => fns.find((fn) => fn.name === name)?.body ?? "";
+  assert.match(body("flush_effects"), /\.run_effects\(\);/, `${app}: flush_effects runs run_effects`);
   assert.match(
-    flush,
+    body("run_effects"),
     /if window\.invalidator\.is_dirty\(\)\s*\|\| window\.needs_present\.get\(\)\s*\|\| !window\.next_frame_callbacks\.borrow\(\)\.is_empty\(\)\s*\{\s*window\.platform_window\.schedule_frame\(\);/,
-    `${app}: flush_effects schedules a frame for every window that is dirty, holds an unshown frame or has next-frame callbacks`,
+    `${app}: run_effects schedules a frame for every window that is dirty, holds an unshown frame or has next-frame callbacks`,
   );
 });
 

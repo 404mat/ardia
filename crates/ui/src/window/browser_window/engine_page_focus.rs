@@ -73,7 +73,7 @@ mod tests {
         let visual = cx.add_empty_window();
         for dirty in 0..4 {
             visual.update(|window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let restored = Rc::new(Cell::new(false));
                 let signal = Rc::clone(&restored);
                 if dirty & 1 != 0 {
@@ -85,7 +85,7 @@ mod tests {
                 assert!(first.next_frame_callbacks > 0);
                 assert!(!restored.get());
                 if first.dirty {
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                 }
                 if dirty & 2 != 0 {
                     window.request_redraw();

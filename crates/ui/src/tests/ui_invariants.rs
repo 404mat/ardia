@@ -1137,7 +1137,7 @@ fn omnibox_tab_to_search_hint_stays_visible_beside_remove_button(cx: &mut TestAp
         let _ = crate::primitives::fade_label::take_painted_labels();
         cx.in_window(window, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         crate::primitives::fade_label::take_painted_labels()
             .into_iter()

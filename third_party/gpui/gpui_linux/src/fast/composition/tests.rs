@@ -33,7 +33,7 @@ fn composition_whole_scene_matches_combined_window_pixels(cx: &mut gpui::TestApp
     let mut renderer = WgpuHeadlessRenderer::new().expect("composition regression requires WGPU");
     window
         .update(cx, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scene = window.painted_scene();
             assert!(
                 !scene.layers.frames.is_empty(),
