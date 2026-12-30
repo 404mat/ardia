@@ -450,6 +450,7 @@ a Windows build needs.
 | `chromium-pip-user-agent-ignores-page-opt-out.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-widevine-without-cdm.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-angle-metal-shader-cache.patch` | left out (`mac`) | Mac only | Adds ANGLE Metal shader data to the macOS framework bundle |
+| `chromium-angle-metal-bounded-render-pass.patch` | left out (`mac`) | Mac only | Limits the commands ANGLE's Metal backend queues for one render pass; Windows draws WebGL through Direct3D |
 | `chromium-ungoogled-disable-default-extensions.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-ungoogled-disable-missing-key-warning.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-ungoogled-mime-util-ymp.patch` | applies | OS-neutral | Shared; nothing more |

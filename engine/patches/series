@@ -129,6 +129,7 @@ chromium chromium-media-session-main-frame-handler.patch
 chromium chromium-pip-user-agent-ignores-page-opt-out.patch
 chromium chromium-widevine-without-cdm.patch
 chromium chromium-angle-metal-shader-cache.patch mac
+chromium chromium-angle-metal-bounded-render-pass.patch mac
 chromium chromium-ungoogled-disable-default-extensions.patch
 chromium chromium-ungoogled-disable-missing-key-warning.patch
 chromium chromium-ungoogled-mime-util-ymp.patch

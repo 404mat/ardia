@@ -5,6 +5,7 @@
     "chromium-active-web-contents-without-active-tab.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Missing active tab check"},
     "chromium-adaptive-dark-web-content.patch": {"class": "permanent-core", "area": "tabs-and-session", "why": "Adaptive Dark Mode"},
     "chromium-agent-tab-interceptors.patch": {"class": "permanent-core", "area": "automation", "why": "Dialogs and file choosers in agent tabs"},
+    "chromium-angle-metal-bounded-render-pass.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "ANGLE queues one Metal render pass's commands without a limit"},
     "chromium-angle-metal-shader-cache.patch": {"class": "upstream-candidate", "upstream": "helium", "why": "The prebuilt Metal shader cache is dropped from the bundle"},
     "chromium-apple-passwords-host-skipped.patch": {"class": "permanent-core", "area": "extensions", "why": "Skips a helper that macOS would kill"},
     "chromium-ardia-container-partitions.patch": {"class": "permanent-core", "area": "containers", "why": "Tab containers"},
