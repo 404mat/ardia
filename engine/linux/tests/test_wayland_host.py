@@ -515,6 +515,21 @@ int main() {
         self.assertRegex(failed, r'PlacePage\(page_xid, hosted\.parent, hosted\.place, browser,')
         self.assertRegex(failed, r'if \(!restored\) \{\s*HidePage\(browser, hosted, false\);\s*\} else if \(IsRunningOnWayland\(\)\) \{\s*ApplyPlacement\(browser, hosted, hosted\.parent\);\s*\}')
 
+    def test_a_delayed_focus_can_only_reach_the_shown_page_with_the_keyboard(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        calls = (DESKTOP / 'ac_desktop_tab_calls.cc').read_text()
+        fixture = (ROOT / 'tests/fixtures/wayland_page_focus.cc').read_text()
+        for name, source, signature in (
+                ('FOCUS_TAB', host, 'void FocusTab('),
+                ('NOTE_FOCUS', host, 'void NoteRequestedPageFocus('),
+                ('DISPATCH_FOCUS', calls, 'if (method == "focus")')):
+            self.assertEqual(fixture.count(name), 1)
+            fixture = fixture.replace(name, inline_body(source, signature) + '\n  }')
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / 'wayland_page_focus.cc'
+            path.write_text(fixture)
+            self.assertEqual(compile_and_run(self, 'wayland-page-focus', [path]), 'ok\n')
+
     def test_a_page_focused_before_its_first_show_gets_the_keyboard_once_shown(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         keyboard = host[host.index('bool SetNativeKeyboard('):]

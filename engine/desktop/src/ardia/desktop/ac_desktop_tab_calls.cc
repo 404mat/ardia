@@ -456,7 +456,6 @@ bool DispatchDesktopTabCall(content::WebContents* contents,
       return false;
     }
     hooks.focus.Run(contents);
-    contents->Focus();
     ReplyOk(reply);
     return true;
   }

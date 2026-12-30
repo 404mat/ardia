@@ -955,7 +955,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     Browser* browser = contents ? BrowserOf(contents) : nullptr;
     auto hosted = browser ? hosted_.find(browser) : hosted_.end();
     if (hosted == hosted_.end() || hosted->second.shown != key ||
-        hosted->second.focus_generation != focus_generation) {
+        hosted->second.focus_generation != focus_generation ||
+        !WaylandPageHasKeyboardFocus(browser)) {
       return;
     }
     NotePage(WaylandPageSurfaceOf(browser), false);
@@ -3074,19 +3075,23 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void FocusTab(content::WebContents* contents) {
     Browser* browser = BrowserOf(contents);
-    const uint32_t page_xid = X11WindowOf(browser);
     if (IsRunningOnWayland()) {
       auto hosted = browser ? hosted_.find(browser) : hosted_.end();
-      if (hosted != hosted_.end() && !hosted->second.shown.empty()) {
-        ui_task_runner_->PostTask(
-            FROM_HERE,
-            base::BindOnce(&LinuxAppHost::NoteRequestedPageFocus,
-                           weak_factory_.GetWeakPtr(), hosted->second.shown,
-                           hosted->second.focus_generation));
+      if (hosted == hosted_.end() || hosted->second.shown.empty() ||
+          FindTab(hosted->second.shown) != contents ||
+          !WaylandPageHasKeyboardFocus(browser)) {
+        return;
       }
-    } else if (page_xid != 0 && !BackgroundInstance()) {
+      ui_task_runner_->PostTask(
+          FROM_HERE,
+          base::BindOnce(&LinuxAppHost::NoteRequestedPageFocus,
+                         weak_factory_.GetWeakPtr(), hosted->second.shown,
+                         hosted->second.focus_generation));
+    } else if (const uint32_t page_xid = X11WindowOf(browser);
+               page_xid != 0 && !BackgroundInstance()) {
       FocusX11PageWindow(page_xid);
     }
+    contents->Focus();
   }
 
   void NativeViewOp(content::WebContents* contents,
