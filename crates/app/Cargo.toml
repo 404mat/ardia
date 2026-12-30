@@ -92,6 +92,7 @@ hot-reload = ["gpui/hot-reload"]
 dev-dylib = ["dep:dev-dylib", "ui/dev-dylib"]
 
 [dev-dependencies]
+syn = { version = "2", default-features = false, features = ["full", "parsing", "visit", "clone-impls"] }
 telemetry = { workspace = true, features = ["test-hooks"] }
 platform = { workspace = true, features = ["test-hooks"] }
 import-readers = { workspace = true, features = ["test-hooks"] }
