@@ -2037,17 +2037,14 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             !services::page_loading(&tab)
                 && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
         };
-        let arrives = |path: &str, go: &dyn Fn()| {
-            let before = page::document_count(&tab);
-            go();
-            wait(60, || {
-                page::document_count(&tab) > before && settled_on(path)
-            })
+        let arrives = |path: &str, before| {
+            wait(60, || page::document_count(&tab) > before) && wait(60, || settled_on(path))
         };
-        let ready = opened
-            && window.is_some()
-            && wait(60, || settled_on(first))
-            && arrives(second, &|| page::load(&tab, &format!("{base}{second}")));
+        let ready = opened && window.is_some() && wait(60, || settled_on(first)) && {
+            let before = page::document_count(&tab);
+            page::load(&tab, &format!("{base}{second}"));
+            arrives(second, before)
+        };
         let steps: [(&str, bool, StepBy); 6] = [
             ("Back", false, |tab, _| page::go_back(tab)),
             ("Forward", true, |tab, _| page::go_forward(tab)),
@@ -2070,12 +2067,19 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let web = page::web_of(&tab).expect("an open page");
             let target = history_entry(&web, if forward { 1 } else { -1 });
             page::forget_lost_step_waits_for_test();
-            lose_kept_pages_at_the_next_decision();
-            let came = placed && arrives(path, &|| step(&tab, &web));
-            let lost = page::saw_lost_step_for_test();
+            let before = page::document_count(&tab);
+            page::hold_lost_step_waits_for_test();
+            if placed {
+                lose_kept_pages_at_the_next_decision();
+                step(&tab, &web);
+            }
+            let lost = placed
+                && wait(60, page::saw_lost_step_for_test)
+                && page::document_count(&tab) == before;
+            page::end_lost_step_waits_for_test();
+            let came = lost && arrives(path, before);
             let entry = history_entry(&web, 0);
             placed = came
-                && lost
                 && target.is_some()
                 && entry.as_ref().map(Retained::as_ptr) == target.as_ref().map(Retained::as_ptr);
             if !placed {
