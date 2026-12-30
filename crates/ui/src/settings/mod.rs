@@ -1661,8 +1661,7 @@ impl SettingsWindowView {
                     window.focus(&back, cx);
                 }
                 self.menu_return = None;
-                self.recording = None;
-                self.interceptor = None;
+                self.stop_recording(cx);
                 cx.notify();
             }
             _ => {}
@@ -1706,6 +1705,7 @@ impl SettingsWindowView {
 
     fn record(&mut self, id: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         self.recording = id.clone();
+        self.key_searching = false;
         let own = window.window_handle().window_id();
         self.interceptor = id.map(|id| {
             let view = cx.weak_entity();

@@ -1377,6 +1377,42 @@ fn settings_slash_leaves_both_shortcut_capture_modes_in_charge(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn recording_a_shortcut_ends_search_by_keys(cx: &mut TestAppContext) {
+    for (keys, expected) in [("escape", "⌘T"), ("cmd-shift-y", "⇧⌘Y")] {
+        let mut s = Win::settings_on(cx, "settings-pane:Shortcuts");
+        s.replace_field("shortcuts-search", "new tab");
+        s.click("shortcuts-key-search");
+        assert!(s.read(|v| v.key_searching));
+
+        s.click("shortcut:newTab");
+        assert!(s.read(|v| v.recording().is_some() && !v.key_searching));
+
+        s.keys(keys);
+        assert!(s.read(|v| v.recording().is_none() && !v.key_searching));
+        assert_eq!(
+            s.primary_shortcut("newTab"),
+            Shortcut::parse_glyphs(expected)
+        );
+        s.replace_field("shortcuts-search", "new window");
+        assert!(s.read(|v| v.shortcut_query == "new window"));
+    }
+}
+
+#[gpui::test]
+fn closing_the_shortcut_filter_ends_search_by_keys(cx: &mut TestAppContext) {
+    let mut s = Win::settings_on(cx, "settings-pane:Shortcuts");
+    s.click("shortcuts-key-search");
+    s.click("popup:shortcutFilter");
+    assert!(s.read(|v| v.key_searching));
+
+    s.click("popup-item:shortcutFilter:0");
+    assert!(!s.has("popup-menu:shortcutFilter"));
+    assert!(s.read(|v| !v.key_searching));
+    s.replace_field("shortcuts-search", "new tab");
+    assert!(s.read(|v| v.shortcut_query == "new tab"));
+}
+
+#[gpui::test]
 fn settings_sidebar_empty_space_drags_and_double_clicks_like_the_titlebar(cx: &mut TestAppContext) {
     let sharing = super::usage_sharing::sharing_on("settings-sidebar-drag");
     let mut s = Win::settings(cx);
