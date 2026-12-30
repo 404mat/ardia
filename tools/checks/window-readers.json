@@ -64,6 +64,7 @@
     "crates/app/src/reader.rs": ["push_reader_look", "shown_tabs"],
     "crates/app/src/reconcile.rs": ["close_vanished_tabs", "close_vanished_windows", "forget_profile_binding"],
     "crates/app/src/recorder/macos.rs": ["begin"],
+    "crates/app/src/report/details.rs": ["system"],
     "crates/app/src/scripting/mac.rs": ["front_to_back"],
     "crates/app/src/shared_folders/groups.rs": ["folder_place"],
     "crates/app/src/tab_lifecycle.rs": ["shown_everywhere", "update_battery_saver"],
