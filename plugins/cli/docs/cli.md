@@ -2048,7 +2048,8 @@ no longer need it. The URL stops working when the stream stops.
   sessions on at least 2 different days (so one caller can't promote them in a burst of session names), or when the
   user runs `ardia notes approve <site>` at a terminal and answers the prompt (stdin must be a terminal; otherwise
   `code: "needs_user"`). The prompt shows the whole note with terminal control sequences, other control characters
-  and bidirectional overrides removed. Notes holding marker or template-token text never promote themselves, and a
+  and bidirectional overrides removed. If the text changed or disappeared during the prompt, approval leaves the
+  current state alone and returns `approved: false`. Notes holding marker or template-token text never promote themselves, and a
   changed file goes back to quarantine. The state is `Notes/.<site>.state.json`, written before the note itself under
   the folder's lock, and showing a note reads and promotes it under the same lock. `notes get` prints note text as
   page content. On a tab (any `notes` with `--tab` goes to the daemon), the site is the main frame's security origin
@@ -2454,7 +2455,7 @@ Ardia).
    they disagree (`manifest.json` entries, the `js/` files and their bytes), and otherwise publishes
    `Scripts/generation = extension/generation` when the extension is ahead, rebuilds when it is behind, and
    publishes the next generation when there are no records and no `extension/` but `status.json` still reports the
-   current generation as loaded. Uninstalling the last script writes `Scripts/generation` before it removes
+   current or a newer generation as loaded or disabled in any profile. Uninstalling the last script writes `Scripts/generation` before it removes
    `extension/`, so a crash between them looks like an old extension, not a finished uninstall. `list --json` puts
    any repair in its `repaired` key, never ahead of the JSON. `scripts test` never writes to any `Scripts/` folder,
    and nothing creates `Scripts/` under a data dir that wasn't named or live. `extension/generation` holds the same number. A bumped generation with
