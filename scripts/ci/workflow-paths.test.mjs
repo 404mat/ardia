@@ -55,6 +55,13 @@ test("only Rust lanes format, and every lane uses the scoped lint runners", () =
   assert.doesNotMatch(JSON.stringify(steps), /ast-grep scan|cargo fmt --all/);
 });
 
+test("Windows engine checks run the shared launch and tab activation tests even when Linux is skipped", () => {
+  const windows = readYaml("../actions/checks/action.yml").runs.steps.find((step) => step.name === "Windows engine input checks");
+  assert.equal(windows.if, "inputs.windows == 'true'");
+  const modules = windows.run.match(/^launch \S+ bash -c 'cd engine\/linux\/tests && python3 -m unittest ([^']+)'$/m)[1].split(/\s+/);
+  for (const name of ["test_launch_switches", "test_extension_tab_activation"]) assert.ok(modules.includes(name), name);
+});
+
 test("shared checks have the history needed to verify Windows engine pins", () => {
   for (const job of [ci.jobs.checks, release.jobs["generalized-tests"]]) {
     const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
