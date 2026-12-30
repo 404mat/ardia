@@ -431,6 +431,14 @@
   addEventListener("pageshow", (e) => e.isTrusted && e.persisted && schedule());
 
   let typed = false;
+  let editorPressed = false;
+  const isKeyEditor = (field) =>
+    (field.tagName === "CANVAS" || field.role === "textbox" || field.role === "searchbox") &&
+    !field.readOnly && !field.disabled && field.ariaReadOnly !== "true" && field.ariaDisabled !== "true";
+  for (const type of ["pointerdown", "focusin", "pagehide"]) addEventListener(type, (e) => {
+    if (typed || !e.isTrusted) return;
+    editorPressed = type === "pointerdown" && e.button === 0 && isKeyEditor(e.composedPath()[0] || e.target);
+  }, true);
   const nonEditableInputs = new Set(["hidden", "button", "submit", "reset", "image"]);
   const scriptClicks = new WeakSet();
   addEventListener("click", (e) => {
@@ -447,7 +455,11 @@
   const noteEdit = (e) => {
     if (typed || !e.isTrusted) return;
     const field = e.composedPath()[0] || e.target;
-    if (field.tagName === "INPUT") {
+    if (e.type === "keydown") {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!/^.$/u.test(e.key) && !["Backspace", "Delete", "Enter"].includes(e.key)) return;
+      if (!isKeyEditor(field) && !(editorPressed && field.tagName === "BODY")) return;
+    } else if (field.tagName === "INPUT") {
       if (nonEditableInputs.has(field.type) || scriptClicks.has(field)) return;
     } else if (e.type === "input" && !("inputType" in e) && scriptClicks.delete(field)) {
       return;
@@ -456,7 +468,7 @@
     typed = true;
     post("typed");
   };
-  for (const type of ["beforeinput", "input", "change"]) addEventListener(type, noteEdit, true);
+  for (const type of ["beforeinput", "input", "change", "keydown"]) addEventListener(type, noteEdit, true);
   addEventListener("pageshow", (e) => e.isTrusted && e.persisted && typed && post("typed"));
 
   let hovered = "";
