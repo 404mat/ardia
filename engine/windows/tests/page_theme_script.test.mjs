@@ -510,7 +510,8 @@ test("a page is read again when its window or tab is shown", () => {
 const SHARED = [
   "parse",
   "hex",
-  "backgroundOf",
+  "oncePerElement",
+  "rootPicture",
   "pageBackground",
   "blend",
   "LINEAR_SRGB_FROM",
