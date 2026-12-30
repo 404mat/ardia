@@ -111,6 +111,7 @@ namespace ardia_win {
 namespace {
 
 constexpr int kParkedAt = -32000;
+constexpr int kCombineError = 0;
 constexpr int kOpenRequestTries = 20;
 constexpr base::TimeDelta kOpenRequestWait = base::Milliseconds(25);
 constexpr base::TimeDelta kOfferDeadline = base::Seconds(30);
@@ -400,35 +401,43 @@ int Scaled(double value, double scale) {
   return static_cast<int>(std::lround(value * scale));
 }
 
-HRGN RegionOf(const std::vector<region_shape::Row>& rows,
-              int left,
-              int top,
-              int right,
-              int bottom) {
-  if (rows.empty()) {
-    return ::CreateRectRgn(0, 0, 0, 0);
-  }
-  std::vector<char> data(sizeof(RGNDATAHEADER) + rows.size() * sizeof(RECT));
-  RGNDATA* region = reinterpret_cast<RGNDATA*>(data.data());
-  region->rdh.dwSize = sizeof(RGNDATAHEADER);
-  region->rdh.iType = RDH_RECTANGLES;
-  region->rdh.nCount = static_cast<DWORD>(rows.size());
-  region->rdh.nRgnSize = static_cast<DWORD>(rows.size() * sizeof(RECT));
-  region->rdh.rcBound = {left, top, right, bottom};
-  RECT* rects = reinterpret_cast<RECT*>(region->Buffer);
-  for (size_t index = 0; index < rows.size(); ++index) {
-    const region_shape::Row& row = rows[index];
-    rects[index] = {row.left, row.top, row.right, row.bottom};
-  }
-  HRGN made =
-      ::ExtCreateRegion(nullptr, static_cast<DWORD>(data.size()), region);
-  return made ? made : ::CreateRectRgn(left, top, right, bottom);
-}
+struct PageRegions {
+  using Region = HRGN;
 
-HRGN RoundedRegion(int left, int top, int right, int bottom, int radius) {
-  return RegionOf(region_shape::RoundedRows(left, top, right, bottom, radius),
-                  left, top, right, bottom);
-}
+  HWND window;
+
+  HRGN Empty() { return ::CreateRectRgn(0, 0, 0, 0); }
+
+  HRGN FromRows(int left,
+                int top,
+                int right,
+                int bottom,
+                const std::vector<region_shape::Row>& rows) {
+    std::vector<char> data(sizeof(RGNDATAHEADER) + rows.size() * sizeof(RECT));
+    RGNDATA* region = reinterpret_cast<RGNDATA*>(data.data());
+    region->rdh.dwSize = sizeof(RGNDATAHEADER);
+    region->rdh.iType = RDH_RECTANGLES;
+    region->rdh.nCount = static_cast<DWORD>(rows.size());
+    region->rdh.nRgnSize = static_cast<DWORD>(rows.size() * sizeof(RECT));
+    region->rdh.rcBound = {left, top, right, bottom};
+    RECT* rects = reinterpret_cast<RECT*>(region->Buffer);
+    for (size_t index = 0; index < rows.size(); ++index) {
+      const region_shape::Row& row = rows[index];
+      rects[index] = {row.left, row.top, row.right, row.bottom};
+    }
+    return ::ExtCreateRegion(nullptr, static_cast<DWORD>(data.size()), region);
+  }
+
+  bool Subtract(HRGN region, HRGN cut) {
+    return ::CombineRgn(region, region, cut, RGN_DIFF) != kCombineError;
+  }
+
+  void Discard(HRGN region) { ::DeleteObject(region); }
+
+  bool Set(HRGN region) { return ::SetWindowRgn(window, region, TRUE) != 0; }
+
+  bool Clear() { return ::SetWindowRgn(window, nullptr, TRUE) != 0; }
+};
 
 bool IsArranged(HWND window) {
   using IsWindowArrangedFunction = BOOL(WINAPI*)(HWND);
@@ -492,7 +501,7 @@ region_shape::Corners PageCorners(HWND parent,
           corner(2, outer.bottom_right), corner(3, outer.bottom_left)};
 }
 
-void Shape(HWND window,
+bool Shape(HWND window,
            int x,
            int y,
            int width,
@@ -500,13 +509,7 @@ void Shape(HWND window,
            const region_shape::Corners& corners,
            const base::ListValue* holes,
            double scale) {
-  if (corners.IsSquare() && (!holes || holes->empty())) {
-    ::SetWindowRgn(window, nullptr, TRUE);
-    return;
-  }
-  HRGN region =
-      RegionOf(region_shape::CorneredRows(0, 0, width, height, corners), 0, 0,
-               width, height);
+  std::vector<region_shape::Cut> cuts;
   if (holes) {
     for (const base::Value& entry : *holes) {
       const base::ListValue* hole = entry.GetIfList();
@@ -525,13 +528,11 @@ void Shape(HWND window,
       const int cut_top = Scaled(top, scale) - y;
       const int cut_right = Scaled(left + wide, scale) - x;
       const int cut_bottom = Scaled(top + high, scale) - y;
-      HRGN cut =
-          RoundedRegion(cut_left, cut_top, cut_right, cut_bottom, round);
-      ::CombineRgn(region, region, cut, RGN_DIFF);
-      ::DeleteObject(cut);
+      cuts.push_back({cut_left, cut_top, cut_right, cut_bottom, round});
     }
   }
-  ::SetWindowRgn(window, region, TRUE);
+  PageRegions regions{window};
+  return region_shape::Apply(regions, width, height, corners, cuts);
 }
 
 std::string Text(const base::DictValue& args, std::string_view key) {
@@ -1235,9 +1236,10 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
                y;
   hosted.place = gfx::Rect(x, y, width, height);
   Place(window, hosted);
-  Shape(window, x, y, width, height,
-        PageCorners(parent, x, y, width, height, args, scale),
-        args.FindList("holes"), scale);
+  const bool shaped =
+      Shape(window, x, y, width, height,
+            PageCorners(parent, x, y, width, height, args, scale),
+            args.FindList("holes"), scale);
   if (!::IsWindowVisible(window)) {
     browser->GetWindow()->ShowInactive();
     Place(window, hosted);
@@ -1253,6 +1255,9 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   if (auto front = front_pages_.find(parent);
       front != front_pages_.end() && front->second == key) {
     ActivateFrontPage(parent);
+  }
+  if (!shaped) {
+    return Error("the page window couldn't take its shape");
   }
   return Ok();
 }
