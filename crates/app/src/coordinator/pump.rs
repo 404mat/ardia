@@ -372,6 +372,10 @@ impl AppCoordinator {
             .store(true, Ordering::Release);
     }
 
+    pub fn open_the_front_window_last(&self) {
+        self.front_window_opens_last.store(true, Ordering::Release);
+    }
+
     pub fn is_started(&self) -> bool {
         self.started.load(Ordering::Acquire)
     }

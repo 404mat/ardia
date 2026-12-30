@@ -1,3 +1,4 @@
+mod launch_order;
 mod placement;
 mod reload;
 mod service_profile;
@@ -301,12 +302,11 @@ impl AppCoordinator {
                 .shows_windows_before_tabs
                 .load(std::sync::atomic::Ordering::Acquire);
         let shows_before_tabs = show_windows_first && holding_for_primary;
-        let primary = primary_browser_window(&state);
-        let only_window = primary.as_ref().filter(|_| holding_for_primary);
-        self.open_new_windows(&state, &engine, only_window);
+        let order = self.launch_order(&state, holding_for_primary);
+        self.open_new_windows(&state, &engine, order.only_window(), order.opens_last());
         self.hold_wanted_pages();
         if shows_before_tabs && self.bridge.lock().gpui_requested.len() > requested {
-            *self.launch_spare_after_present.lock() = primary.clone();
+            *self.launch_spare_after_present.lock() = order.front;
             self.windows_waiting_to_show
                 .store(true, std::sync::atomic::Ordering::Release);
             self.mark_dirty();
@@ -345,9 +345,9 @@ impl AppCoordinator {
             .iter()
             .filter_map(|id| state.window(id.as_str()))
         {
-            if window.kind.has_tabs() {
+            if window.kind.has_tabs() && !order.holds_tabs_of(&window.id) {
                 let shown = self.show_window_tabs(&state, window, &engine);
-                if primary.as_ref() == Some(&window.id) {
+                if order.front.as_ref() == Some(&window.id) {
                     primary_tabs = Some(shown);
                 }
             }
@@ -355,17 +355,18 @@ impl AppCoordinator {
         self.bridge.lock().lifecycle.end_pass();
         self.note_shown_tabs(&state, crate::tab_lifecycle::lifecycle_now());
         self.release_closed_hidden_pages();
-        if !primary_tabs_shown && self.primary_tabs_released(primary.is_some(), primary_tabs) {
+        if !primary_tabs_shown && self.primary_tabs_released(order.front.is_some(), primary_tabs) {
             self.first_window_tabs_shown
                 .store(true, std::sync::atomic::Ordering::Release);
             let state = self.shown_state();
             let before = self.bridge.lock().gpui_requested.len();
-            self.open_new_windows(&state, &engine, None);
-            if self.bridge.lock().gpui_requested.len() > before {
-                if shows_before_tabs {
-                    self.windows_waiting_to_show
-                        .store(true, std::sync::atomic::Ordering::Release);
-                }
+            self.open_new_windows(&state, &engine, None, None);
+            let opened_more = self.bridge.lock().gpui_requested.len() > before;
+            if opened_more && shows_before_tabs {
+                self.windows_waiting_to_show
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            if opened_more || order.front_opens_last {
                 self.mark_dirty();
             }
         }
@@ -435,12 +436,9 @@ impl AppCoordinator {
         state: &BrowserState,
         engine: &Arc<dyn BrowserEngine>,
         only_window: Option<&WindowId>,
+        opens_last: Option<&WindowId>,
     ) {
-        for window in state
-            .window_order
-            .iter()
-            .filter_map(|id| state.window(id.as_str()))
-        {
+        for window in launch_order::opening_order(state, opens_last) {
             if let Some(only) = only_window
                 && &window.id != only
             {
