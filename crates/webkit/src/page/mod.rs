@@ -254,6 +254,10 @@ pub fn disposition(command: bool, shift: bool, middle: bool, sized: bool) -> Dis
     }
 }
 
+pub fn is_middle_button(button_number: isize) -> bool {
+    button_number == 4
+}
+
 pub fn popup_blocked(disposition: Disposition, user_initiated: bool) -> bool {
     !user_initiated && matches!(disposition, Disposition::Popup | Disposition::Foreground)
 }
