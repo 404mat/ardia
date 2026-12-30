@@ -171,6 +171,25 @@ test("a single workspace lock determines the Cargo cache on each runner", () => 
   assert.equal(rust.env.ARDIA_REQUIRE_IMPORT_CROSSCHECK, "rust");
 });
 
+test("macOS CI warms a separate Cargo cache on main after both AppKit checks pass", () => {
+  const { build, test: { steps } } = workflows["_os-macos"].jobs;
+  const rustEnv = (step) => step.uses === "./.github/actions/rust-env";
+  const restore = steps.find(rustEnv);
+  const keyboard = steps.find((step) => step.env?.ARDIA_REQUIRE_KEYBOARD === "1");
+  const save = steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
+  assert.ok(save, "the AppKit job restores a cache it never saves");
+  assert.ok(steps.indexOf(restore) < steps.indexOf(keyboard) && steps.indexOf(keyboard) < steps.indexOf(save));
+  assert.equal(restore.if, "inputs.mode == 'ci'");
+  assert.equal(keyboard.if, restore.if);
+  assert.match(keyboard.run, /scripts\/ci\/desktop\.sh keyboard\s+cargo test --locked -p engine --test appkit_main_thread/);
+  assert.notEqual(restore.with.cache_prefix, build.steps.find(rustEnv).with.cache_prefix);
+  assert.equal(save.if, "inputs.mode == 'ci' && github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  assert.ok(restore.id);
+  for (const key of ["key_prefix", "lock", "save", "main_scope"]) {
+    assert.equal(save.with[key], "${{ steps." + restore.id + ".outputs." + key + " }}");
+  }
+});
+
 test("desktop CI lints first-party crates without vendored GPUI and runs the full workspace test suite", () => {
   const clippyScope = "--locked --workspace --exclude 'gpui*'";
   for (const [name, steps] of [
