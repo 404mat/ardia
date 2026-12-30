@@ -1997,6 +1997,7 @@ pub(crate) mod tests {
     use state::model::TabPage;
     use state::{ProfileId, WindowId};
 
+    mod pip;
     mod unused_clock;
     mod woken_tabs;
 

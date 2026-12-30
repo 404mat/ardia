@@ -339,7 +339,7 @@ impl AppCoordinator {
         if runtime.capturing() {
             return Some("capture");
         }
-        if bridge.media.book.pip_open.contains(tab) {
+        if bridge.media.pip_keeps_page_awake(tab) {
             return Some("pictureInPicture");
         }
         if runtime.engine.devtools_open {
@@ -1222,6 +1222,36 @@ mod tests {
         );
         assert!(idle.ready(&loaded, &set(&[]), 11 * 60_000, None).is_empty());
         assert!(!idle.due("work", 11 * 60_000, delay));
+    }
+
+    #[test]
+    fn pip_exit_keeps_the_profile_until_the_engine_confirms() {
+        let world = World::new(1);
+        let tab = &world.hidden[0];
+        let page = world.engine_tab(tab);
+        let held = || {
+            let state = world.app.store().snapshot();
+            let shown = world.app.shown_or_mounted_everywhere(&state);
+            world.app.kept_from_unloading_by(&state, tab, &shown)
+        };
+        let report = |active| {
+            world
+                .app
+                .note_media_event(&engine::EngineEvent::PipChanged {
+                    tab: page,
+                    state: engine::PipState {
+                        active,
+                        kind: engine::PipKind::Document,
+                        ..engine::PipState::default()
+                    },
+                });
+        };
+        report(true);
+        assert_eq!(held(), Some("pictureInPicture"));
+        world.app.toggle_pip_for(tab.clone());
+        assert_eq!(held(), Some("pictureInPicture"));
+        report(false);
+        assert_eq!(held(), None);
     }
 
     #[test]
