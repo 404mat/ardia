@@ -919,6 +919,7 @@ class WebContents {
     made->site_ = params.site_instance
                       ? params.site_instance->shared_from_this()
                       : nullptr;
+    made->initially_hidden_ = params.initially_hidden;
     if (made->site_) {
       const StoragePartition* partition =
           params.browser_context->LoadStoragePartition(
@@ -933,10 +934,12 @@ class WebContents {
   BrowserContext* GetBrowserContext() const { return context_; }
   SiteInstance* GetSiteInstance() const { return site_.get(); }
   NavigationController& GetController() { return controller_; }
+  bool initially_hidden() const { return initially_hidden_; }
 
  private:
   BrowserContext* context_ = nullptr;
   std::shared_ptr<SiteInstance> site_;
+  bool initially_hidden_ = false;
   NavigationController controller_;
 };
 
