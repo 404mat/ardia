@@ -2609,6 +2609,7 @@ impl SettingsWindowView {
 
 impl Render for SettingsWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::begin(cx);
         crate::chrome_slots::sync_thread(cx);
         self.sections.track(self.pane);
         self.report_pane(window.is_window_active());

@@ -5292,6 +5292,7 @@ impl Render for BrowserWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.root_draw.read(cx);
         crate::window::root_wake::settle(self.window_id.as_str());
+        let _icons = crate::primitives::favicon::readers::begin(cx);
         #[cfg(test)]
         self.count_root_render();
         self.thumbnail_visible.set(false);

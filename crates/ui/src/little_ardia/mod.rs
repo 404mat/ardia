@@ -1129,6 +1129,7 @@ impl LittleArdiaWindowView {
 
 impl Render for LittleArdiaWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::begin(cx);
         crate::sidebar::motion_clock::note_still(cx.reduce_motion());
         self.keyboard.follow(&self.focus, &self.host, window, cx);
         crate::profiled::profiled_root(profile::FrameSlot::Little, self.render_root(window, cx))

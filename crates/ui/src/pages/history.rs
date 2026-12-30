@@ -484,6 +484,7 @@ impl HistoryPage {
 
 impl RenderOnce for HistoryPage {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::resume(window.current_view());
         let p = self.p;
         let ui = window.use_keyed_state(
             ElementId::Name(SharedString::from(format!("history-ui:{}", self.tab))),
