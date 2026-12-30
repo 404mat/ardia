@@ -263,6 +263,15 @@ UI
 - After Stop ends a Back or Forward to another site, WebKit's history stays on the page never reached. `WebTab` asks for
   that page again and refuses it, which puts history back without a reload; until then it shows the page's own address
   and holds the next Back, Forward, Reload or typed address (#15800).
+- WebKit can lose a Back or Forward that asks the server and is now redirected to another site: the address returns to
+  the history page's and the load never ends. `HistoryStep` spots that and `WebTab` opens the redirect itself, once. A
+  healthy load can show the same sign, so it counts only when the page on screen is from the history page's site, the
+  redirect isn't, and the page answers a script before WebKit asks for another request. The policy callback in `WebTab`
+  isn't `async` for that reason: an async one ran after the answer. The redirect opens with `WKWebView.load`, which drops
+  Forward. `location.replace` from the page on screen would keep it, but shows that page the redirect's address, lets it
+  cancel the load and can open another app. After Stop the redirect is still reopened, and stopped as it starts, because
+  `stopLoading()` leaves WebKit loading on the history page. `HistoryStep` keeps that Stop: a link that starts first would
+  use up the one in `LoadStart`. A redirect that isn't a GET is never asked for again, so its load only ends in Ardia (#15546).
 - On every screen, `PageSideInsets` keeps the web view's scroll view on `.always` so UIKit folds both side safe
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar
