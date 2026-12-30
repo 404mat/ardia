@@ -367,6 +367,24 @@ fn a_pin_under_an_old_key_with_the_same_address_is_the_same_pin() {
 }
 
 #[test]
+fn a_pin_under_an_old_key_keeps_its_address_when_its_folder_is_gone() {
+    let (s, id) = one_pin_with_another_key();
+    let arrives = format!("{PIN_TAB}{id}");
+    let records = [
+        (format!("{PIN_TAB}held"), json!({"u": MAIL, "pos": "a0"})),
+        (
+            arrives.clone(),
+            json!({"u": CHANGED, "g": "gone", "pos": "a0"}),
+        ),
+        (format!("{PIN_GROUP}gone"), Value::Null),
+        (format!("{PIN_HOME}{id}"), json!(MAIL)),
+    ];
+    let after = synced(&s, &records, &[arrives]);
+    assert_eq!(after.tabs[&id].pin_home(), MAIL);
+    assert_eq!(after.tabs.values().filter(|t| t.pin.is_some()).count(), 1);
+}
+
+#[test]
 fn a_page_in_a_folder_that_was_browsed_on_from_is_still_the_same_pin() {
     let (s, group, docs) = one_folder_with_another_key();
     let mut s = s;
@@ -670,6 +688,7 @@ fn for_every_small_tree_of_folders_place_name_and_address_are_those_sync_shows()
             names += 1;
         }
         let home = after.tabs[&TabId::new("page")].pin_home();
+        assert_eq!(home, CHANGED, "{records:?}");
         assert_eq!(ids.address_of("page").as_deref(), Some(home), "{records:?}");
     }
     assert!(names > 5000, "{names}");
@@ -3331,4 +3350,37 @@ fn a_tab_that_became_the_pin_again_sends_no_page_until_somebody_goes_on_in_it() 
         );
     }
     assert!(replaced.is_empty(), "an older page won: {replaced:#?}");
+}
+
+#[test]
+fn a_pin_that_outlives_its_folder_keeps_its_own_address() {
+    for change in CHANGES {
+        for order in ["ab", "ac", "aabc"] {
+            let (macs, _folder) = three_with_a_pin(PinPlace::Loose, false);
+            let [a, b, c] = &macs;
+            put_into(a, "New");
+            settle(&[a, b, c]);
+            unpin_by_hand(c);
+            c.cycles(1);
+            wait_for_later_time(&macs);
+            let tab = pinned_tab(a, MAIL);
+            show(a, &tab, CHANGED, "Changed");
+            make(a, change);
+            sync_in_order(&macs, order);
+            settle(&[a, b, c]);
+            for m in &macs {
+                let s = m.store.snapshot();
+                let members = pinned_group_members(&s.groups);
+                let homes: Vec<_> = s
+                    .tabs
+                    .values()
+                    .filter(|t| t.pin.is_some() || members.contains(&t.id))
+                    .map(|t| t.pin_home())
+                    .filter(|home| *home != DOCS)
+                    .collect();
+                assert_eq!(homes, [MAIL], "{change:?}, {order}, {}", m.name);
+            }
+            assert_eq!(a.store.snapshot().tabs[&tab].url, CHANGED);
+        }
+    }
 }
