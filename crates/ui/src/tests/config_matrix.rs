@@ -2181,6 +2181,7 @@ fn seeded_browser(cx: &mut Cx, dir: &Path) -> Browser {
     let opts = state::persistence::session::LoadOptions {
         restore_session: Some(true),
         restore_tabs_unloaded: Some(false),
+        leave_tabs_unloaded: false,
         retired_defaults_wait_for_sync: false,
         guard_took_session: false,
     };

@@ -1073,8 +1073,7 @@ impl BrowserState {
         self
     }
 
-    pub(crate) fn settled_at_load(mut self, now: Millis) -> BrowserState {
-        let empty = BrowserState::default();
+    pub(crate) fn settled_at_load(mut self, now: Millis, leave_tabs_unloaded: bool) -> Self {
         let ids = IdGen::with_launch(format!("{}s", crate::ids::to_base36(now.max(0) as u64)));
         let active_windows: Vec<(WindowId, ProfileId)> = self
             .window_order
@@ -1090,9 +1089,10 @@ impl BrowserState {
             }
         }
         tx.window_restore = Some(WindowRestore::Session);
-        tx.settle_pins_at_load(&empty);
+        tx.settle_pins_at_load(&BrowserState::default());
         match tx.s.settings.on_launch() {
             OnLaunch::KeepTabsUnloaded => tx.show_fresh_tabs_at_load(),
+            OnLaunch::KeepWindowsAndTabs if leave_tabs_unloaded => tx.show_fresh_tabs_at_load(),
             OnLaunch::KeepWindowsAndTabs | OnLaunch::StartFresh => tx.activate_shown_at_load(),
         }
         self.refresh_frozen_count();
