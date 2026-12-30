@@ -4749,8 +4749,12 @@ function sharedSeatDeviceBreaks(source) {
     "GPUI offers a drag to the platform only while it has a data device to start it on":
       /\bpub fn can_start_external_drag\(&self\) -> bool \{ self\.0\.upgrade\(\)\.is_some_and\(\|client\| \{ let state = client\.borrow\(\); state\.globals\.data_device_manager\.is_some\(\) && state\.data_device\.is_some\(\) \}\) \}/.test(code),
     "a copy on a shared display goes to the host that owns the data device":
-      write.indexOf("if let Some(written) = write_clipboard_through_host(host, &item) { return written; }") >= 0 &&
-      write.indexOf("if let Some(written) = write_clipboard_through_host(host, &item) { return written; }") < write.indexOf(".set_selection("),
+      write.includes("self.write_to_clipboard_with_result(item,") &&
+      write.includes("if let Some(host) = host { return write_clipboard_through_host(host.as_ref(), &item, done); }") &&
+      write.indexOf("return write_clipboard_through_host(") < write.indexOf("self.write_to_data_device(item)") &&
+      write.indexOf("self.write_to_data_device(item)") < write.indexOf(".set_selection("),
+    "the host gets the PNG together with any text before the text-only fallback":
+      /fn write_clipboard_through_host.*?ClipboardEntry::Image.*?ImageFormat::Png.*?return host\.write_clipboard_image\( ?image\.format\.mime_type\(\), &image\.bytes, item\.text\(\), done,? ?\);.*?host\.write_clipboard_text\(text\)/.test(code),
   };
   return Object.entries(rules).filter(([, kept]) => !kept).map(([rule]) => rule);
 }
@@ -4760,7 +4764,8 @@ const sharedSeatReverts = [
   ["seat_selection_devices makes no device on a display GPUI shares with Chromium", /if shares_host_display \{\s*return \(None, None\);\s*\}\s*/],
   ["GPUI says it shares the display when it attaches to Chromium's", /seat_selection_devices\(\s*host\.is_some\(\),/, "seat_selection_devices(\n            false,"],
   ["GPUI offers a drag to the platform only while it has a data device to start it on", /&& state\.data_device\.is_some\(\)/, ""],
-  ["a copy on a shared display goes to the host that owns the data device", /if let Some\(written\) = write_clipboard_through_host\(host, &item\) \{\s*return written;\s*\}\s*/],
+  ["a copy on a shared display goes to the host that owns the data device", /if let Some\(host\) = host \{\s*return write_clipboard_through_host\(host.as_ref\(\), &item, done\);\s*\}/],
+  ["the host gets the PNG together with any text before the text-only fallback", /return host\.write_clipboard_image\([^;]+;/],
 ];
 
 test("Wayland tab drags start on the host device while the pointer is grabbed", () => {

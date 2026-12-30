@@ -3256,6 +3256,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
       ardia::desktop::ReadDesktopClipboardText(AppValueReply(std::move(reply)));
       return;
     }
+    if (op == "writeClipboardImage") {
+      ardia::desktop::WriteDesktopClipboardImage(
+          args, AppValueReply(std::move(reply)));
+      return;
+    }
     if (op == "writeClipboardText") {
       ardia::desktop::WriteDesktopClipboardText(
           args, AppValueReply(std::move(reply)));

@@ -587,7 +587,7 @@ Log("stop_fn_(now)", 'x', 1'000);
         self.assertIn('if (op == "writeClipboardText") {\n      ardia::desktop::WriteDesktopClipboardText(', ops)
         self.assertNotIn('ScopedClipboardWriter', host)
         shared = (DESKTOP_SOURCE / 'ardia/desktop/ac_desktop_clipboard.cc').read_text()
-        posted = shared[shared.index('void PostWrite('):shared.index('void ReadDesktopClipboardText(')]
+        posted = shared[shared.index('void PostWrite('):].split('\n}', 1)[0]
         write = shared[shared.index('void WriteOutsideTheCaller('):shared.index('void PostWrite(')]
         plain = shared[shared.index('void WriteDesktopClipboardText('):shared.index('void WriteConcealedDesktopClipboardText(')]
         self.assertIn('PostWrite(args, false, std::move(reply));', plain)
@@ -604,13 +604,35 @@ Log("stop_fn_(now)", 'x', 1'000);
         shared = (DESKTOP_SOURCE / 'ardia/desktop/ac_desktop_clipboard.cc').read_text()
         concealed = shared[shared.index('void WriteConcealedDesktopClipboardText('):]
         self.assertIn('PostWrite(args, true, std::move(reply));', concealed)
-        posted = shared[shared.index('void PostWrite('):shared.index('void ReadDesktopClipboardText(')]
+        posted = shared[shared.index('void PostWrite('):].split('\n}', 1)[0]
         self.assertRegex(posted, r'BindOnce\(&WriteOutsideTheCaller, base::UTF8ToUTF16\(\*text\),\s*confidential, std::move\(reply\)\)')
         write = shared[shared.index('void WriteOutsideTheCaller('):shared.index('void PostWrite(')]
         opened = write.index('ui::ScopedClipboardWriter writer(')
         scope = write[opened:write.index('\n  }\n', opened)]
         self.assertIn('writer.WriteText(std::move(text));\n    if (confidential) {\n      writer.MarkAsConfidential();\n    }', scope)
         self.assertNotIn('LOG(', shared)
+
+    def test_wayland_copies_one_png_and_its_text_in_one_posted_write(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        shared = (DESKTOP_SOURCE / 'ardia/desktop/ac_desktop_clipboard.cc').read_text()
+        bridge = (REPO / 'crates/app-host/src/clipboard_image.rs').read_text()
+        self.assertIn('"op": "writeClipboardImage"', bridge)
+        self.assertIn('if (op == "writeClipboardImage") {\n      ardia::desktop::WriteDesktopClipboardImage(', host)
+        op = shared[shared.index('void WriteDesktopClipboardImage('):]
+        self.assertIn('args.FindString("mime")', op)
+        self.assertIn('*mime != "image/png"', op)
+        self.assertIn('args.FindString("data")', op)
+        self.assertIn('args.FindString("text")', op)
+        self.assertLess(op.index('data->size() >'), op.index('base::Base64Decode('))
+        self.assertIn('GetCurrentDefault()->PostTask(', op)
+        self.assertIn('base::BindOnce(&WriteImageOutsideTheCaller', op)
+        write = shared[shared.index('void WriteImageOutsideTheCaller('):shared.index('void ReadDesktopClipboardText(')]
+        self.assertLess(write.index('width * height > kMaxPixels'), write.index('gfx::PNGCodec::Decode('))
+        self.assertLess(write.index('bitmap.drawsNothing()'), write.index('ui::ScopedClipboardWriter'))
+        self.assertEqual(write.count('ui::ScopedClipboardWriter'), 1)
+        self.assertIn('ui::ClipboardBuffer::kCopyPaste', write)
+        self.assertIn('writer.WriteText(', write)
+        self.assertLess(write.index('writer.WriteImage('), write.index('std::move(reply).Run(base::Value(OkDict()))'))
 
     def test_a_hidden_page_stops_rendering_but_its_window_stays_mapped_for_gpui(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()

@@ -727,6 +727,11 @@ pub trait Platform: 'static {
         copied(false)
     }
 
+    #[allow(missing_docs)]
+    fn write_to_clipboard_with_result(&self, item: ClipboardItem, done: Box<dyn FnOnce(bool)>) {
+        done(self.write_to_clipboard(item));
+    }
+
     /// Reads the clipboard, resolving once its contents are available.
     ///
     /// Most platforms read synchronously and return a ready task. Platforms
