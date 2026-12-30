@@ -211,6 +211,8 @@ Sync
   is for a different folder and resets what the phone knows about it (#15347).
 - A chosen folder without sync data is searched for a sync folder inside it (`SyncCoordinator.find`). One from another
   recovery phrase is reported on purpose, not skipped for an empty folder, which would connect to nothing (#18843).
+  If `Ardia Sync` is unreadable, stop the search even when `Netnyahoo Sync` matches. A readable, empty
+  `Ardia Sync` still allows the matching older folder (#19413).
 - `movePairing` puts back the `chainSeen` from before the folder check on purpose: a sync that ends during the check
   saw the old folder, not the new one (#15734).
 - Spaces belong to the Mac and are read-only on the phone. Bookmarks are add-only: the phone queues a SaveBookmark

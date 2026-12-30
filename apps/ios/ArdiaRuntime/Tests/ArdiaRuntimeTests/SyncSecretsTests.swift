@@ -781,6 +781,24 @@ struct SyncSecretsTests {
     #expect(await SyncCoordinator.find(secret: entropy, in: drive) == .init(subfolder: nil, check: .matches))
   }
 
+  @Test("An unreadable Ardia Sync folder blocks a matching older folder until access returns")
+  func unreadableCurrentFolder() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let drive = scratch.root.appending(path: "Drive", directoryHint: .isDirectory)
+    let current = drive.appending(path: "Ardia Sync", directoryHint: .isDirectory)
+    let chain = "zseyjilvl6xq2alynk5nzp5suy"
+    for folder in [current, drive.appending(path: "Netnyahoo Sync")] {
+      try FileManager.default.createDirectory(at: folder.appending(path: chain), withIntermediateDirectories: true)
+    }
+    let path = current.path(percentEncoded: false)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+    let found = await SyncCoordinator.find(secret: entropy, in: drive)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+    #expect(found == .init(subfolder: "Ardia Sync", check: .unavailable))
+    #expect(await SyncCoordinator.find(secret: entropy, in: drive) == .init(subfolder: "Ardia Sync", check: .matches))
+  }
+
   @Test("A sync folder from another recovery phrase is reported, not skipped for an empty one", arguments: [("Ardia Sync", "Netnyahoo Sync"), ("Netnyahoo Sync", "Ardia Sync")])
   func reportsMismatchedFolder(other: String, empty: String) async throws {
     let scratch = try Scratch()
