@@ -17,13 +17,18 @@ test.after(async () => {
   await endCiStatusWatchers(scratch);
   rmSync(scratch, { recursive: true, force: true });
 });
-test.beforeEach(() => endCiStatusWatchers(scratch));
+let ghLog;
+let ghLogs = 0;
+test.beforeEach(async () => {
+  await endCiStatusWatchers(scratch);
+  ghLog = join(scratch, `gh-${++ghLogs}.log`);
+  writeFileSync(ghLog, "");
+});
 
 const repo = join(scratch, "repo");
 const origin = join(scratch, "origin.git");
 const bin = join(scratch, "bin");
 const locks = join(scratch, "locks");
-const ghLog = join(scratch, "gh.log");
 const sshLog = join(scratch, "ssh.log");
 const pickLog = join(scratch, "pick.log");
 const remotes = join(scratch, "remotes");
@@ -34,7 +39,6 @@ mkdirSync(join(repo, "scripts/dev/agent"), { recursive: true });
 mkdirSync(join(repo, "crates", "ui", "src"), { recursive: true });
 mkdirSync(bin);
 mkdirSync(locks);
-writeFileSync(ghLog, "");
 for (const name of ["run", "deadline", "locked", "ci-status", "ci-log-digest.mjs", "warm-main", "warm-main-lib.mjs", "build-folders", "build-folders-lib.mjs", "reclaim-lib.mjs", "disk-guard.mjs", "free-space.mjs"]) copyFileSync(join(here, name), join(repo, "scripts/dev/agent", name));
 copyFileSync(join(here, "../../check.sh"), join(repo, "scripts/check.sh"));
 writeFileSync(join(repo, "scripts/dev/agent", "pick-host"), `#!/bin/bash\necho "$PICK_HOSTS" >> "${pickLog}"\necho "\${FAKE_PICK:-localhost}"\n`);
@@ -59,7 +63,7 @@ git("switch", "-q", "-c", "topic");
 writeFileSync(
   join(bin, "gh"),
   `#!/bin/bash
-echo "$*" >> "${ghLog}"
+echo "$*" >> "$FAKE_GH_CALLS"
 if [ -n "$FAKE_GH_SPENT_UNTIL" ] && [ "$(date +%s)" -lt "$(cat "$FAKE_GH_SPENT_UNTIL")" ]; then
   case "$*" in
     "run view "* | "run download "*) echo "HTTP 403: API rate limit exceeded for user ID 1." >&2; exit 1 ;;
@@ -159,7 +163,7 @@ chmodSync(join(bin, "pmset"), 0o755);
 
 let caches = 0;
 function env(extra = {}) {
-  const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AC_CARGO_FLOOR_GB: "0", AC_LOCK_ROOT: locks, AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_CARGO_CAP_FILE: join(scratch, "no-cargo-cap"), RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", ARDIA_TIDY_TARGET: "0", FAKE_POWER: "AC Power", AC_RUN_MIN_FREE_GB: "0", AC_RUN_FIRST_POLL: "0", AC_CI_CACHE: join(scratch, `ci-cache-${++caches}`), AC_CI_POLL: "0.05", AC_CI_IDLE_EXIT: "1", AC_OWNER_MAC_MARKER: join(scratch, "no-owner-mac"), AC_RUN_HOSTS: "", ...extra };
+  const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AC_CARGO_FLOOR_GB: "0", AC_LOCK_ROOT: locks, AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_CARGO_CAP_FILE: join(scratch, "no-cargo-cap"), RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", ARDIA_TIDY_TARGET: "0", FAKE_POWER: "AC Power", AC_RUN_MIN_FREE_GB: "0", AC_RUN_FIRST_POLL: "0", AC_CI_CACHE: join(scratch, `ci-cache-${++caches}`), AC_CI_POLL: "0.05", AC_CI_IDLE_EXIT: "1", AC_OWNER_MAC_MARKER: join(scratch, "no-owner-mac"), AC_RUN_HOSTS: "", FAKE_GH_CALLS: ghLog, ...extra };
   for (const name of ["AC_LOCKED_HELD", "AC_LOCKED_INNER", "AC_LOCKED_AS", "AC_LOCKED_DEADLINE", "AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY", "CI", "GPUI_CHECKS_HERE", "ARDIA_AGENT_GUARDS", "AC_RUN_REMOTE_REPO", "PICK_HOSTS", "GIT_SSH_COMMAND", "GIT_SSH"]) {
     if (!(name in extra)) delete out[name];
   }
@@ -493,7 +497,7 @@ function remoteLeftovers(home) {
   };
 }
 
-test("--host runs the working tree's snapshot on that Mac over SSH, streams its output, copies the artifact back and cleans up", { skip: !canLock && "needs lockf or flock" }, () => {
+test("--host runs the working tree's snapshot on that Mac over SSH, streams its output, copies the artifact back and cleans up", { skip: !canLock && "needs lockf or flock" }, (t) => {
   const home = remoteMac("mini9");
   const checkout = join(home, "ardia");
   const stale = join(home, ".cache", "ardia-agent-run", "old-1000000000-1");
@@ -503,6 +507,7 @@ test("--host runs the working tree's snapshot on that Mac over SSH, streams its 
   utimesSync(stale, new Date(1e12), new Date(1e12));
   const elsewhere = join(scratch, "unmounted-volume-worktree");
   execFileSync("git", ["-C", checkout, "worktree", "add", "-q", "--detach", elsewhere, "HEAD"]);
+  t.after(() => execFileSync("git", ["-C", checkout, "worktree", "prune"]));
   rmSync(elsewhere, { recursive: true, force: true });
   writeFileSync(join(repo, "notes.txt"), "edited for the remote run\n");
   rmSync(join(repo, "made"), { recursive: true, force: true });
@@ -520,7 +525,6 @@ test("--host runs the working tree's snapshot on that Mac over SSH, streams its 
   assert.equal(execFileSync("git", ["-C", origin, "for-each-ref", "refs/heads/agent-check", "refs/agent-check"], { encoding: "utf8" }).trim(), "", "nothing went to origin");
   assert.deepEqual(remoteLeftovers(home), { worktrees: 2, refs: "", runs: "" }, "a stale run is swept with its worktree");
   assert.match(execFileSync("git", ["-C", checkout, "worktree", "list"], { encoding: "utf8" }), /unmounted-volume-worktree/, "someone else's worktree on a missing volume is left alone");
-  execFileSync("git", ["-C", checkout, "worktree", "prune"]);
   assert.equal(git("rev-parse", "HEAD"), head);
 });
 
