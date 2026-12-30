@@ -2692,6 +2692,7 @@ impl AppCoordinator {
             (replaced, woke)
         };
         if replaced {
+            self.forget_page_overlay(tab);
             self.end_upload_arms_for_unbound_tab(tab);
             self.clear_page_media(tab);
             self.drop_page_requests(tab, false);
@@ -2812,6 +2813,9 @@ impl AppCoordinator {
             }
             (engine_tab, share_idle, left_profile)
         };
+        if engine_tab.is_some() {
+            self.forget_page_overlay(tab);
+        }
         if let Some(left_profile) = left_profile {
             self.note_profile_without_pages(left_profile);
         }
