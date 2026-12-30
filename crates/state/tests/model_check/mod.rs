@@ -6,6 +6,7 @@ mod closed_pins;
 mod desktop;
 mod group_edits;
 mod lifecycle;
+mod pane_focus;
 mod panes;
 mod pin_batches;
 mod profiles;
