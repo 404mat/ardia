@@ -449,7 +449,12 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn arrives_behind(&mut self, profile: &ProfileId, id: &TabId, window: &WindowId) -> bool {
+    pub(super) fn arrives_behind(
+        &mut self,
+        profile: &ProfileId,
+        id: &TabId,
+        window: &WindowId,
+    ) -> bool {
         if !self.moves_behind || self.s.active_tab(window.as_str()).is_none() {
             return false;
         }

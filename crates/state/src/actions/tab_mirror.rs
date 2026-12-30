@@ -205,6 +205,7 @@ impl Tx<'_> {
         let Some(w) = self.s.windows.get(window).cloned() else {
             return;
         };
+        let gone: HashSet<_> = gone.iter().collect();
         if !w.tab_ids.iter().any(|id| gone.contains(id)) {
             return;
         }
@@ -606,8 +607,6 @@ impl Tx<'_> {
         for id in &current {
             if section.contains(id) && kept.contains(id) {
                 anchor = Some(id.clone());
-            }
-            if section.contains(id) && !gone.contains(id) {
                 continue;
             }
             followers
