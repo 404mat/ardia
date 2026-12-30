@@ -430,6 +430,7 @@ impl LittleArdiaWindowView {
     }
 
     fn show_panel(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_find_selection();
         let style =
             crate::omnibox::view::field_style(&self.look, crate::omnibox::Variant::Dropdown);
         let state = Arc::clone(&self.state);
