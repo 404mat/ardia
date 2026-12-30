@@ -5555,10 +5555,18 @@ test("a Windows launcher update checks and writes the same file inside one trans
   const publish = rustFns(code).filter(({ name }) => name === "replace_launcher");
   assert.ok(publish.some(({ body }) => /\breplace_checked\s*\(/.test(body)));
   const checked = functionBody(code, "replace_checked");
-  assert.match(checked, /file\.read_exact\b[\s\S]*\brewrite\s*\([^)]*\bis_expected\b/);
-  const rewrite = functionBody(maskLiterals(production(read(`${app}/plugins/os_fs/windows/in_place.rs`))), "rewrite");
-  assert.match(rewrite, /CreateFileTransactedW\b[\s\S]*is_expected\(&mut file\)[\s\S]*file\.write_all\b[\s\S]*functions\.commit\)\s*\(/);
-  for (const body of [checked, rewrite]) assert.doesNotMatch(body, /\b(?:write_atomic(?:_if)?|rename(?:_entry)?|replace)\s*\(/);
+  assert.match(functionBody(code, "file_matches"), /file\.read_exact\b[\s\S]*actual == expected/);
+  assert.match(checked, /file_matches\(file, expected\)[\s\S]*\brewrite\s*\([^)]*\bis_expected\b/);
+  const io = maskLiterals(production(read(`${app}/plugins/os_fs/windows/in_place.rs`)));
+  const rewrite = functionBody(io, "rewrite");
+  const stage = functionBody(io, "stage_rewrite");
+  const commit = functionBody(io, "transaction");
+  assert.match(rewrite, /transaction\(\|tx\|[\s\S]*!stage_rewrite\(tx, folder, name, replacement, is_expected\)\?/);
+  assert.match(stage, /CreateFileTransactedW\b[\s\S]*transaction\.0\.as_raw_handle\(\)[\s\S]*is_expected\(&mut file\)[\s\S]*file\.write_all\b/);
+  assert.match(commit, /!stage\(&transaction\)\?\s*\{\s*return Ok\(false\);[\s\S]*functions\.commit\)\(transaction\.0\.as_raw_handle\(\)/);
+  for (const body of [checked, rewrite, stage, commit]) assert.doesNotMatch(body, /\b(?:write_atomic(?:_if)?|rename(?:_entry)?|replace)\s*\(/);
+  const companion = maskLiterals(production(read(`${app}/plugins/programs/os/companion.rs`)));
+  assert.match(functionBody(companion, "publish"), /transaction\(\|tx\|[\s\S]*!stage_rewrite\(tx, folder, &receipt,[\s\S]*stage_rewrite\(tx, folder, &file, IMAGE,/);
 });
 
 test("Unix pointer creation is exclusive and rollback verifies the displaced link before cleanup", () => {

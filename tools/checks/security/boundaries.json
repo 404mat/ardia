@@ -3930,6 +3930,19 @@
       "detected": false
     },
     {
+      "id": "programmable-plugin:windows-program-launchers",
+      "source": "plugin",
+      "guard": "A Windows program publishes in the checked account bin folder. Only a companion matching its recorded digest is managed. The native launcher requires the exact batch template, a plain version and an executable path under Programs or ProgramsV3, and passes arguments directly to the executable. Confined instances never change the account PATH. The registry transaction records which entry Ardia added and withdrawal leaves manual entries alone.",
+      "checks": [
+        "crates/app/src/plugins/programs/os/account.rs#fn edit(",
+        "crates/app/src/plugins/programs/os/account.rs#places.confined.is_some()",
+        "crates/app/src/plugins/programs/os/companion.rs#fn matches(",
+        "crates/app/src/plugins/programs/os/dispatch.rs#cmd::is_version",
+        "crates/app/src/plugins/programs/tests.rs#windows_native_launcher_preserves_arguments_and_follows_the_active_copy"
+      ],
+      "detected": false
+    },
+    {
       "id": "programmable-plugin:programs-module",
       "source": "plugin",
       "guard": "ardia/programs is only handed to a plugin that declares capabilities.programs and at least one program, and its status and relink calls take no arguments: both act on ctx.id, the calling plugin's own id, so a plugin can only read or relink the programs its own approved manifest declared, and relink is refused once the plugin is off",
