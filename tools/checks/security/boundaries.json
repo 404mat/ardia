@@ -1062,6 +1062,17 @@
       "detected": false
     },
     {
+      "id": "import:password-csv",
+      "source": "import",
+      "guard": "The desktop password CSV reader requires a URL and password on each accepted row. It reads the first populated login field in header alias priority order, falling back to email only on the same row. Missing fields leave the username empty.",
+      "checks": [
+        "crates/import-readers/src/csv.rs#pub fn passwords(",
+        "crates/import-readers/src/csv.rs#fn username_aliases_take_priority_over_email_even_when_email_comes_first",
+        "crates/import-readers/src/csv.rs#fn rows_without_a_url_or_password_are_counted_but_blank_ones_are_not"
+      ],
+      "detected": false
+    },
+    {
       "id": "import:chromium-bookmarks-rust",
       "source": "import",
       "guard": "Rust Chromium bookmarks parser behind import-core and libardia_import: a Bookmarks file over 64 MiB is refused before it is read, RFC JSON only with at most 200 nested containers, 64 folder levels and 250,000 nodes; titles and URLs reach the tree verbatim and scheme policy stays with import:bookmarks; the shared hostile list runs through the Rust crate",
