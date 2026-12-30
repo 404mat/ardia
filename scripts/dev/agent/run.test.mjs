@@ -71,12 +71,24 @@ case "$*" in
   "auth token") [ -n "$FAKE_GH_SIGNED_IN" ] ;;
   *dispatches*)
     [ -z "$FAKE_GH_STARTS" ] || date +%s >> "$FAKE_GH_STARTS"
+    if [ -n "$FAKE_DISPATCH_STATUS" ]; then
+      [ "$FAKE_DISPATCH_STATUS" != offline ] || { echo "connection reset" >&2; exit 1; }
+      printf 'HTTP/%s\\r\\nX-Ratelimit-Remaining: 3000\\r\\n\\r\\n' "$FAKE_DISPATCH_STATUS"
+      [ "$FAKE_DISPATCH_STATUS" != "2.0 204 No Content" ] || exit 0
+      echo '{"message":"dispatch failed"}'
+      exit 1
+    fi
     if [ -s "$FAKE_GH_LIMITS" ]; then
-      printf 'HTTP/2.0 403 Forbidden\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: %s\\r\\n\\r\\n{"message":"API rate limit exceeded"}\\n' "$(head -n 1 "$FAKE_GH_LIMITS")"
-      sed -i.old 1d "$FAKE_GH_LIMITS"; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1
+      if [ -n "$FAKE_RETRY_AFTER" ]; then
+        printf 'HTTP/2.0 429 Too Many Requests\\r\\nRetry-After: %s\\r\\n\\r\\n' "$FAKE_RETRY_AFTER"
+      else
+        printf 'HTTP/2.0 403 Forbidden\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: %s\\r\\n\\r\\n{"message":"API rate limit exceeded"}\\n' "$(head -n 1 "$FAKE_GH_LIMITS")"
+      fi
+      sed -i.old 1d "$FAKE_GH_LIMITS"; echo "gh: API rate limit exceeded" >&2; exit 1
     fi
     printf 'HTTP/2.0 200 OK\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: 4102444800\\r\\n\\r\\n'
     echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
+  *"agent-check.yml/runs?event=workflow_dispatch"*) [ -z "$FAKE_LISTED_RUN" ] || echo "$FAKE_LISTED_RUN" ;;
   "api graphql"*) { [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ]; } && echo '{"data":{"rateLimit":{"cost":1,"remaining":4999},"recent":{"nodes":[]}}}' || exit 1 ;;
   *"actions/runs?status="*) [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"workflow_runs":[]}' ;;
   *"actions/runs/5150 -i") [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}' ;;
@@ -207,16 +219,37 @@ function fakeClock() {
   return { began, now, clockBin };
 }
 
+test("a rejected dispatch spends no calls or wait time looking for a run that cannot exist", () => {
+  for (const status of ["2.0 422 Unprocessable Entity", "1.1 403 Forbidden", "2 429", "2.0 404 Not Found"]) {
+    const { began, now, clockBin } = fakeClock();
+    const { result, calls } = dispatchOf(["--ci", "--", "true"], { PATH: `${clockBin}:${bin}:${process.env.PATH}`, FAKE_DISPATCH_STATUS: status });
+    assert.equal(result.status, 75, result.stderr);
+    assert.match(result.stderr, /didn't start: \{"message":"dispatch failed"\}/);
+    assert.equal(calls.match(/\/dispatches/g)?.length, 1, status);
+    assert.equal(calls.match(/agent-check\.yml\/runs\?/g)?.length ?? 0, 0, status);
+    assert.equal(Number(readFileSync(now, "utf8")), began, status);
+    assert.equal(git("ls-remote", "origin", "refs/heads/agent-check/*"), "", status);
+  }
+});
+
+test("a dispatch without a run id still looks it up when GitHub may have started it", () => {
+  for (const status of ["2.0 204 No Content", "1.1 502 Bad Gateway", "offline"]) {
+    const { result, calls } = dispatchOf(["--ci", "--", "true"], { FAKE_DISPATCH_STATUS: status, FAKE_LISTED_RUN: "5150" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(calls.match(/agent-check\.yml\/runs\?/g)?.length, 1, status);
+  }
+});
+
 test("a spent rate limit delays the CI run until it resets, and never past --timeout", () => {
   const [limits, starts] = ["gh-limits", "gh-starts"].map((name) => join(scratch, name));
   const { began, now, clockBin } = fakeClock();
-  const start = (resets, ...options) => {
+  const start = (resets, options = [], extra = {}) => {
     writeFileSync(limits, resets.map((reset) => `${began + reset}\n`).join(""));
     writeFileSync(starts, "");
     writeFileSync(now, `${began}\n`);
     const result = spawnSync(runScript, ["--ci", ...options, "--", "true"], {
       cwd: repo,
-      env: env({ PATH: `${clockBin}:${bin}:${process.env.PATH}`, FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_LIMITS: limits, FAKE_GH_STARTS: starts }),
+      env: env({ PATH: `${clockBin}:${bin}:${process.env.PATH}`, FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_LIMITS: limits, FAKE_GH_STARTS: starts, ...extra }),
       encoding: "utf8",
       timeout: 60_000,
     });
@@ -226,12 +259,15 @@ test("a spent rate limit delays the CI run until it resets, and never past --tim
   assert.equal(waited.status, 0, waited.stderr);
   assert.deepEqual(waited.triedAt, [0, 21, 24], "each try comes after the reset, or after the growing pause when the reset is already past");
   assert.match(waited.stderr, /GitHub's rate limit is used up until \d\d:\d\d; the CI run starts then/);
-  const outlasted = start([7200], "--timeout", "60");
+  const throttled = start([0], [], { FAKE_RETRY_AFTER: "12" });
+  assert.equal(throttled.status, 0, throttled.stderr);
+  assert.deepEqual(throttled.triedAt, [0, 13]);
+  const outlasted = start([7200], ["--timeout", "60"]);
   assert.equal(outlasted.status, 75, outlasted.stderr);
   assert.deepEqual(outlasted.triedAt, [0]);
   assert.match(outlasted.stderr, /didn't start: \{"message":"API rate limit exceeded"\}/);
   assert.doesNotMatch(outlasted.stderr, /X-Ratelimit/i);
-  const stuck = start(Array(20).fill(-3600), "--timeout", "60");
+  const stuck = start(Array(20).fill(-3600), ["--timeout", "60"]);
   assert.equal(stuck.status, 75, stuck.stderr);
   assert.deepEqual(stuck.triedAt, [0, 2, 5, 10, 19, 36], "a reset that stays in the past ends inside --timeout");
 });
@@ -1159,8 +1195,9 @@ exec "${realGit}" "$@"
 function dispatchOf(args, extraEnv = {}) {
   const ghBefore = existsSync(ghLog) ? readFileSync(ghLog, "utf8").length : 0;
   const result = spawnSync(runScript, args, { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", ...extraEnv }), encoding: "utf8", timeout: 60_000 });
-  const dispatch = (existsSync(ghLog) ? readFileSync(ghLog, "utf8").slice(ghBefore) : "").split("\n").find((line) => line.includes("dispatches"));
-  return { result, dispatch };
+  const calls = logTail(ghLog, ghBefore);
+  const dispatch = calls.split("\n").find((line) => line.includes("dispatches"));
+  return { result, dispatch, calls };
 }
 
 test("--runner ubuntu goes to CI even with a free slot here, and dispatches the ubuntu runner", { skip: !canLock && "needs lockf or flock" }, () => {
