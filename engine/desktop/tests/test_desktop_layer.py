@@ -3740,6 +3740,37 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
     host = (DESKTOP / 'ac_desktop_extension_windows.cc').read_text()
     app_host = (LINUX / 'ac_linux_app_host.cc').read_text()
 
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_group_objects_use_the_member_window_and_the_host_after_removal(self):
+        start = self.patch.index(' int GetWindowIdOfGroup(')
+        end = self.patch.index('\n }\n', start)
+        resolve = re.sub(r'(?m)^[+ ]', '', self.patch[start:end]) + '\n}'
+        start = self.patch.index('       case TabGroupChange::kClosed: {')
+        end = self.patch.index('\n@@ ', start)
+        closed = re.sub(r'(?m)^[+ ]', '', self.patch[start:end])
+
+        def additions(start, end):
+            first = self.patch.index(start)
+            lines = self.patch[first:self.patch.index(end, first)].splitlines()
+            return '\n'.join(line[1:] for line in lines if line.startswith('+'))
+
+        run_with_real_code('extension_group_window_test.cc', {
+            'RESOLVE': resolve,
+            'REMOVAL': additions('+  void TabGroupedStateChanged(', '+#endif') + '\n' +
+                       additions('+  std::map<tab_groups::TabGroupId, int>', '+#endif'),
+            'CLOSED': closed,
+            'FILTER': additions('+  int window_id = params->query_info.window_id', '   ForEachCurrentBrowser'),
+            'APPEND': additions('+          auto group =', '\n         }'),
+        })
+
+    def test_group_queries_and_events_do_not_bypass_the_public_window(self):
+        start = self.patch.index('+++ b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc')
+        query = self.patch[start:self.patch.index('\ndiff --git ', start)]
+        self.assertIn('-              browser_window_interface != current_browser', query)
+        self.assertIn('-          if (window_id >= 0 && window_id != ExtensionTabUtil::GetWindowId(', query)
+        self.assertIn('platform_delegate_->TakeClosingWindow(group)', self.patch)
+        self.assertIn('tab_group->window_id = *window', self.patch)
+
     def test_a_move_resolves_the_current_window_before_planning(self):
         move = patch_function(self.patch, 'TabsMoveFunction::MoveArdiaTabs(')
         self.assertIn('ardia_app_windows::SeenWindowId(this, *window_id)', move)
