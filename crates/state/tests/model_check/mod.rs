@@ -7,6 +7,7 @@ mod desktop;
 mod group_edits;
 mod lifecycle;
 mod panes;
+mod pin_batches;
 mod profiles;
 mod roundtrip;
 mod split_panes;
