@@ -208,18 +208,19 @@
      self->connection()->Flush();
 --- a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -25,6 +25,10 @@
+@@ -25,7 +25,11 @@
  #include "ui/gfx/geometry/vector2d_conversions.h"
  #include "ui/gfx/geometry/vector2d_f.h"
  #include "ui/ozone/platform/wayland/host/wayland_connection.h"
 +#include "ui/ozone/platform/wayland/host/wayland_data_device.h"
 +#include "ui/ozone/platform/wayland/host/wayland_data_device_manager.h"
+ #include "ui/ozone/platform/wayland/host/wayland_frame_manager.h"
 +#include "ui/ozone/platform/wayland/host/wayland_pointer.h"
 +#include "ui/ozone/platform/wayland/host/wayland_seat.h"
  #include "ui/ozone/platform/wayland/host/wayland_surface.h"
  #include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
  #include "ui/ozone/platform/wayland/host/wayland_window_manager.h"
-@@ -622,6 +626,29 @@
+@@ -628,6 +632,29 @@
        connection ? &WaylandHostedWindow::RunAfterAppDispatch : nullptr;
  }
  

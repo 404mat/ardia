@@ -146,6 +146,20 @@ class WaylandHostTests(unittest.TestCase):
                                      extra_includes=[directory])
         self.assertEqual(output, 'ok\n')
 
+    def test_a_visible_page_redraws_when_its_wayland_host_changes(self):
+        text = PATCH.read_text()
+        host = 'ui/ozone/platform/wayland/host/'
+        with tempfile.TemporaryDirectory() as directory:
+            for name, method in [('attach', 'AttachToHost'), ('detach', 'DetachFromHost')]:
+                body = patched_function(text, host + 'wayland_hosted_window.cc', f'void WaylandHostedWindow::{method}(')
+                pathlib.Path(directory, f'{name}.inc').write_text(body)
+            reparent = patched_function(text, host + 'wayland_frame_manager.cc',
+                                        'void WaylandFrameManager::OnSubsurfaceReparented(')
+            pathlib.Path(directory, 'reparent.inc').write_text(reparent)
+            output = compile_and_run(self, 'wayland-page-reattach', [ROOT / 'tests/fixtures/wayland_page_reattach.cc'],
+                                     extra_includes=[directory])
+        self.assertEqual(output, 'ok\n')
+
     def test_a_page_is_shown_inactive_only_after_it_is_attached_and_sized(self):
         source = (LINUX / 'ac_linux_wayland_host.cc').read_text()
         body = source[source.index('bool ShowWaylandPageInParent('):]
