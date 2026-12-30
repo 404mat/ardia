@@ -1630,7 +1630,8 @@ class WebContents {
   void Stop() {}
   void SetAudioMuted(bool muted) { audio_muted_ = muted; }
   bool IsAudioMuted() const { return audio_muted_; }
-  void Focus() {}
+  void Focus() { ++focus_calls_; }
+  int focus_calls_ = 0;
   void SetPageFrozen(bool) {}
   std::unique_ptr<WebContents> Clone() {
     if (!allow_clone_) return nullptr;
@@ -2668,6 +2669,12 @@ void TestTabOps() {
     assert(GetTabAudioMutedReason(tab0) == TabMutedReason::kAudioIndicator);
   }
   assert(GetTabAudioMutedReason(tab1) == TabMutedReason::kNone);
+
+  assert(CallDesktopExtensionView(tab0, "focus", true).FindBool("ok") == true);
+  assert(tab0->focus_calls_ == 1);
+  assert(CallDesktopExtensionView(tab0, "focus", false).FindBool("ok") == true);
+  assert(*CallDesktopExtensionView(tab0, "loadUrl", true).FindString("error") == "unsupported");
+  assert(tab0->focus_calls_ == 1);
 
   {
     DevToolsWindow active, background;

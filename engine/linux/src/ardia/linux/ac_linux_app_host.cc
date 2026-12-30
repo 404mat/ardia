@@ -3200,7 +3200,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void DispatchTabCall(const base::DictValue& args, AppReply reply) {
-    content::WebContents* contents = FindTab(StringArg(args, "key"));
+    const std::string key = StringArg(args, "key");
+    if (auto view = extension_views_.find(key); view != extension_views_.end()) {
+      reply.SendDict(ardia::desktop::CallDesktopExtensionView(
+          view->second.view->contents(), StringArg(args, "method"), true));
+      return;
+    }
+    content::WebContents* contents = FindTab(key);
     if (!contents) {
       reply.SendError("no such tab");
       return;
