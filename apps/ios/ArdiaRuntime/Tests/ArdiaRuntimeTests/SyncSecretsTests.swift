@@ -1,4 +1,5 @@
 import ArdiaCoreKit
+import ArdiaSettings
 import CryptoKit
 import CryptoTokenKit
 import Foundation
@@ -662,6 +663,7 @@ struct SyncSecretsTests {
     await sync.start()
     #expect(sync.pairing == nil)
     #expect(sync.health == .offline)
+    #expect(!LiveSettings.syncSummary(sync).canStop)
     items.state.withLock { $0.readProblem = nil }
     await sync.cycleNow()
     #expect(sync.pairing?.deviceId == device)
@@ -939,6 +941,72 @@ struct SyncSecretsTests {
     #expect(await sync.useFolder(folder))
     #expect(sync.pairing != nil)
     #expect(items[expoKey] == nil)
+    await runtime.close()
+  }
+
+  @Test(
+    "An Expo replacement waits for the old device ids without starting the old pairing",
+    arguments: ["retry", "stop", "locked stop", "interrupted stop"])
+  func replacementWaitsForCleanup(action: String) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let directory = scratch.paths.sync
+    _ = try writeExpo(scratch)
+    var current = try pair(scratch)
+    current.deviceId = "phoneold"
+    current.ghosts = ["phoneolder"]
+    let store = SyncPairingStore(directory: directory)
+    try store.save(current)
+    try items.write(entropy, to: .expoSyncEntropy(deviceId: current.deviceId))
+    let slots = SyncStopping.files.map { directory.appending(path: $0) }
+    for slot in slots { try FileManager.default.createDirectory(at: slot, withIntermediateDirectories: false) }
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.health == .offline)
+    #expect(sync.pairing == nil)
+    #expect(sync.session == nil)
+    let summary = LiveSettings.syncSummary(sync)
+    #expect(!summary.isEnabled)
+    #expect(summary.canStop)
+    #expect(await sync.stop() == false)
+    #expect(LiveSettings.syncSummary(sync).canStop)
+    #expect(try store.load() == current)
+    #expect(try !LegacySyncPairing.unhandledExpo(directory: directory).isHandled)
+    #expect(items[.expoSyncEntropy(deviceId: device)] == entropy)
+    #expect(items[.expoSyncEntropy(deviceId: current.deviceId)] == entropy)
+    for slot in slots { try FileManager.default.removeItem(at: slot) }
+    if action == "retry" {
+      await sync.start()
+      #expect(sync.pairing?.deviceId == device)
+      #expect(!LiveSettings.syncSummary(sync).hasDeferredPairing)
+      #expect(SyncStopping.load(directory: directory)?.ghosts == ["phoneold", "phoneolder"])
+    } else {
+      if action != "interrupted stop" {
+        if action == "locked stop" { items.state.withLock { $0.locked = true } }
+        #expect(await sync.stop())
+        #expect(!LiveSettings.syncSummary(sync).canStop)
+        if action == "locked stop" {
+          #expect(SyncStopping.load(directory: directory)?.pending?.needsExpoCleanup == true)
+          items.state.withLock { $0.locked = false }
+        }
+      } else {
+        var pending = current
+        pending.expoSeen = try LegacySyncPairing.expoStamp(directory: directory)
+        pending.ghosts = [device] + current.ghosts
+        pending.needsExpoCleanup = true
+        try SyncStopping.record(pending, directory: directory)
+      }
+      let relaunched = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+      await relaunched.start()
+      #expect(relaunched.pairing == nil)
+      #expect(relaunched.health == .off)
+      #expect(!LiveSettings.syncSummary(relaunched).canStop)
+      #expect(items[.expoSyncEntropy(deviceId: device)] == nil)
+      #expect(try store.load() == nil)
+      #expect(SyncStopping.load(directory: directory)?.ghosts == [device, "phoneolder"])
+    }
+    #expect(try LegacySyncPairing.unhandledExpo(directory: directory).isHandled)
     await runtime.close()
   }
 
