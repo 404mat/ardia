@@ -876,12 +876,7 @@ impl BrowserState {
     }
 
     pub fn last_active_profile(&self) -> ProfileId {
-        if let Some(main) = self
-            .focus_order
-            .iter()
-            .filter_map(|id| self.windows.get(id))
-            .find(|w| w.kind == WindowKind::Main && self.profiles.contains_key(&w.profile_id))
-        {
+        if let Some(main) = self.last_active_main_window() {
             return main.profile_id.clone();
         }
         if let Some(last) = self

@@ -346,7 +346,11 @@ impl Tx<'_> {
         let Some(w) = self.s.windows.get(window).cloned() else {
             return handed_over;
         };
-        let focused = self.s.focus_order.first() == Some(window);
+        let was_active_main = w.kind == WindowKind::Main
+            && self
+                .s
+                .last_active_main_window()
+                .is_some_and(|main| &main.id == window);
         let pins = self.pins_with_a_history(&w, &left);
         match w.kind {
             WindowKind::Main => {
@@ -405,26 +409,9 @@ impl Tx<'_> {
         if self.s.cleared.contains_key(window) {
             Arc::make_mut(&mut self.s.cleared).shift_remove(window);
         }
-        if focused && w.kind != WindowKind::Incognito {
-            let next = self
-                .s
-                .focus_order
-                .iter()
-                .filter_map(|f| self.s.windows.get(f))
-                .find(|o| o.kind != WindowKind::LittleArdia)
-                .map(|o| o.profile_id.clone());
-            if let Some(profile) = next
-                .map(|p| {
-                    if p.is_incognito() {
-                        p.incognito_original()
-                    } else {
-                        p
-                    }
-                })
-                .filter(|p| self.s.profiles.contains_key(p))
-            {
-                self.s.last_profile_id = Some(profile);
-            }
+        if was_active_main {
+            let next = self.s.last_active_main_window().unwrap_or(&w);
+            self.s.last_profile_id = Some(next.profile_id.clone());
         }
         if w.kind == WindowKind::Incognito {
             self.end_private_downloads(&w.profile_id);
