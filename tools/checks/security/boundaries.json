@@ -1745,6 +1745,15 @@
       "detected": false
     },
     {
+      "id": "linux-wayland-fallback:launchArguments",
+      "source": "other-app",
+      "guard": "The X11 restart after a failed Wayland start carries the launch's own arguments, links from other apps among them, one per numbered --ardia-restart-launch-argument- switch. Only a browser marked --ardia-wayland-fell-back consumes those switches at startup. Only --app, --app-id, --guest, --incognito and the non-switch arguments go back onto Chromium's command line, the latter behind --, so a later restart repeats none of them",
+      "checks": [
+        "engine/linux/tests/test_launch_switches.py#test_the_x11_restart_after_a_failed_wayland_start_opens_what_was_asked_for_once"
+      ],
+      "detected": false
+    },
+    {
       "id": "linux-second-launch:profileLock",
       "source": "other-app",
       "guard": "Linux engine, every launch mode, before Chromium's process singleton and before the engine lock (ClaimArdiaEngine, ClaimLocks, ClaimProfile): <user data dir>/ardia-profile.lock is opened with OpenLockFile (O_NOFOLLOW|O_CLOEXEC|O_NOCTTY|O_NONBLOCK, created 0600 in 0700 folders, refused unless a regular file with one name owned by geteuid()), and flock LOCK_EX|LOCK_NB taken for the life of the process writes this pid; nothing unlinks it, unlike Chromium's SingletonLock. Where the file system has no flock (ENOLCK, EOPNOTSUPP or ENOSYS), a --headless or --ardia-shell=webui launch goes on without a profile lock as stock Chromium would, still subject to the legacy-owner check after the singleton, while an app-library launch is refused as the app's own instance::claim would; any other flock error refuses every mode. The engine lock is tried only once the profile lock is this launch's, before and after the singleton, so a launch holding only one never takes the other from a launch that is between the two. After the singleton (HandOffAfterSingleton), a launch that took the singleton while the profile lock is held elsewhere tries it and, in app-library mode, the engine lock again (and through the restart grace unless a live singleton owner that is still starting was seen, keeping each lock that frees), becomes the browser only holding both, hands off only when another engine holds its own data folder's lock, and otherwise releases the singleton once and exits PROFILE_IN_USE with one printable 'Ardia hand-off: ' line naming the profile folder and the pid read from the lock file (HolderPid: a decimal line, 24 bytes at most); it never opens the profile.",

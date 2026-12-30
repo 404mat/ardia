@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from support import SOURCE, DESKTOP_SOURCE, REPO
+from support import SOURCE, DESKTOP_SOURCE, REPO, method
 
 
 SHARED = SOURCE.parents[1] / 'core/src'
@@ -153,9 +153,27 @@ inline std::string JoinString(const std::vector<std::string>& parts, std::string
   }
   return joined;
 }
+inline std::string NumberToString(size_t number) { return std::to_string(number); }
 class CommandLine {
  public:
+  CommandLine() = default;
+  explicit CommandLine(const std::vector<std::string>& argv) : argv_{argv.front()} {
+    bool switches = true;
+    for (size_t i = 1; i < argv.size(); ++i) {
+      const std::string& argument = argv[i];
+      if (switches && argument == "--") {
+        switches = false;
+      } else if (switches && argument.starts_with("--")) {
+        const auto equals = argument.find('=');
+        if (equals == std::string::npos) AppendSwitch(argument.substr(2));
+        else AppendSwitchNative(argument.substr(2, equals - 2), argument.substr(equals + 1));
+      } else {
+        AppendArgNative(argument);
+      }
+    }
+  }
   static CommandLine* ForCurrentProcess() { static CommandLine command; return &command; }
+  std::vector<std::string> Switches() const { return {argv_.begin() + 1, argv_.begin() + begin_args_}; }
   bool HasSwitch(std::string_view name) const { return switches_.contains(name); }
   std::string GetSwitchValueASCII(std::string_view name) const {
     auto found = switches_.find(name);
@@ -565,12 +583,54 @@ int main() {
 '''
 
 
+RESTART_HARNESS = r'''
+#include <cassert>
+#include "ardia/core/ac_launch_switches.h"
+#include "ardia/linux/ac_linux_hand_off_launch.h"
+#include "ardia/linux/ac_linux_launch_config.h"
+#include "base/command_line.h"
+#include "base/environment.h"
+namespace ardiacore {
+void SetLinuxHandOffLaunch(std::string, std::vector<std::string>) {}
+bool IsRunningOnWayland() {
+  return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ozone-platform") != "x11";
+}
+WAYLAND_SWITCHES
+PREPARE_X11_RELAUNCH
+}
+int main(int argc, char** argv) {
+  std::vector<std::string> typed = {"ardia"};
+  typed.insert(typed.end(), argv + 1, argv + argc);
+  for (const std::string& argument : typed) base::proc_cmdline.append(argument.c_str(), argument.size() + 1);
+  auto* command = base::CommandLine::ForCurrentProcess();
+  *command = base::CommandLine(typed);
+  if (!std::getenv("FIXTURE_NO_PROC")) ardiacore::CaptureLinuxLaunchArgs();
+  ardiacore::InitializeLinuxLaunchConfig();
+  if (std::getenv("FIXTURE_FAILED_WAYLAND_START")) assert(ardiacore::PrepareX11Relaunch());
+  for (const auto& value : command->Switches()) std::cout << "switch " << value << '\n';
+  for (const auto& value : command->GetArgs()) {
+    if (value != "--") std::cout << "arg " << value << '\n';
+  }
+  for (const auto& value : ardiacore::LinuxLaunchArgs()) std::cout << "app " << value << '\n';
+}
+'''
+
+SWITCHES_A_CHROMIUM_RESTART_DROPS = {'app', 'app-id', 'force-first-run', 'guest', 'incognito', 'make-default-browser',
+                                     'no-startup-window', 'restore-last-session'}
+
+
+def chromium_restart(launched):
+    kept = [switch for switch in launched['switch']
+            if switch[2:].split('=', 1)[0] not in SWITCHES_A_CHROMIUM_RESTART_DROPS]
+    return [*kept, '--restart']
+
+
 class LaunchSwitchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix='ardia-launch-test-')
         cls.root = pathlib.Path(cls.temp.name)
-        for header in ('base/base_paths.h', 'base/no_destructor.h', 'base/path_service.h', 'base/command_line.h', 'base/environment.h', 'base/files/file_path.h', 'base/files/file_util.h', 'base/logging.h', 'base/strings/string_split.h', 'base/strings/string_util.h', 'base/values.h', 'chrome/common/chrome_switches.h', 'content/public/common/content_switches.h'):
+        for header in ('base/base_paths.h', 'base/no_destructor.h', 'base/path_service.h', 'base/command_line.h', 'base/environment.h', 'base/files/file_path.h', 'base/files/file_util.h', 'base/logging.h', 'base/strings/string_number_conversions.h', 'base/strings/string_split.h', 'base/strings/string_util.h', 'base/values.h', 'chrome/common/chrome_switches.h', 'content/public/common/content_switches.h'):
             path = cls.root / header
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('#include "fixture.h"\n')
@@ -1093,6 +1153,65 @@ fn main() {
         self.run_case('launch-args-emulated', *typed, environment={'FIXTURE_LAUNCH_ARGS': expected})
         self.run_case('launch-args', environment={'FIXTURE_LAUNCH_ARGS': 'ardia|'})
         self.run_case('launch-args-foreign', *typed, environment={'FIXTURE_LAUNCH_ARGS': ''})
+
+    def test_the_x11_restart_after_a_failed_wayland_start_opens_what_was_asked_for_once(self):
+        app_host = (SOURCE / 'ardia/linux/ac_linux_app_host.cc').read_text()
+        source = self.root / 'restart.cc'
+        source.write_text(RESTART_HARNESS
+                          .replace('WAYLAND_SWITCHES', '\n'.join(re.findall(r'^constexpr char k\w*Wayland\w*Switch\[\] = .*$', app_host, re.MULTILINE)))
+                          .replace('PREPARE_X11_RELAUNCH', method(app_host, '  static bool PrepareX11Relaunch() {')))
+        binary = self.root / 'restart-test'
+        compiled = subprocess.run([shutil.which('clang++') or 'c++', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(self.root), '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE), '-I', str(SHARED), str(SOURCE / 'ardia/core/ac_launch_switches_linux.cc'), str(source), '-o', str(binary)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(compiled.returncode, 0, compiled.stderr)
+        bundle = self.root / 'restart-bundle'
+        bundle.mkdir()
+        (bundle / 'libardia_app.so').write_text('stub')
+
+        def start(argv, **extra):
+            env = {key: value for key, value in os.environ.items() if not key.startswith('ARDIA_') and key != 'HYPRLAND_INSTANCE_SIGNATURE'}
+            env.update({'FIXTURE_EXE_DIR': str(bundle), 'ARDIA_DATA_DIR': '/tmp/ardia-restart', 'DISPLAY': ':0', **extra})
+            result = subprocess.run([str(binary), *argv], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return {kind: [line.removeprefix(kind + ' ') for line in result.stdout.splitlines() if line.startswith(kind + ' ')]
+                    for kind in ('switch', 'arg', 'app')}
+
+        app_id = '--app-id=mldnpnnoiloahfhddhobgjeophloidmo'
+        app_url = '--app=https://example.com/app'
+        profile = '--user-data-dir=/tmp/ardia-restart/Chromium'
+        carrier = '--ardia-restart-launch-argument-'
+        with self.subTest('ordinary launch'):
+            self.assertNotIn(app_id, start([carrier + '1=' + app_id])['switch'])
+        with self.subTest('no original process arguments'):
+            failed = start([app_id], FIXTURE_FAILED_WAYLAND_START='1', FIXTURE_NO_PROC='1')
+            self.assertIn(app_id, start(chromium_restart(failed))['switch'])
+        for requested in (app_id, app_url, '--guest', '--incognito'):
+            with self.subTest(requested=requested):
+                failed = start([profile, requested, '--', '--app-id=literal'], FIXTURE_FAILED_WAYLAND_START='1')
+                restarted = start(chromium_restart(failed))
+                self.assertIn(requested, restarted['switch'])
+                self.assertFalse(any(s.startswith(carrier) for s in restarted['switch']))
+                self.assertNotIn('--app-id=literal', restarted['switch'])
+                self.assertEqual(restarted['arg'], ['--app-id=literal'])
+                self.assertEqual(restarted['app'], ['ardia', profile, requested, '--', '--app-id=literal'])
+                later = start(chromium_restart(restarted))
+                self.assertNotIn(requested, later['switch'])
+                self.assertEqual(later['arg'], [])
+
+        typed = ['--ardia-shared-wayland-display', '--ozone-platform=wayland', app_id,
+                 app_url, '--incognito', '--guest', '--data-dir', '/tmp/ardia-restart',
+                 '--open-url', 'https://example.com/opened', 'https://example.com/a b?c=d']
+        asked = typed[2:6]
+        restarted = start(chromium_restart(start(typed, FIXTURE_FAILED_WAYLAND_START='1')))
+        for switch in [*asked, '--ozone-platform=x11', '--ardia-wayland-fell-back']:
+            self.assertIn(switch, restarted['switch'])
+        self.assertNotIn('--ardia-shared-wayland-display', restarted['switch'])
+        self.assertEqual(restarted['arg'], ['/tmp/ardia-restart', 'https://example.com/opened', 'https://example.com/a b?c=d'])
+        self.assertEqual(restarted['app'], ['ardia', '--user-data-dir=/tmp/ardia-restart/Chromium', *typed])
+        self.assertEqual([switch for switch in restarted['switch'] if 'example.com' in switch], ['--app=https://example.com/app'])
+
+        later = start(chromium_restart(restarted))
+        self.assertEqual(later['arg'], [])
+        self.assertEqual([value for values in later.values() for value in values if value in asked or 'example.com' in value], [])
 
     def test_app_library_mode_requires_a_regular_file_or_symlink_to_one(self):
         dir_bundle = self.root / 'app-library-dir-entry'
