@@ -1834,14 +1834,29 @@ mod tests {
         bus.publish(E::Started);
         assert_eq!(block_on(late.next()), None);
         assert_eq!((bus.subscriber_count(), bus.is_closed()), (0, true));
+    }
+
+    #[test]
+    fn publishing_on_another_thread_wakes_a_pending_subscription() {
+        struct Woken(std::sync::atomic::AtomicBool);
+
+        impl std::task::Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
 
         let (bus, mut ev) = sub(EventBus::new());
-        let thread = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            bus.publish(close(9));
-        });
-        assert_eq!(block_on(ev.next()), Some(close(9)));
-        thread.join().unwrap();
+        let woken = Arc::new(Woken(false.into()));
+        let waker = woken.clone().into();
+        let mut cx = Context::from_waker(&waker);
+        assert!(ev.poll_next_unpin(&mut cx).is_pending());
+        assert!(!woken.0.load(Ordering::SeqCst));
+        std::thread::spawn(move || bus.publish(close(9)))
+            .join()
+            .unwrap();
+        assert!(woken.0.load(Ordering::SeqCst));
+        assert_eq!(ev.poll_next_unpin(&mut cx), Poll::Ready(Some(close(9))));
     }
 
     #[test]
