@@ -209,10 +209,14 @@ public final class AppModel {
   }
 
   public func followMode(of tab: CoreTab) {
+    followMode(incognito: tab.isPrivate)
+  }
+
+  public func followMode(incognito: Bool) {
     if modeBeforeDetour == nil {
-      isIncognito = tab.isPrivate
+      isIncognito = incognito
     } else {
-      modeBeforeDetour = tab.isPrivate
+      modeBeforeDetour = incognito
     }
   }
 
