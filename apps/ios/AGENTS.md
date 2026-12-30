@@ -5,7 +5,7 @@ applies (no comments in code, no attribution, issues first).
 
 ## What this is
 
-This SwiftUI app is the one `ios-release.yml` ships, in place of the older Expo app. The native Android app in
+This SwiftUI app is the one `release-mobile.yml` ships, in place of the older Expo app. The native Android app in
 `apps/android` shares its Rust core. Use UIKit for features such as WKWebView hosting that need it.
 
 Logic shared with the Mac lives in Rust and reaches Swift through UniFFI. UniFFI is pinned to `=0.33.0` and uses proc
@@ -424,8 +424,8 @@ always the replacement identity.
   `crates/app/resources/ubol-webkit.sh` (the Mac app's converter) and copies the `.rules` files of the lists it
   enables by default plus `annoyances-cookies`. A Release build fails without them, a Debug build warns, and without
   the folder Block Ads falls back to the few dozen hosts in `BuiltInBlockRules.swift`.
-- `ios-release.yml` archives only this app: its `app` input takes `native` and nothing else. `release.yml` passes only
-  `mode`.
+- The `release` job in `release-mobile.yml` archives this app on GitHub's `xcode-27` runner. Keep its
+  `DEVELOPER_DIR` identical to the `ios` job in `_mobile.yml` when updating Xcode (#19426).
 - Both apps ship under one App Store record, so their release inputs live here and both `release-ios` scripts read
   them: `scripts/asc.mjs` (App Store Connect: next build, wait, public link, testers, certificates, preflight, listing,
   App Review) and its test, `scripts/check-privacy-keys`, `Config/release-version`, `Config/first-iphone-only-build`,
@@ -493,7 +493,7 @@ These are read only when `ArdiaTestBuild` is YES (the Debug configuration). Rele
 - A signed in-place upgrade over Expo and rollback to Expo have not been tested end to end on a real device.
 - Expo's `com.ardia.browser.ios.share-outbox` processing task and `processing` background mode are not carried
   over. What iOS does with a request Expo had already scheduled is untested.
-- `mobile-core.yml` builds the app and runs `ArdiaUI` on macOS and `ArdiaRuntime` on an iOS simulator.
+- `_mobile.yml` builds the app and runs `ArdiaUI` on macOS and `ArdiaRuntime` on an iOS simulator.
   One simulator runs all of `ArdiaRuntime`: each new simulator keeps 12 cores busy for over a minute while it sets
   itself up, so splitting the suites over three was slower and made tests time out. Six suites that load pages run at
   once (`PageTurns`), so give a page suite over about 30 s a second suite. Suites that clear website data run alone,
