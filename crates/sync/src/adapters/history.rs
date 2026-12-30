@@ -560,10 +560,10 @@ pub fn merged_state(
 mod tests {
     use super::*;
     use crate::adapters::data_engine::fake;
-    use crate::adapters::tests_support::{MemoryTransport, run_cycle};
+    use crate::adapters::tests_support::{MemoryTransport, joined, run_cycle};
     use state::sync_engine::scope::ScopeState;
 
-    fn entry(url: &str, title: &str, times: &[i64]) -> HistoryEntry {
+    pub(super) fn entry(url: &str, title: &str, times: &[i64]) -> HistoryEntry {
         HistoryEntry {
             url: url.into(),
             title: title.into(),
@@ -580,13 +580,6 @@ mod tests {
         let engine = state.engine_profile(&ProfileId::default_profile());
         Arc::make_mut(&mut state.history).insert(engine, Arc::new(History::from_entries(entries)));
         state
-    }
-
-    fn joined() -> ScopeState {
-        ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        }
     }
 
     fn cycle(transport: &MemoryTransport, cx: &CycleContext, scope: &mut ScopeState, device: &str) {

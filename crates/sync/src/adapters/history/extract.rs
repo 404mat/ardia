@@ -269,35 +269,19 @@ pub(super) fn extract_for_adapter(
 mod tests {
     use super::*;
     use crate::adapters::data_engine::fake;
+    use crate::adapters::history::tests::entry;
     use crate::adapters::history::{HISTORY_KEPT_MS, HistoryAdapter};
-    use crate::adapters::tests_support::{MemoryTransport, run_cycle, run_cycle_with_clock};
+    use crate::adapters::tests_support::{
+        MemoryTransport, joined, run_cycle, run_cycle_with_clock,
+    };
     use state::BrowserState;
     use state::sync_engine::scope::{Adapter, ScopeState};
-
-    fn entry(url: &str, title: &str, times: &[i64]) -> HistoryEntry {
-        HistoryEntry {
-            url: url.into(),
-            title: title.into(),
-            favicon: None,
-            visits: times.len() as u32,
-            last_visit: *times.last().unwrap(),
-            visit_times: times.to_vec(),
-            earlier_visit: None,
-        }
-    }
 
     fn state_with(history: History) -> BrowserState {
         let mut state = BrowserState::default();
         let engine = state.engine_profile(&ProfileId::default_profile());
         Arc::make_mut(&mut state.history).insert(engine, Arc::new(history));
         state
-    }
-
-    fn joined() -> ScopeState {
-        ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        }
     }
 
     fn step_rng(seed: &mut u64) -> u64 {
