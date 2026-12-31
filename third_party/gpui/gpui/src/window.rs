@@ -1110,25 +1110,22 @@ impl HitboxLayer {
             return false;
         }
         let frame = &window.rendered_frame;
-        let Some(marker) = frame
-            .hitboxes
-            .iter()
-            .rposition(|hitbox| hitbox.id == self.marker)
-        else {
-            return false;
-        };
-        let start = marker + 1;
-        !frame.hitboxes[start..]
-            .iter()
-            .enumerate()
-            .any(|(offset, hitbox)| {
-                hitbox.behavior != HitboxBehavior::Normal
-                    && !frame.drag_preview_hitboxes.contains(&(start + offset))
-                    && hitbox
-                        .bounds
-                        .intersect(&hitbox.content_mask.bounds)
-                        .contains(&position)
-            })
+        let mut uncovered = false;
+        frame.for_each_hitbox_front_to_back(|index, hitbox| {
+            uncovered = hitbox.id == self.marker;
+            let covers = hitbox.behavior != HitboxBehavior::Normal
+                && !frame.drag_preview_hitboxes.contains(&index)
+                && hitbox
+                    .bounds
+                    .intersect(&hitbox.content_mask.bounds)
+                    .contains(&position);
+            if uncovered || covers {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        });
+        uncovered
     }
 }
 
@@ -2182,25 +2179,44 @@ impl Frame {
         &self,
         mut f: impl FnMut(usize, &Hitbox) -> std::ops::ControlFlow<()>,
     ) {
+        let bands = &self.scene.fast_popups.hitboxes;
+        if bands.is_empty() {
+            let _ = self.try_each_hitbox_last_painted_first(f);
+            return;
+        }
+        for in_popup in [true, false] {
+            let flow = self.try_each_hitbox_last_painted_first(|index, hitbox| {
+                if (bands.band_at(index) != 0) == in_popup {
+                    f(index, hitbox)
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            });
+            if flow.is_break() {
+                return;
+            }
+        }
+    }
+
+    #[inline]
+    fn try_each_hitbox_last_painted_first(
+        &self,
+        mut f: impl FnMut(usize, &Hitbox) -> std::ops::ControlFlow<()>,
+    ) -> std::ops::ControlFlow<()> {
         if self.hitbox_paint_order.is_empty() {
             for (index, hitbox) in self.hitboxes.iter().enumerate().rev() {
-                if f(index, hitbox).is_break() {
-                    return;
-                }
+                f(index, hitbox)?;
             }
-            return;
+            return std::ops::ControlFlow::Continue(());
         }
         let ordered_len = self.hitbox_paint_order.len();
         for index in (ordered_len..self.hitboxes.len()).rev() {
-            if f(index, &self.hitboxes[index]).is_break() {
-                return;
-            }
+            f(index, &self.hitboxes[index])?;
         }
         for &index in self.hitbox_paint_order.iter().rev() {
-            if f(index, &self.hitboxes[index]).is_break() {
-                return;
-            }
+            f(index, &self.hitboxes[index])?;
         }
+        std::ops::ControlFlow::Continue(())
     }
 
     fn hit_test_direct_uncached(&self, position: Point<Pixels>) -> HitTest {
