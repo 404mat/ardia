@@ -139,6 +139,10 @@ fn move_over(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+pub fn flush_before_rename(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
 pub fn sync_folder(_folder: &Path) -> io::Result<()> {
     Ok(())
 }
