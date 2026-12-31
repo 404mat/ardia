@@ -349,7 +349,7 @@ pub fn importable_address(
             && digits
                 .iter()
                 .enumerate()
-                .all(|(i, c)| c.is_ascii_digit() || (i == 5 && *c == '-'));
+                .all(|(i, c)| c.is_ascii_digit() || (digits.len() == 10 && i == 5 && *c == '-'));
         if !address.contains_key("state") || !(five || nine) {
             return None;
         }
@@ -718,6 +718,21 @@ mod tests {
         assert!(same_state("NY", "New York"));
         assert!(same_value("phone", "+1 555 123 4567", "5551234567"));
         assert_eq!(display_phone("5551234567"), "+1 555-123-4567");
+    }
+
+    #[test]
+    fn us_zip_codes_need_five_or_nine_digits() {
+        let region = |_: &str, _: &str| Some("US".to_owned());
+        let accepts = |zip: &str| {
+            let raw = json!({ "street": "1 Main St", "city": "Austin", "state": "TX", "postalCode": zip, "country": "US" });
+            importable_address(&raw, &region).is_some()
+        };
+        for good in ["78701", "787011234", "78701-1234"] {
+            assert!(accepts(good), "{good}");
+        }
+        for bad in ["78701-123", "78701-12345", "7870-11234", "78701-"] {
+            assert!(!accepts(bad), "{bad}");
+        }
     }
 
     #[test]
