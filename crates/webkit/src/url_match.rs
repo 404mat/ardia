@@ -23,9 +23,9 @@ fn valid_host_pattern(host: &str) -> bool {
     let host = match host.rsplit_once(':') {
         Some((name, port)) => {
             let port_ok = port == "*"
-                || (!port.is_empty()
-                    && port.len() <= 5
-                    && port.chars().all(|c| c.is_ascii_digit()));
+                || (!port.starts_with('0')
+                    && port.chars().all(|c| c.is_ascii_digit())
+                    && port.parse::<u16>().is_ok());
             if !port_ok {
                 return false;
             }
@@ -236,6 +236,22 @@ mod tests {
         assert!(compile("file:///*").is_none());
         let heavy = format!("https://example.com/{}", "*a".repeat(MAX_MATCH_STARS + 1));
         assert!(compile(&heavy).is_none(), "star-heavy patterns are refused");
+    }
+
+    #[test]
+    fn host_pattern_ports_are_real_ports() {
+        for port in ["*", "1", "80", "8080", "65535"] {
+            assert!(
+                valid_match(&format!("https://example.com:{port}/*")),
+                "{port}"
+            );
+        }
+        for port in ["", "0", "00080", "65536", "99999", "+80", "8a"] {
+            assert!(
+                !valid_match(&format!("https://example.com:{port}/*")),
+                "{port}"
+            );
+        }
     }
 
     #[test]
