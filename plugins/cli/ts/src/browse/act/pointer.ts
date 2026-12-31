@@ -1355,24 +1355,28 @@ export async function hover(page: Page, element: Element, humanize: boolean, pos
   );
 }
 
-export const TOUCH_PROBE = "() => navigator.maxTouchPoints > 0";
-export const TOUCH_OFF =
-  "couldn't confirm touch support in this tab, so it got a mouse click. `set device <phone>` turns touch on";
+export const TOUCH_PROBE = `() => {
+  const points = navigator.maxTouchPoints;
+  if (points === 0) return false;
+  return points > 0 ? true : null;
+}`;
 
-export async function touchEmulated(page: Page, frame: string | null): Promise<boolean> {
+async function touchFallback(page: Page, frame: string | null): Promise<string | null> {
   try {
-    return Boolean(await page.call(TOUCH_PROBE, [], { frame: frame || page.mainFrame, read: true }));
+    const support = await page.call(TOUCH_PROBE, [], { frame: frame || page.mainFrame, read: true });
+    if (support === true) return null;
+    if (support === false) return "navigator.maxTouchPoints is 0. Use `set device <phone>` to enable touch";
   } catch (error) {
-    if (error instanceof OutcomeUnknown || error instanceof ConnectionLost) throw error;
-    if (error instanceof BrowseError) return false;
-    throw error;
+    if (error instanceof OutcomeUnknown || error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
   }
+  return "Ardia couldn't check touch support in this document";
 }
 
-export async function tap(page: Page, element: Element, humanize: boolean): Promise<boolean> {
-  if (!(await touchEmulated(page, element.frame))) {
+export async function tap(page: Page, element: Element, humanize: boolean): Promise<{ touch: true } | { touch: false; reason: string }> {
+  const reason = await touchFallback(page, element.frame);
+  if (reason !== null) {
     await click(page, element, humanize);
-    return false;
+    return { touch: false, reason };
   }
   const [x, y] = await targetPoint(page, element, humanize);
   const input = inputOf(page);
@@ -1385,7 +1389,7 @@ export async function tap(page: Page, element: Element, humanize: boolean): Prom
     input.heldTouch = null;
   });
   input.pointer.position = [x, y];
-  return true;
+  return { touch: true };
 }
 
 function hundredths(value: number): number {

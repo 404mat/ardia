@@ -382,6 +382,7 @@ describe.skipIf(!CHROME)("round-trip commands against headless Chrome (plugins#1
       expect(seen, message).toEqual(expected);
       expect(touch).toBe(device === "iphone 14");
       expect(message.includes("mouse click")).toBe(device === "desktop");
+      expect(message.includes("maxTouchPoints is 0")).toBe(device === "desktop");
     }
   });
 });

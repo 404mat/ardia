@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { opaqueSlot } from "../opaque.ts";
 import os from "node:os";
 import path from "node:path";
-import { click, hover, mouseClickAt, mouseClickBatch, mouseStroke, type Position, tap, TOUCH_OFF } from "../act/pointer.ts";
+import { click, hover, mouseClickAt, mouseClickBatch, mouseStroke, type Position, tap } from "../act/pointer.ts";
 import { drag, listAfter, listBefore } from "../act/drag.ts";
 import { uploadFiles } from "../act/upload.ts";
 import { hoverResult, markOverlays, revealedAfter } from "../act/reveal.ts";
@@ -188,8 +188,8 @@ async function cmdClick(ctx: Ctx, argv: string[]): Promise<Result> {
     return new Result({ clicked: selector, newTab: ctx.state.tabId(tab.targetId), url: tab.url });
   }
   if (options["touch"]) {
-    const [touched, report] = await observe(ctx, page, () => tap(page, element, humanize));
-    const done = touched ? new Result({ clicked: selector, touch: true }) : new Result({ clicked: selector, touch: false }, `✓ Done (${TOUCH_OFF})`);
+    const [input, report] = await observe(ctx, page, () => tap(page, element, humanize));
+    const done = new Result({ clicked: selector, touch: input.touch }, input.touch ? undefined : `✓ Done (used a mouse click because ${input.reason})`);
     return consentNote(ctx, attach(done, report));
   }
   const [, report] = await observe(ctx, page, () => click(page, element, humanize, 1, (options["button"] as string | undefined) || "left", null, position));
