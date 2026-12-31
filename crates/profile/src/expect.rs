@@ -46,6 +46,7 @@ pub(crate) struct Watchdog {
     gates: gates::Gates,
     frustration: frustration::Frustration,
     health: health::Table,
+    focused: Option<u64>,
     carried: Option<frustration::Carried>,
     carried_until_ns: u64,
     carried_retry_ns: Option<u64>,
@@ -60,6 +61,7 @@ impl Watchdog {
             gates: gates::Gates::new(),
             frustration: frustration::Frustration::new(),
             health: health::Table::new(),
+            focused: None,
             carried: None,
             carried_until_ns: 0,
             carried_retry_ns: None,
@@ -159,6 +161,15 @@ impl Watchdog {
         self.health.presented(window, at_ns);
         self.registry
             .fulfil_where(Kind::WindowFirstFrame, |surface| surface.window == window);
+    }
+
+    fn follow_focus(&mut self, window: Option<u64>) -> bool {
+        self.health.set_focused(window);
+        if let Some(window) = window {
+            self.registry
+                .fulfil_where(Kind::FocusFollow, |surface| surface.window == window);
+        }
+        std::mem::replace(&mut self.focused, window) != window
     }
 
     pub(crate) fn drain(
@@ -314,13 +325,9 @@ pub fn ardia_focused(window: Option<u64>) {
     if !ENABLED {
         return;
     }
-    record_flight(EventKind::FocusChange, u16::from(window.is_some()), 0);
-    let mut watchdog = WATCHDOG.lock();
-    watchdog.health.set_focused(window);
-    if let Some(window) = window {
-        watchdog
-            .registry
-            .fulfil_where(Kind::FocusFollow, |surface| surface.window == window);
+    let changed = WATCHDOG.lock().follow_focus(window);
+    if changed {
+        record_flight(EventKind::FocusChange, u16::from(window.is_some()), 0);
     }
 }
 
