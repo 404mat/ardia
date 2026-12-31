@@ -420,6 +420,37 @@ fn a_selected_tab_with_no_engine_tab_sends_null() {
 }
 
 #[test]
+fn a_window_with_only_a_new_tab_names_the_profile_it_shows() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, window) = world(true);
+    let engine_window = app.engine_window(&window).unwrap();
+    let home = app.store().snapshot().profile_order[0].clone();
+    let described = || {
+        engine
+            .calls()
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                MockCall::Window(sent_to, WindowCommand::ExtensionWindow { tabs, profile, .. })
+                    if *sent_to == engine_window =>
+                {
+                    Some((tabs.clone(), *profile))
+                }
+                _ => None,
+            })
+            .expect("the window was described")
+    };
+    let state = app.store().snapshot();
+    let shown = state.shown_page(window.as_str()).expect("a shown page");
+    assert!(state::tabs::is_new_tab_url(&shown.url));
+    app.unbind_tab(&shown.id);
+    app.sync_extension_windows_now();
+    let loaded = app.engine_profile(&home);
+    assert!(loaded.is_some());
+    assert_eq!(described(), (Vec::new(), loaded));
+}
+
+#[test]
 fn nothing_is_sent_again_while_nothing_changed() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, window) = world(true);
@@ -713,6 +744,7 @@ fn a_snapshot_that_only_changes_the_size_is_told_apart() {
         active: None,
         pinned: 0,
         size: Some((1504, 816)),
+        profile: None,
     };
     let resized = ExtensionWindow {
         size: Some((900, 600)),

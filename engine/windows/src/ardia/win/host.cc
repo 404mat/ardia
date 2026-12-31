@@ -2595,6 +2595,10 @@ std::optional<std::string> Host::DesktopNameOf(Profile* profile) const {
   return PrivateSessions::Get()->NameForOffer(profile, NameOfProfile(profile));
 }
 
+Profile* Host::LoadedProfileNamed(const std::string& name) const {
+  return FindLoadedProfile(name);
+}
+
 gfx::Rect Host::WindowBounds(uint64_t app_window, const gfx::Size&) const {
   HWND window = ParentOfId(app_window);
   WINDOWPLACEMENT placement = {.length = sizeof(placement)};

@@ -3981,6 +3981,20 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertIn('args.FindInt("pinned")', self.host)
         self.assertIn('found->second.state, active, pinned,', self.host)
 
+    def test_a_window_without_a_web_tab_is_listed_for_its_shown_profile(self):
+        start = self.patch.index('+  void SetAppWindow(')
+        record = self.patch[start:self.patch.index('\n+  }\n', start)]
+        self.assertIn('membership_.SetHome(app_window,', record)
+        self.assertIn('reserved_profiles_[*window.home] = home->GetWeakPtr();', record)
+        build = self.patch[self.patch.index('+  Model Build() {'):]
+        focus = build[:build.index('+    return model;\n')].rsplit('for (const auto& [app_window, window] : app_windows_)', 1)[1]
+        self.assertLess(focus.index('policy::HomeHasFocus('), focus.index('policy::PreferredTabs('))
+        self.assertIn('args.FindString("profile")', self.host)
+        self.assertIn('delegate_->LoadedProfileNamed(*found->second.profile)', self.host)
+        self.assertIn('std::move(done), home);', self.host)
+        self.assertIn('return ardia::desktop::FindLoadedDesktopProfile(name);', self.app_host)
+        self.assertIn('return FindLoadedProfile(name);', (WIN / 'host.cc').read_text())
+
     def test_a_popup_is_never_opened_in_a_window_that_was_not_asked_for(self):
         start = self.patch.index('ActionOpenPopupFunction::Run() {')
         popup = self.patch[start:self.patch.index('\ndiff --git ', start)]
@@ -3993,7 +4007,7 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_the_window_checks_know_the_current_window_and_other_profiles(self):
         checks = ('bool CanSee(', 'std::optional<int> SeenWindowId(', 'std::vector<content::WebContents*> TabsOf(',
-                  'bool HasNoWebTab(')
+                  'bool HasNoWebTab(', 'std::optional<int> SeenWindowOfTab(', 'WindowController* AnchorOf(')
         code = '\n'.join(patch_function(self.patch, f'+{check}') + '\n+}' for check in checks)
         run_with_real_code('extension_window_checks_test.cc', {'CHECKS': re.sub(r'(?m)^\+', '', code)})
 
@@ -4008,8 +4022,28 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         lacks = r'\+ +if \(ardia_app_windows::HasNoWebTab\(this, window_id\)\) \{\n'
         self.assertRegex(self.patch, guard + lacks + r'\+    \*error = "[^"]+";\n\+    return nullptr;\n\+  \}\n\+#endif\n'
                                      r'   WindowController\* window_controller =\n[^\n]+chrome_details_, window_id,')
-        self.assertRegex(self.patch, guard + lacks + r'\+      return RespondNow\(Error\("[^"]+"\)\);\n\+    \}\n\+#endif\n'
-                                     r'     target_window = ExtensionTabUtil::GetControllerFromWindowID\(')
+        self.assertRegex(self.patch, guard + lacks + r'\+      if \(params->options\.create_properties &&\n'
+                                     r'\+          params->options\.create_properties->window_id\) \{\n'
+                                     r'\+        return RespondNow\(Error\("[^"]+"\)\);\n')
+
+    def test_the_current_app_window_decides_even_without_a_page(self):
+        details = self.patch[self.patch.index('+++ b/chrome/browser/extensions/chrome_extension_function_details.cc'):]
+        self.assertRegex(details, r'ardia_app_windows::CurrentWindowId\(function_\)\) \{\n'
+                                  r'\+    return ardia_app_windows::AnchorOf\(\*current\);')
+        self.assertIn('+  if (!window_controller && !app_window) {', self.patch)
+        self.assertIn('+  if (!current_browser && !app_window) {', self.patch)
+
+    def test_a_new_tab_is_placed_only_in_a_window_of_its_own_profile(self):
+        bind = self.patch[self.patch.index('+  std::optional<Placement> BindPlacement('):]
+        self.assertIn('if (placement.profile != profile) {', bind[:bind.index('\n+  }\n+\n')])
+        self.assertIn('placement.profile = ProfileKey(window->profile.get());',
+                      patch_function(self.patch, '+void PlaceNextTab('))
+
+    def test_a_move_treats_what_the_extension_cannot_see_as_missing(self):
+        move = patch_function(self.patch, 'TabsMoveFunction::MoveArdiaTabs(')
+        self.assertIn('ardia_app_windows::SeenWindowOfTab(this, tab_id)', move)
+        self.assertIn('return ardia_app_windows::CanSee(this, id);', move)
+        self.assertNotIn('IsAppWindowId', move)
 
     def test_the_first_tab_of_an_empty_window_gets_its_own_page(self):
         create = patch_function(self.patch, 'ExtensionFunction::ResponseAction TabsCreateFunction::Run() {')

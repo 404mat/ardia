@@ -247,6 +247,8 @@ pub enum WindowCommand {
         pinned: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<(i32, i32)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<EngineProfileId>,
     },
     ExtensionWindowClosing,
     ExtensionRequestFailed {
@@ -553,6 +555,7 @@ mod tests {
             active: None,
             pinned: 0,
             size: None,
+            profile: None,
         };
         assert_eq!(
             serde_json::to_value(&extension_window).unwrap(),
@@ -566,10 +569,11 @@ mod tests {
             active: Some(tab(2)),
             pinned: 1,
             size: Some((1504, 816)),
+            profile: EngineProfileId::from_raw(3),
         };
         assert_eq!(
             serde_json::to_value(&with_active).unwrap(),
-            json!({"op": "extensionWindow", "tabs": [4, 2], "focused": false, "state": "normal", "active": 2, "pinned": 1, "size": [1504, 816]})
+            json!({"op": "extensionWindow", "tabs": [4, 2], "focused": false, "state": "normal", "active": 2, "pinned": 1, "size": [1504, 816], "profile": 3})
         );
         let failed = WindowCommand::ExtensionRequestFailed {
             request: "r7".into(),

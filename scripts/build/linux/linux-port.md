@@ -2241,7 +2241,9 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   adds a registry (`ardia_app_windows`) that `ac_desktop_extension_windows.cc`, shared with the Windows host, turns on
   at start.
   - Extensions see one window per Ardia window and engine profile. Its tabs are listed in sidebar order, pinned
-    first, and the active tab is the one on screen.
+    first, and the active tab is the one on screen. A window that shows only a New Tab is listed without tabs for the
+    profile it shows, so `windows.getCurrent()` still answers with its size. A call that defaults to the current window's active tab, such as
+    `tabs.update()` without an id, takes the profile's last focused window that has a web tab then.
   - The app sends each changed window's tabs, focus and state as `window.op` `extensionWindow` and calls
     `extensionWindowClosing` before a whole window closes, also when Ardia quits. The registry turns the differences into Chrome's tab and
     window events in Firefox's order.

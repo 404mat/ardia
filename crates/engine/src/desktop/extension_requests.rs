@@ -47,17 +47,24 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             active,
             pinned,
             size,
+            profile,
         } = command
         else {
             return self.window_op_command(window, command);
         };
-        let (keys, active_key, pinned_keys): (Vec<String>, Option<String>, usize) = {
+        let (keys, active_key, pinned_keys, profile): (
+            Vec<String>,
+            Option<String>,
+            usize,
+            Option<EngineProfileId>,
+        ) = {
             let state = self.shared.state.lock();
             let key_of = |tab: &EngineTabId| state.tabs.get(tab).map(|entry| entry.key.clone());
             (
                 tabs.iter().filter_map(key_of).collect(),
                 active.as_ref().and_then(key_of),
                 tabs.iter().take(pinned).filter_map(key_of).count(),
+                profile.filter(|id| state.profiles.contains_key(id)),
             )
         };
         let mut payload = json!({ "op": "extensionWindow", "tabs": keys, "focused": focused, "state": look, "active": active_key });
@@ -70,6 +77,9 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         if let Some((width, height)) = size {
             payload["widthDip"] = json!(width);
             payload["heightDip"] = json!(height);
+        }
+        if let Some(profile) = profile {
+            payload["profile"] = json!(profile);
         }
         self.window_op_payload(window, payload)
     }

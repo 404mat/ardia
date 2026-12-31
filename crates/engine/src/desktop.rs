@@ -4340,6 +4340,7 @@ mod tests {
                     active: Some(second),
                     pinned: 1,
                     size: Some((1504, 816)),
+                    profile: Some(profile),
                 },
             )
             .unwrap();
@@ -4354,6 +4355,7 @@ mod tests {
                     active: None,
                     pinned: 0,
                     size: None,
+                    profile: None,
                 },
             )
             .unwrap();
@@ -4369,11 +4371,12 @@ mod tests {
                 },
             )
             .unwrap();
+        let profile_name = engine.shared.state.lock().profiles[&profile].clone();
         assert_eq!(
             window_ops(&host),
             vec![
                 (
-                    json!({ "op": "extensionWindow", "tabs": [key_of(&engine, second), key_of(&engine, first)], "focused": true, "state": "maximized", "active": key_of(&engine, second), "pinned": 1, "widthDip": 1504, "heightDip": 816 }),
+                    json!({ "op": "extensionWindow", "tabs": [key_of(&engine, second), key_of(&engine, first)], "focused": true, "state": "maximized", "active": key_of(&engine, second), "pinned": 1, "widthDip": 1504, "heightDip": 816, "profile": profile_name }),
                     0x5000
                 ),
                 (
@@ -4571,6 +4574,7 @@ mod tests {
                     active: Some(tab),
                     pinned: 0,
                     size: None,
+                    profile: None,
                 },
             )
             .unwrap();

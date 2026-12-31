@@ -76,6 +76,7 @@ class Membership {
   void Forget(uint64_t app_window) {
     SetList(app_window, {});
     lists_.erase(app_window);
+    homes_.erase(app_window);
     std::erase_if(reserved_, [app_window](const WindowKey& key) {
       return key.app_window == app_window;
     });
@@ -84,6 +85,14 @@ class Membership {
   void Reserve(uint64_t app_window, uint64_t profile) {
     if (lists_.contains(app_window)) {
       reserved_.insert({app_window, profile});
+    }
+  }
+
+  void SetHome(uint64_t app_window, std::optional<uint64_t> profile) {
+    if (profile && lists_.contains(app_window)) {
+      homes_[app_window] = *profile;
+    } else {
+      homes_.erase(app_window);
     }
   }
 
@@ -123,6 +132,9 @@ class Membership {
     for (const WindowKey& key : reserved_) {
       placed[key];
     }
+    for (const auto& [app_window, profile] : homes_) {
+      placed[{app_window, profile}];
+    }
     return placed;
   }
 
@@ -130,10 +142,15 @@ class Membership {
   std::map<uint64_t, std::vector<int>> lists_;
   std::map<int, uint64_t> listed_in_;
   std::set<WindowKey> reserved_;
+  std::map<uint64_t, uint64_t> homes_;
 };
 
 inline bool HasFocus(uint64_t app_window, uint64_t holder, bool app_says) {
   return holder == 0 ? app_says : app_window == holder;
+}
+
+inline bool HomeHasFocus(int selected, int created) {
+  return selected == kNoTab && created == kNoTab;
 }
 
 inline bool OpenerHostsTheNewTab(int opener_window, int wanted_window) {

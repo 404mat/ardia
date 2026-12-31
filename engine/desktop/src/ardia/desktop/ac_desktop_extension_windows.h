@@ -45,6 +45,7 @@ class DesktopExtensionWindowsDelegate {
   virtual content::WebContents* TabWithKey(const std::string& key) const = 0;
   virtual std::string KeyOfTab(int tab_id) const = 0;
   virtual std::optional<std::string> DesktopNameOf(Profile* profile) const = 0;
+  virtual Profile* LoadedProfileNamed(const std::string& name) const = 0;
   virtual gfx::Rect WindowBounds(uint64_t app_window,
                                  const gfx::Size& described) const = 0;
   virtual AppPlace PlaceInApp(const gfx::Rect& bounds) const {
@@ -115,6 +116,7 @@ class DesktopExtensionWindows : public extensions::ardia_app_windows::Host {
     bool focused = false;
     std::string state;
     std::string active;
+    std::optional<std::string> profile;
     size_t pinned = 0;
     gfx::Size size;
   };

@@ -619,6 +619,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
         profile, DesktopNameOfProfile(profile));
   }
 
+  Profile* LoadedProfileNamed(const std::string& name) const override {
+    return ardia::desktop::FindLoadedDesktopProfile(name);
+  }
+
   gfx::Rect WindowBounds(uint64_t app_window,
                          const gfx::Size& described) const override {
     if (!IsRunningOnWayland()) {

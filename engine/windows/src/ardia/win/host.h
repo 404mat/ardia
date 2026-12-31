@@ -117,6 +117,7 @@ class Host : public TabStripModelObserver,
   content::WebContents* TabWithKey(const std::string& key) const override;
   std::string KeyOfTab(int tab_id) const override;
   std::optional<std::string> DesktopNameOf(Profile* profile) const override;
+  Profile* LoadedProfileNamed(const std::string& name) const override;
   gfx::Rect WindowBounds(uint64_t app_window,
                          const gfx::Size& described) const override;
   ardia::desktop::AppPlace PlaceInApp(const gfx::Rect& bounds) const override;

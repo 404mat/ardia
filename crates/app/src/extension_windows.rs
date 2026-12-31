@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use engine::commands::ExtensionWindowState;
-use engine::{BrowserEngine, EngineTabId, EngineWindowId, WindowCommand};
+use engine::{BrowserEngine, EngineProfileId, EngineTabId, EngineWindowId, WindowCommand};
 use state::windows::BrowserWindow;
 use state::{BrowserState, TabId, WindowId};
 
@@ -18,6 +18,7 @@ struct ExtensionWindow {
     active: Option<EngineTabId>,
     pinned: usize,
     size: Option<(i32, i32)>,
+    profile: Option<EngineProfileId>,
 }
 
 impl ExtensionWindow {
@@ -30,6 +31,7 @@ impl ExtensionWindow {
             active,
             pinned,
             size,
+            profile,
         } = self;
         *size != other.size
             && *engine_window == other.engine_window
@@ -38,6 +40,7 @@ impl ExtensionWindow {
             && *state == other.state
             && *active == other.active
             && *pinned == other.pinned
+            && *profile == other.profile
     }
 }
 
@@ -351,6 +354,11 @@ impl AppCoordinator {
                             .shown_page(id.as_str())
                             .and_then(|tab| bridge.tabs.by_left(&tab.id).copied()),
                         size: sizes.get(id).copied(),
+                        profile: bridge.profiles.engine_of(
+                            state
+                                .shown_page(id.as_str())
+                                .map_or(&window.profile_id, |tab| &tab.profile_id),
+                        ),
                     };
                     let described = bridge.extension_windows.sent.contains_key(id);
                     let done: Vec<String> = bridge
@@ -390,6 +398,7 @@ impl AppCoordinator {
                     active: wanted.active,
                     pinned: wanted.pinned,
                     size: wanted.size,
+                    profile: wanted.profile,
                 },
             );
             match sent {

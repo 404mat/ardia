@@ -179,6 +179,7 @@ struct Query {
     auto* params = &data;
     Results result_list;
     std::optional<int> visual_data = 0;
+    const std::optional<int> app_window = ardia_app_windows::CurrentWindowId(this);
 @@FILTER@@
     for (int id : {1, 2}) {
 @@APPEND@@
@@ -207,6 +208,9 @@ int main() {
   query.current = 30;
   assert(query.Run(-2, 98) == std::vector<int>({30}));
   assert(query.Run(10, 98) == std::vector<int>({10}));
+  query.current = 77;
+  assert(query.Run(-2, 0).empty() && query.Run(std::nullopt, 0) == std::vector<int>({30, 10}));
+  query.current = 30;
   member.window = 20;
   assert(GetWindowIdOfGroup(2) == 20);
   hosted.tabs = {&other};

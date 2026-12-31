@@ -109,6 +109,9 @@ base::DictValue DesktopExtensionWindows::Describe(const base::DictValue& args,
   if (const std::string* active = args.FindString("active")) {
     report.active = *active;
   }
+  if (const std::string* profile = args.FindString("profile")) {
+    report.profile = *profile;
+  }
   report.pinned = static_cast<size_t>(
       std::max(0, args.FindInt("pinned").value_or(0)));
   report.size = gfx::Size(args.FindInt("widthDip").value_or(0),
@@ -427,9 +430,12 @@ void DesktopExtensionWindows::Push(uint64_t app_window,
   const bool focused = desktop_extension_windows::HasFocus(
       app_window, reports_.contains(holder) ? holder : 0,
       found->second.focused);
+  Profile* home = found->second.profile
+                      ? delegate_->LoadedProfileNamed(*found->second.profile)
+                      : nullptr;
   app_windows::SetAppWindow(app_window, std::move(ids), focused,
                             found->second.state, active, pinned,
-                            std::move(done));
+                            std::move(done), home);
 }
 
 }
