@@ -3285,3 +3285,32 @@ fn replay_background_move_19488() {
         MoveBehind(67, 20, None),
     ]);
 }
+
+#[test]
+fn background_move_keeps_the_selected_shared_page() {
+    use Lane::*;
+    use Op::*;
+    let ops = [
+        DropTabsInProfile(vec![0], 0, None, Row),
+        AddToGroup(0, 0),
+        SplitBeside(0, 0),
+        Settings(221),
+        Activate(0),
+        RemovePane(0),
+        Activate(0),
+        SplitPane(0, 0),
+        SplitPane(0, 0),
+        Navigate(28),
+        NewTab(0, true, None, false),
+        Close(vec![35], false),
+        CloseElsewhere(vec![7, 3], false),
+        NewTab(0, true, None, false),
+        OpenWindow(0, false),
+        SplitPane(55, 0),
+        Pin(9, 0),
+        Activate(26),
+        MoveBehind(63, 1, None),
+    ];
+    let checked = keeps_the_state_consistent(&ops);
+    assert!(checked.is_ok(), "{checked:?}");
+}
