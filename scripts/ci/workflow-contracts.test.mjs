@@ -296,6 +296,33 @@ test("labeling a pull request land starts CI only while it is a draft, and other
   assert.ok(JSON.parse(land.if.match(/fromJSON\('(\[[^']*\])'\), github\.event\.label\.name/)[1]).includes("land"), "the Land gate reads the label itself");
 });
 
+test("Rust CI runs every doctest and test shard on pull requests and pushes, and verifies every shard's report", () => {
+  const { "rust-build": build, "rust-tests": shards, "rust-verify": verify } = workflow("ci.yml").jobs;
+  const running = (job, text) => {
+    const found = job.steps.filter(({ run }) => run?.includes(text));
+    assert.equal(found.length, 1, text);
+    assert.equal(found[0].if, undefined, text);
+    return found[0].run.trim().split("\n").at(-1);
+  };
+  for (const job of [build, shards, verify]) assert.equal(job.if, "needs.gate.outputs.run == 'true' && needs.gate.outputs.rust == 'true'");
+  assert.equal(
+    running(build, "test-runner.py linux-build "),
+    'python3 -I scripts/ci/test-runner.py linux-build "$RUNNER_TEMP/rust-tests" --crates "$CRATES" --harnesses --visual',
+    "the build that packs the tests runs every crate's doctests",
+  );
+  running(shards, "test-runner.py linux ");
+  const { shard } = shards.strategy.matrix;
+  assert.deepEqual(Object.keys(shards.strategy.matrix), ["shard"]);
+  assert.equal(new Set(shard).size, shard.length);
+  const report = shards.steps.find((step) => step.with?.name === "rust-report-${{ matrix.shard }}");
+  assert.equal(report.if, undefined);
+  assert.equal(report.with.path, "${{ runner.temp }}/linux-${{ matrix.shard }}.json");
+  assert.equal(report.with["if-no-files-found"], "error");
+  const reports = verify.steps.find(({ uses }) => uses?.startsWith("actions/download-artifact@")).with;
+  assert.deepEqual([reports.pattern, reports["merge-multiple"]], ["rust-report-*", true]);
+  assert.equal(running(verify, "test-runner.py verify-linux "), 'python3 -I scripts/ci/test-runner.py verify-linux "$RUNNER_TEMP"/reports/linux-*.json');
+});
+
 test("the CLI jobs in CI split every check and test file over parallel jobs, each running once per platform", () => {
   const { cli } = workflow("ci.yml").jobs;
   const { inputs, runs } = parse(read(".github/actions/cli/action.yml"));
