@@ -1417,6 +1417,8 @@
         "crates/shell-migration/src/fsafe/root.rs",
         "crates/shell-migration/src/fsafe/unix.rs",
         "crates/shell-migration/src/fsafe/windows.rs",
+        "crates/shell-migration/src/platform/unix.rs",
+        "crates/shell-migration/src/platform/windows.rs",
         "crates/shell-migration/src/migrate.rs",
         "crates/shell-migration/src/migrate/filenames.rs",
         "crates/shell-migration/src/migrate/transfer.rs",
