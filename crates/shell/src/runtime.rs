@@ -208,14 +208,15 @@ impl Queue {
     }
 
     fn send_held(&self, message: WorkerMsg, held: Option<Held>) -> bool {
-        let stamp = self.stamp.as_ref().and_then(|stamp| stamp());
-        self.tx
-            .send(Queued {
-                stamp,
-                held,
-                message,
-            })
-            .is_ok()
+        crate::host_module::with_safe_stamp(self.stamp.as_deref(), |stamp| {
+            self.tx
+                .send(Queued {
+                    stamp,
+                    held,
+                    message,
+                })
+                .is_ok()
+        })
     }
 }
 
@@ -1554,6 +1555,26 @@ fn store_duration(slot: &AtomicU64, duration: Duration) {
 mod tests {
     use super::*;
     use futures::StreamExt;
+
+    impl Queued {
+        pub(crate) fn into_message(self) -> WorkerMsg {
+            self.message
+        }
+    }
+
+    impl HostLink {
+        pub(crate) fn test_channel(
+            stamp: Option<Arc<dyn Fn() -> DispatchStamp + Send + Sync>>,
+        ) -> (Self, Receiver<Queued>) {
+            let (tx, rx) = channel();
+            (
+                Self {
+                    queue: Queue::new(tx, stamp),
+                },
+                rx,
+            )
+        }
+    }
 
     #[test]
     fn a_flood_of_coalesced_pointer_events_leaves_room_for_clicks_and_keys() {
