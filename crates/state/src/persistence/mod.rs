@@ -1,3 +1,4 @@
+mod asides;
 pub mod documents;
 pub mod guard;
 mod locked;
