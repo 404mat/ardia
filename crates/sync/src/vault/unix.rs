@@ -1,8 +1,10 @@
 use super::{Access, ICLOUD_SUFFIX, NewFolderError, Vault, is_dir, missing};
 #[cfg(test)]
 use super::{BEFORE_PLACE, FAIL_WRITES, IN_PLACE_STEP, RENAME_UNSUPPORTED};
+use crate::platform::sync::full_fsync;
 use ::fs::{atomic, beneath::Folder, file_coordination, posix};
 use state::sync_engine::{TransportError, sync_core::vault};
+use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 
@@ -220,8 +222,9 @@ impl Vault {
             let placed = access
                 .change(|| {
                     std::fs::create_dir(&staging)?;
-                    std::fs::write(&temporary, sealed)?;
-                    std::fs::File::open(&temporary)?.sync_all()
+                    let mut file = std::fs::File::create(&temporary)?;
+                    file.write_all(sealed)?;
+                    full_fsync(&file)
                 })
                 .and_then(|_| {
                     file_coordination::write(

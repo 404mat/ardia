@@ -262,3 +262,10 @@ read for one that's already gone. On Windows, Chromium enables `kSkipUndecryptab
 `chromium-win-strict-login-list.patch` makes `GetAllLogins` fail if even one login can't be decrypted. Sync can keep
 the Windows default and stop the write on a read error (#15417). On macOS and Linux, `PasswordReadsCanBePartial`
 blocks both Sync reads and writes when that feature is enabled.
+
+## Flushing records on a Samba share
+
+Samba requires a writable file handle for a flush. On macOS, a volume that refuses a full flush gets a plain `fsync`
+for files but not for folders, so the store still counts that folder flush as weak and keeps older copies (#18836).
+The store opens a temporary file for writing to flush it, and reopens it read-only only when the file has no write
+access, as under a umask of `0222` (#18836).
