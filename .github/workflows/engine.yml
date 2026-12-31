@@ -935,26 +935,29 @@ jobs:
           logs=$(mktemp -d "$RUNNER_TEMP/checker-tests.XXXXXX")
           files=(engine/scripts/tests/test_*.py)
           most=$(nproc)
-          for file in "${files[@]}"; do
-            while [ "$(jobs -rp | wc -l)" -ge "$most" ]; do
-              wait -n || true
-            done
-            name=${file##*/}
-            (
-              rc=0
-              python3 -m unittest "$file" -v > "$logs/$name.txt" 2>&1 || rc=$?
-              echo "$rc" > "$logs/$name.rc"
-            ) &
-          done
-          wait
+          lane_timeout=300
           failed=0
+          names=()
+          pids=()
           for file in "${files[@]}"; do
             name=${file##*/}
-            rc=$(cat "$logs/$name.rc" 2>/dev/null || echo unknown)
+            deadline=$((SECONDS + lane_timeout + 60))
+            until [ "$(jobs -rp | wc -l)" -lt "$most" ]; do
+              (( SECONDS < deadline )) || { failed=1; echo "::error::No checker test ended in time, so $name and the ones after it did not start"; break 2; }
+              sleep 0.1
+            done
+            timeout -s KILL "$lane_timeout" python3 -m unittest "$file" -v > "$logs/$name.txt" 2>&1 &
+            names+=("$name")
+            pids+=("$!")
+          done
+          for i in "${!pids[@]}"; do
+            name=${names[$i]}
+            rc=0
+            wait "${pids[$i]}" || rc=$?
             echo "::group::$name (exit $rc)"
-            cat "$logs/$name.txt"
+            cat "$logs/$name.txt" || true
             echo "::endgroup::"
-            if [[ "$rc" != 0 ]]; then
+            if [ "$rc" -ne 0 ]; then
               echo "::error::$name failed with exit $rc"
               failed=1
             fi

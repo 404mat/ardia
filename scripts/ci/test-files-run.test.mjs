@@ -264,7 +264,7 @@ test("a script that is only mentioned isn't followed", () => {
   const base = { [orphan]: "unittest.main()\n", [script]: `python3 ${orphan}\n` };
   const followed = (workflow, more = {}) => testFilesNothingRuns(fixture({ ...base, ...more, ".github/workflows/a.yml": workflow })).length === 0;
   const block = (shell) => step(`|\n${shell.split("\n").map((line) => `          ${line}`).join("\n")}`);
-  for (const run of [script, `./${script}`, `bash ${script}`, `bash -eu ${script} --flag`, `. ${script}`, `source "$root/${script}"`, `A=1 timeout -k 1m 5m ${script}`, `cd scripts/tool && ./check.sh`, `out=$(${script})`, `echo "$(${script})"`, `bash -c '${script} --flag'`, `true || { ${script}; }`]) {
+  for (const run of [script, `./${script}`, `bash ${script}`, `bash -eu ${script} --flag`, `. ${script}`, `source "$root/${script}"`, `A=1 timeout -k 1m 5m ${script}`, `timeout -s KILL 300 ${script}`, `timeout -s INT -k 1m 5m ${script}`, `cd scripts/tool && ./check.sh`, `out=$(${script})`, `echo "$(${script})"`, `bash -c '${script} --flag'`, `true || { ${script}; }`]) {
     assert.ok(followed(block(run)), `${run} runs it`);
   }
   for (const run of [`bash <<'SH'\n${script}\nSH`, `case "$x" in\n  a | b) ${script} ;;\nesac`, `(\n  cd scripts/tool\n  ./check.sh\n)`]) assert.ok(followed(block(run)), `${run} runs it`);
