@@ -15,10 +15,62 @@ pub(super) fn toolbar_popover_button(
     trigger: &'static str,
     button: IconButton,
 ) -> AnyElement {
+    let emit = c.emit.clone();
+    let target = tab.clone();
+    measured_button(c, tab, trigger, button, move |anchor, _, window, cx| {
+        emit.send(
+            Msg::ToggleToolbarPopover {
+                tab: target.clone(),
+                popover: popover.clone(),
+                anchor,
+            },
+            window,
+            cx,
+        );
+    })
+}
+
+pub(crate) fn page_action_button(
+    c: &Chrome,
+    tab: &TabId,
+    button: IconButton,
+    command: &'static str,
+    activate: Option<Msg>,
+) -> AnyElement {
+    let send = send_all(
+        c.emit,
+        activate
+            .into_iter()
+            .chain([Msg::command(command)])
+            .collect(),
+    );
+    if command != "share" {
+        return button.on_click(send).into_any_element();
+    }
+    let target = c
+        .state
+        .shown_peek(c.window.id.as_str())
+        .filter(|_| c.is_active(tab))
+        .map_or(tab, |peek| &peek.tab_id);
+    measured_button(c, target, command, button, move |_, event, window, cx| {
+        send(event, window, cx);
+    })
+}
+
+fn measured_button(
+    c: &Chrome,
+    tab: &TabId,
+    trigger: &'static str,
+    button: IconButton,
+    click: impl Fn(
+        crate::window::hover_hold::ToolbarPopoverAnchor,
+        &gpui::ClickEvent,
+        &mut gpui::Window,
+        &mut gpui::App,
+    ) + 'static,
+) -> AnyElement {
     let anchor = crate::window::hover_hold::ToolbarPopoverTrigger::new(c, tab, trigger);
     let measured = anchor.clone();
-    let tab = tab.clone();
-    let emit = c.emit.clone();
     div()
         .flex_none()
         .on_children_prepainted(move |children, window, _| {
@@ -27,15 +79,7 @@ pub(super) fn toolbar_popover_button(
             }
         })
         .child(button.on_click(move |event, window, cx| {
-            emit.send(
-                Msg::ToggleToolbarPopover {
-                    tab: tab.clone(),
-                    popover: popover.clone(),
-                    anchor: anchor.anchor(event.position()),
-                },
-                window,
-                cx,
-            );
+            click(anchor.anchor(event.position()), event, window, cx);
         }))
         .into_any_element()
 }

@@ -5717,10 +5717,15 @@ impl BrowserWindowView {
             layout.sidebar_shows_address() && (layout.sidebar.is_some() || layout.peek.is_some());
         let toolbar_address_visible = !layout.sidebar_shows_address() && layout.toolbar > 0.0;
         let shown_tabs = self.shown_split_panes();
+        let peek_tab = state
+            .shown_peek(self.window_id.as_str())
+            .filter(|_| !page_full)
+            .and_then(|peek| state.tab(peek.tab_id.as_str()).cloned());
         let shown_toolbar_tab =
             |tab: &TabId| active.as_ref().is_some_and(|a| &a.id == tab) || shown_tabs.contains(tab);
         crate::window::hover_hold::retain_toolbar_popover_triggers(
             self.window_id.as_str(),
+            peek_tab.as_ref().map(|peek| &peek.id),
             shown_toolbar_tab,
         );
         if !sidebar_address_visible {
@@ -5843,10 +5848,6 @@ impl BrowserWindowView {
             page_slots.is_some(),
             window.shades_foreign_windows(),
         );
-        let peek_tab = state
-            .shown_peek(self.window_id.as_str())
-            .filter(|_| !page_full)
-            .and_then(|peek| state.tab(peek.tab_id.as_str()).cloned());
         let peek_shown = peek_tab.as_ref().and_then(|_| self.peek_shown(cx));
         let controls_page = self.site_controls_page(&chrome, page);
         let presentation = crate::native_popover::present(

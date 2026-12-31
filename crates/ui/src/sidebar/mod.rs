@@ -814,13 +814,12 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
     let mut trailing = Vec::new();
     if shown.page {
         let action = crate::content::toolbar::page_action(c, tab);
-        trailing.push(field_control(
+        trailing.push(crate::content::toolbar::page_action_button(
             c,
-            action.field_id,
-            action.glyph,
-            false,
-            action.tip,
-            Msg::command(action.command),
+            &tab.id,
+            field_control_button(c, action.field_id, action.glyph, false, action.tip),
+            action.command,
+            None,
         ));
     }
     if shown.site_controls {

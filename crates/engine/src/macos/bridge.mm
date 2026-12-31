@@ -4743,14 +4743,14 @@ extern "C" ArdiaBridgeStatus ardia_bridge_share(const char *json, void *view, do
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height)) return ARDIA_BRIDGE_BAD_ARGUMENT;
     NSView *anchor = (__bridge NSView *)view;
     NSRect rect = NSMakeRect(x, y, width, height);
-    NSRectEdge edge = NSRectEdgeMinY;
+    NSRectEdge edge = anchor.isFlipped ? NSRectEdgeMaxY : NSRectEdgeMinY;
     if (Flag(spec, @"inWindow") && anchor.window) {
       rect = [anchor convertRect:rect fromView:nil];
       edge = NSMidX(rect) < NSMidX(anchor.bounds) ? NSRectEdgeMaxX : NSRectEdgeMinX;
     }
     if (Background()) {
       NSLog(@"[ardia-engine] background: share picker not shown (%lu items, edge %@)", (unsigned long)items.count,
-            edge == NSRectEdgeMaxX ? @"maxX" : edge == NSRectEdgeMinX ? @"minX" : @"minY");
+            edge == NSRectEdgeMaxX ? @"maxX" : edge == NSRectEdgeMinX ? @"minX" : edge == NSRectEdgeMaxY ? @"maxY" : @"minY");
       RemoveSharedFile(cleanup);
       return ARDIA_BRIDGE_OK;
     }

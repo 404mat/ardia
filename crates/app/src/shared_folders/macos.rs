@@ -38,7 +38,9 @@ impl AppCoordinator {
             .engine_window(window)
             .and_then(|w| self.engine()?.window_host_view(w).ok());
         anchor.is_some_and(|anchor| {
-            let rect = engine::Rect::new(0.0, 0.0, 1.0, 1.0);
+            let Some(rect) = crate::platform::native_menu::share_anchor(&anchor, None) else {
+                return false;
+            };
             share(&[ShareItem::Url(url.to_owned())], &anchor, rect).is_ok()
         })
     }

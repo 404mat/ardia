@@ -36,6 +36,7 @@ mod new_tab;
 mod pane;
 mod trailing;
 
+pub(crate) use actions::page_action_button;
 use actions::toolbar_popover_button;
 pub use actions::{PageAction, page_action, send_all, translate_tooltip};
 
@@ -469,15 +470,12 @@ fn page_button(bar: &Bar, tab: &Tab) -> AnyElement {
             tab: tab.id.clone(),
         })
     });
-    bar.field(
-        action.toolbar_id,
-        action.glyph,
-        action.tip,
-        false,
-        activate
-            .into_iter()
-            .chain([Msg::command(action.command)])
-            .collect(),
+    page_action_button(
+        c,
+        &tab.id,
+        bar.field_button(action.toolbar_id, action.glyph, action.tip, false),
+        action.command,
+        activate,
     )
 }
 

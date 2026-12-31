@@ -42,23 +42,16 @@ impl AppCoordinator {
             Shared::Url { url, title } => ShareItem::Titled { url, title },
             Shared::Image { .. } => return false,
         }];
-        let shown = match point {
-            Some((x, y)) => share_from_page(
-                &items,
-                &anchor,
-                engine::Rect::new(x - 1.0, y - 1.0, 2.0, 2.0),
-                true,
-                file,
-            ),
-            None => share_from_page(
-                &items,
-                &anchor,
-                engine::Rect::new(0.0, 0.0, 1.0, 1.0),
-                false,
-                file,
-            ),
+        let rect = match point {
+            Some((x, y)) => engine::Rect::new(x - 1.0, y - 1.0, 2.0, 2.0),
+            None => {
+                let Some(rect) = crate::platform::native_menu::share_anchor(&anchor, None) else {
+                    return false;
+                };
+                rect
+            }
         };
-        match shown {
+        match share_from_page(&items, &anchor, rect, point.is_some(), file) {
             Ok(()) => true,
             Err(problem) => {
                 log::warn!("the share sheet didn't open: {problem}");

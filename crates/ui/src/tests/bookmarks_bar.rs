@@ -2115,3 +2115,73 @@ fn window_shortcuts_still_work_after_the_new_folder_prompt_closes(cx: &mut TestA
         keys_reach_the_window(&browser, cx, &case);
     }
 }
+
+#[gpui::test]
+fn share_button_anchor_tracks_only_the_visible_action(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.new_tab(cx, "https://example.com/");
+    let anchor = || crate::window::hover_hold::share_button_bounds(browser.window.as_str(), &tab);
+    for (bar, side, selector) in [
+        ("toolbar", "left", "url-share"),
+        ("sidebar", "left", "field-share"),
+        ("sidebar", "right", "field-share"),
+    ] {
+        browser.patch(
+            cx,
+            SettingsPatch::new()
+                .set("addressBar", bar)
+                .set("sidebarSide", side)
+                .set("addressBarButtons", "always")
+                .set("addressBarAction", "share"),
+        );
+        browser.redraw(cx);
+        let drawn = browser.bounds(cx, selector);
+        assert_eq!(
+            drawn.is_some(),
+            state::platform::PlatformProfile::current()
+                .capabilities
+                .address_bar_share()
+        );
+        assert_eq!(anchor(), drawn, "{bar} on the {side}");
+        browser.patch(cx, SettingsPatch::new().set("addressBarAction", "copyLink"));
+        browser.redraw(cx);
+        assert_eq!(anchor(), None);
+    }
+}
+
+#[gpui::test]
+fn share_button_anchor_survives_a_cached_sidebar_with_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.patch(
+        cx,
+        SettingsPatch::new()
+            .set("addressBar", "sidebar")
+            .set("addressBarButtons", "always")
+            .set("addressBarAction", "share"),
+    );
+    let tab = browser.new_tab(cx, "file:///source.html");
+    browser.open_peek(cx, "https://peeked.example/", Some(tab.clone()));
+    browser.redraw(cx);
+    let state = browser.state();
+    let window = browser.window.as_str();
+    let peek = &state.shown_peek(window).expect("peek").tab_id;
+    let drawn = browser.bounds(cx, "field-share");
+    assert_eq!(
+        drawn.is_some(),
+        state::platform::PlatformProfile::current()
+            .capabilities
+            .address_bar_share()
+    );
+    let sidebar = browser.view(cx, |view| view.sidebar_drawn().unwrap());
+    browser.update(cx, |_, _, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(browser.view(cx, |view| Arc::ptr_eq(
+        &sidebar,
+        &view.sidebar_drawn().unwrap()
+    )));
+    crate::window::hover_hold::retain_toolbar_popover_triggers(window, Some(peek), |id| id == &tab);
+    assert_eq!(
+        crate::window::hover_hold::share_button_bounds(window, peek),
+        drawn
+    );
+}
