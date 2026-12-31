@@ -446,6 +446,10 @@ always the replacement identity.
   `crates/app/resources/ubol-webkit.sh` (the Mac app's converter) and copies the `.rules` files of the lists it
   enables by default plus `annoyances-cookies`. A Release build fails without them, a Debug build warns, and without
   the folder Block Ads falls back to the few dozen hosts in `BuiltInBlockRules.swift`.
+- WebKit refuses a whole group for one bad rule, so `ContentBlocker` finds the bad ones, builds the group again without
+  them and Settings shows how many were left out (#15501). `manifest.json` keeps their hashes until the iOS version changes.
+  Blocking rules a search had no checks left for are left out of their own list until the next list edit. Exceptions it
+  didn't get to stay in, because every list needs them.
 - The `release` job in `release-mobile.yml` archives this app on GitHub's `xcode-27` runner. Keep its
   `DEVELOPER_DIR` identical to the `ios` job in `_mobile.yml` when updating Xcode (#19426).
 - Both apps ship under one App Store record, so their release inputs live here and both `release-ios` scripts read

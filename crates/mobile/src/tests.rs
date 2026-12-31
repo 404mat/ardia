@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use mobile_store::history::{Transition, VisitInput};
@@ -801,6 +802,8 @@ async fn content_rules_come_back_as_named_versioned_chunks() {
                     source: FilterListSource::Bundled,
                 },
             ],
+            Vec::new(),
+            HashMap::new(),
         )
         .await
         .unwrap();
@@ -817,10 +820,51 @@ async fn content_rules_come_back_as_named_versioned_chunks() {
         }]
     );
     assert!(
-        core.content_rules(Some("relative/dir".to_owned()), Vec::new())
-            .await
-            .is_err()
+        core.content_rules(
+            Some("relative/dir".to_owned()),
+            Vec::new(),
+            Vec::new(),
+            HashMap::new()
+        )
+        .await
+        .is_err()
     );
+    core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_content_rule_is_found_and_left_out_of_the_next_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let lists = vec![FilterListInput {
+        id: "custom".to_owned(),
+        source: FilterListSource::Filters {
+            text: "||ads.example^\n||bad.example^\n||tracker.example^\n@@||ok.example^\n"
+                .to_owned(),
+        },
+    }];
+    let rules = core
+        .content_rules(None, lists.clone(), Vec::new(), HashMap::new())
+        .await
+        .unwrap();
+    assert!(rules.left_out().is_empty());
+    assert!(rules.search("ardia-phone-other-0of1".to_owned()).is_none());
+    let search = rules.search(rules.chunks()[0].identifier.clone()).unwrap();
+    let mut waiting = search.step(None);
+    while let Some(json) = waiting {
+        waiting = search.step(Some(!json.contains("bad")));
+    }
+    assert_eq!(search.refused().len(), 1);
+    assert_eq!(search.untested(), Vec::<String>::new());
+    let clean = core
+        .content_rules(None, lists, search.refused(), HashMap::new())
+        .await
+        .unwrap();
+    let json = clean.json(clean.chunks()[0].identifier.clone()).unwrap();
+    assert!(json.contains("ads") && json.contains("tracker") && !json.contains("bad"));
+    assert_eq!(clean.left_out().get("custom"), Some(&1));
+    assert_eq!(clean.chunks()[0].own_rule_count, 2);
+    assert_eq!(clean.exceptions().get("custom"), Some(&1));
     core.close().await.unwrap();
 }
 

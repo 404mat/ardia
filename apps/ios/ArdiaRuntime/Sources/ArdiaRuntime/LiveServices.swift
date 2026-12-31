@@ -153,6 +153,7 @@ public final class LiveServices {
     web.prewarm()
     web.blocker.source = rules
     settings.ruleCount = { [weak rules] id in rules?.ruleCount(for: id) }
+    settings.leftOutCount = { [weak rules] id in rules?.leftOutCount(for: id) ?? 0 }
     nightShade.watch(web)
     watchPrivateBrowsingEnd()
     watchRecentTabs()
