@@ -7,6 +7,9 @@ inputs:
   rust:
     description: Run native workspace tests
     default: 'true'
+  root:
+    description: Run the root script tests
+    default: 'true'
 outputs: {}
 runs:
   using: composite
@@ -65,9 +68,12 @@ runs:
         python3 crates/import-core/tests/test_check_exports.py
         c++ -std=c++20 -Wall -Werror engine/tests/prerender-posts.test.cc -o "$RUNNER_TEMP/prerender-posts"
         "$RUNNER_TEMP/prerender-posts"
-        pnpm run test:root
         pnpm -r --if-present run typecheck
         pnpm -r --if-present run test
+    - shell: bash
+      name: Root script tests
+      if: inputs.root == 'true'
+      run: pnpm run test:root
     - shell: bash
       name: Workspace tests including sync vectors
       if: inputs.rust == 'true'

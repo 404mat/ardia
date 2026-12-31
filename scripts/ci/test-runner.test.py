@@ -2938,6 +2938,21 @@ class RunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "without testing anything"):
                 gpui.run_harness_binary(self.scratch / "window_zoom-1", self.scratch, capture_output=True)
 
+    def test_every_harness_linux_leaves_out_draws_nothing_there(self):
+        left_out = {
+            (package, target)
+            for package in map(lambda manifest: manifest.parent.name, [
+                *gpui.REPO.glob("crates/*/Cargo.toml"), *gpui.REPO.glob("third_party/gpui/*/Cargo.toml"),
+            ])
+            for target in gpui.manifest_custom_harnesses(package)
+        } - set(gpui.LINUX_HARNESSES)
+        self.assertEqual(left_out, {
+            ("app", "macos_harnesses"), ("engine", "appkit_main_thread"), ("engine", "framework_load"),
+            ("gpui_macos", "question_keeps_keyboard"), ("gpui_macos", "window_zoom"),
+            ("gpui_platform", "attached_macos"), ("gpui_platform", "attached_windows"),
+            ("test-features", "focused_attached_windows"), ("ui", "scale"),
+        }, "add a new harness that tests something on Linux to LINUX_HARNESSES")
+
     def test_linux_draws_the_reference_images_only_when_asked(self):
         shots = gpui.GOLDEN_IMAGES
         self.assertNotIn(shots, gpui.linux_harnesses({"ui", "app"}, run_harnesses=True))
@@ -3189,11 +3204,17 @@ class RunnerTest(unittest.TestCase):
         checks = (github / "actions/checks/action.yml").read_text()
         deadline = int(re.search(r"timeout --verbose -k 30s (\d+)m xvfb-run -a scripts/build/linux/keyring-session cargo test", checks).group(1))
         self.assertGreater(deadline * 60, gpui.HARNESS_TIMEOUT)
-        for workflow, name in (("ci", "checks"), ("release", "generalized-tests")):
+        def job_text(workflow, name):
             source = (github / "workflows" / f"{workflow}.yml").read_text()
-            job = re.split(r"^  [\w-]+:\n", source.split(f"\n  {name}:\n", 1)[1], flags=re.MULTILINE)[0]
-            self.assertIn("uses: ./.github/actions/checks", job)
-            self.assertLessEqual(deadline, int(re.search(r"timeout-minutes: (\d+)", job).group(1)) - 5)
+            return re.split(r"^  [\w-]+:\n", source.split(f"\n  {name}:\n", 1)[1], flags=re.MULTILINE)[0]
+
+        release = job_text("release", "generalized-tests")
+        self.assertIn("uses: ./.github/actions/checks", release)
+        self.assertLessEqual(deadline, int(re.search(r"timeout-minutes: (\d+)", release).group(1)) - 5)
+        shards = job_text("ci", "rust-tests")
+        seconds = int(re.search(r"GPUI_TESTS_DEADLINE: (\d+)", shards).group(1))
+        self.assertGreater(seconds, gpui.HARNESS_TIMEOUT)
+        self.assertLessEqual(seconds, (int(re.search(r"timeout-minutes: (\d+)", shards).group(1)) - 5) * 60)
 
     def test_deadline_counts_setup_time_since_the_job_started(self):
         now = [5000.0]
@@ -7583,7 +7604,7 @@ class WindowsArchiveTest(unittest.TestCase):
                 patch.object(gpui, "run_doctests", return_value=(0, 0)), \
                 contextlib.redirect_stdout(io.StringIO()):
             gpui.build_linux_tests(["app"], self.root / "linux-out", run_harnesses=True, root=self.root)
-        self.assertEqual(set(linux_packed), {lib_bin, active_bin})
+        self.assertEqual(set(linux_packed), {lib_bin, active_bin, app_bin})
         self.assertNotIn(foreign_bin, linux_packed)
         linux_manifest = json.loads((self.root / "linux-out" / gpui.LINUX_TESTS_MANIFEST).read_text())
         self.assertEqual([entry[1] for entry in linux_manifest["standard"]], ["app"])
@@ -9555,6 +9576,12 @@ unused = { path = "unused", optional = true }
         lib = artifact("app-host", "ardia_app_host", "lib", "deps/host-test")
         harness = artifact("app-host", "fake_engine", "test", "deps/fake-engine")
         shared = artifact("app-host", "ardia_app_host", "cdylib", "libardia_app_host.so")
+        helper = self.put(self.target / "ardia-helper")
+        messages.append(self.message(
+            "compiler-artifact", f"path+{(self.root / 'crates/app-host').as_uri()}#0.1.0",
+            manifest_path=str(self.root / "crates/app-host/Cargo.toml"), target={"name": "ardia-helper", "kind": ["bin"]},
+            profile={"test": False}, executable=str(helper), filenames=[str(helper)],
+        ))
         artifact("gpui_platform", "gpui_platform", "lib", "deps/platform-test")
         artifact("gpui_platform", "attached_linux", "test", "deps/attached")
         artifact("gpui_platform", "platform", "cdylib", "libextra.so")
@@ -9570,7 +9597,7 @@ unused = { path = "unused", optional = true }
             self.assertTrue({lib, harness, shared, self.target / "libextra.so"} <= prune.call_args.args[0])
         self.assertIn("gpui_platform/x11", cargo.call_args.args[0])
         self.assertIn("gpui_linux", cargo.call_args.args[0])
-        self.assertEqual(pack.call_args.args[0], sorted([lib, harness, shared]))
+        self.assertEqual(pack.call_args.args[0], sorted([lib, harness, shared, helper]))
         docs.assert_called_once_with(gpui.package_flags(unified, [pair for pair in gpui.LINUX_HARNESSES if pair[0] in unified]), packages, root=self.root)
         manifest = json.loads((out / gpui.LINUX_TESTS_MANIFEST).read_text())
         self.assertEqual(manifest["packages"], packages)

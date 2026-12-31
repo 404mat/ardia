@@ -30,7 +30,7 @@ test("CI only starts paid jobs and reusable workflows after a trusted free vouch
   assert.match(vouch.with.script, /vouch\.gate\(/);
   for (const step of [source, plan]) assert.equal(step.if, "steps.vouch.outputs.run == 'true'");
   for (const job of Object.values(consumers)) {
-    assert.equal(job.needs, "gate");
+    assert.ok([job.needs].flat().includes("gate"));
     assert.match(job.if, /^needs\.gate\.outputs\.run == 'true'/);
     assert.equal(job.secrets, undefined);
   }

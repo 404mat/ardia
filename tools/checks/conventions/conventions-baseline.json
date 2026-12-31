@@ -23,7 +23,6 @@
   "file-names": {},
   "bare-sleep": {
     "engine/chromium/src/chrome/browser/ardia/tests/test_pip_hyprland.py": 1,
-    "scripts/dev/agent/cpu-cap": 3,
     "scripts/dev/agent/locked": 1,
     "scripts/perf/desktop/processes.test.mjs": 1,
     "scripts/release/cli-bootstrap-smoke.sh": 5

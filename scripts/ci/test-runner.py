@@ -3480,8 +3480,8 @@ def build_linux_tests(
         needed_executables = {pair: executables[pair] for pair in harnesses}
         if ("gpui_linux", "shadow_knockout") in executables and "gpui_linux" in allowed:
             needed_executables[("gpui_linux", "shadow_knockout")] = executables[("gpui_linux", "shadow_knockout")]
-        so_files = {path for path in runtime if path.suffix.lower() == ".so"}
-        files = runtime_files(so_files | {exe for exe, _ in needed_executables.values()} | {entry[3] for entry in standard})
+        launched = {path for path in runtime if path.suffix.lower() == ".so" or path.parent == target_base / "debug"}
+        files = runtime_files(launched | {exe for exe, _ in needed_executables.values()} | {entry[3] for entry in standard})
         archive = out_dir / LINUX_TESTS_ARCHIVE
         doctests = pack_with_doctests(pack, files, archive, target_base, pkg_flags, packages, root, cancel=cancel)
     if prune_stale:

@@ -21,7 +21,7 @@ test("the DMG renderer uses the same landscape as the website installer", () => 
   assert.ok(readFileSync(join(dmg, landscape)).equals(readFileSync(join(site, "assets", "winter", landscape))));
 });
 
-test("both DMG background layers fit the 660 by 384 point Finder window", { skip: process.platform !== "darwin" && "needs tiffutil" }, () => {
+test("both DMG background layers fit the 660 by 384 point Finder window", { skip: process.platform !== "darwin" && "needs macOS tiffutil" }, () => {
   const info = spawnSync("tiffutil", ["-info", join(dmg, "background.tiff")], { encoding: "utf8" });
   assert.equal(info.status, 0, info.stderr);
   const layers = info.stdout.split("Directory at ").slice(1);

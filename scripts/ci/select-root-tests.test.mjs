@@ -165,7 +165,7 @@ function routing(tests, sources) {
 function checksGaps(files) {
   const { on, jobs } = YAML.parse(readFileSync(".github/workflows/ci.yml", "utf8"));
   assert.equal(on.pull_request.paths, undefined);
-  assert.equal(jobs.checks.needs, "gate");
+  assert.equal(jobs["root-tests"].needs, "gate");
   return [];
 }
 
@@ -536,6 +536,29 @@ test("--run adds the root tests that name a changed path and only those", (t) =>
     ran: ["engine/scripts/op-coverage.test.mjs"],
   });
   assert.deepEqual(run("spec/engine/unread.json").ran, []);
+});
+
+test("a full --run leaves out no file test:root names", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "root-full-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const files = rootTests();
+  for (const file of files) {
+    mkdirSync(dirname(join(cwd, file)), { recursive: true });
+    writeFileSync(join(cwd, file), "");
+  }
+  writeFileSync(join(cwd, "package.json"), readFileSync("package.json"));
+  const list = `import { registerHooks } from "node:module";
+registerHooks({ load: (url, context, next) => {
+  const loaded = next(url, context);
+  return url.endsWith("/select-root-tests.mjs") ? { ...loaded, source: String(loaded.source).replace("await runPool(assigned, concurrency)", "assigned.map((name) => (console.log('UNIT ' + name), { name, code: 0, durationMs: 0, output: '' }))") } : loaded;
+} });`;
+  const env = { PATH: process.env.PATH, EVENT_NAME: "pull_request", FULL_CI: "true", SHARDS: "10" };
+  const args = ["--import", `data:text/javascript,${encodeURIComponent(list)}`, resolve("scripts/ci/select-root-tests.mjs"), "--run"];
+  const units = fullShards.flatMap((shard) => {
+    const output = execFileSync(process.execPath, args, { cwd, env: { ...env, SHARD: String(shard) }, encoding: "utf8" });
+    return [...output.matchAll(/^UNIT (.+)$/gm)].map(([, unit]) => unit);
+  });
+  assert.deepEqual(units.sort(), testUnits(files).sort());
 });
 
 test("--run prints every skipped test, and in CI fails on one that skips for a reason nobody listed", (t) => {

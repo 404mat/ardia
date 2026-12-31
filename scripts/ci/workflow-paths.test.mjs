@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
+import { chooseShards } from "./select-root-tests.mjs";
 import { jobs, readYaml, workflows } from "./workflows.mjs";
 
 const platforms = ["macos", "linux", "windows"];
@@ -63,12 +64,54 @@ test("Windows engine checks run the shared launch and tab activation tests even 
 });
 
 test("shared checks have the history needed to verify Windows engine pins", () => {
-  for (const job of [ci.jobs.checks, release.jobs["generalized-tests"]]) {
+  for (const job of [ci.jobs.checks, ci.jobs["root-tests"], release.jobs["generalized-tests"]]) {
     const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
     assert.equal(checkout["fetch-depth"], 0);
     assert.equal(checkout.filter, undefined, "the filtered root suite checkout could stall (#19220)");
     assert.equal(checkout["sparse-checkout"], undefined);
   }
+});
+
+test("CI splits the root and Linux Rust tests over runners without leaving any out", () => {
+  const { checks, "root-tests": root, "rust-build": build, "rust-tests": shards, "rust-verify": verify, "rust-lint": lint } = ci.jobs;
+  const action = readYaml("../actions/checks/action.yml");
+  const step = (job, text) => job.steps.find(({ run }) => run?.includes(text));
+  const inputs = checks.steps.find(({ uses }) => uses === "./.github/actions/checks").with;
+  assert.deepEqual([inputs.root, inputs.rust], ["false", "false"]);
+  assert.deepEqual([action.inputs.root.default, action.inputs.rust.default], ["true", "true"], "a release still runs both");
+  assert.equal(action.runs.steps.find(({ run }) => run === "pnpm run test:root").if, "inputs.root == 'true'");
+
+  assert.equal(root.if, "needs.gate.outputs.run == 'true'");
+  assert.deepEqual(root.strategy.matrix.shard, chooseShards({ full: true }));
+  assert.deepEqual(step(root, "select-root-tests.mjs --run").env, { FULL_CI: "true", SHARD: "${{ matrix.shard }}", SHARDS: "${{ strategy.job-total }}" });
+  const install = action.runs.steps.find(({ name }) => name === "Install dependencies").run;
+  assert.equal(step(root, "pnpm install").run.trim(), install.trim());
+
+  const count = shards.strategy.matrix.shard.length;
+  assert.deepEqual(shards.strategy.matrix.shard, Array.from({ length: count }, (_, index) => index + 1));
+  assert.equal(build.outputs.crates, "${{ steps.crates.outputs.names }}");
+  assert.match(step(build, "cargo metadata").run, /\[\.packages\[\]\.name\]/);
+  for (const [job, command, crates] of [[build, "test-runner.py linux-build ", build.outputs.crates], [shards, "test-runner.py linux ", "${{ needs.rust-build.outputs.crates }}"]]) {
+    const { env, run } = step(job, command);
+    assert.equal(env.CRATES, crates);
+    assert.match(run, /--crates "\$CRATES" --harnesses --visual/);
+  }
+  const { env, run } = step(shards, "test-runner.py linux ");
+  assert.equal(env.SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");
+  assert.match(run, /^xvfb-run -n 200 /m, "the harnesses start their own displays from :99");
+  assert.ok(step(verify, "test-runner.py verify-linux "));
+  assert.deepEqual(verify.needs, ["gate", "rust-build", "rust-tests"]);
+  for (const job of [root, shards]) assert.equal(job.strategy["fail-fast"], false);
+  for (const job of [checks, root, build, shards, verify, lint]) {
+    for (const { "continue-on-error": ignored } of [job, ...job.steps]) assert.equal(ignored, undefined);
+  }
+
+  const onPush = step(build, "cargo clippy");
+  const onPull = step(lint, "cargo clippy");
+  assert.equal(onPush.run, onPull.run);
+  assert.equal(onPush.if, "github.event_name == 'push'");
+  assert.equal(lint.if, build.if + " && github.event_name == 'pull_request'");
+  for (const command of ["GPUI_CHECKS_HERE=1 scripts/check.sh fmt", "scripts/ci/core-smoke.sh"]) assert.ok(onPull.run.split("\n").includes(command), command);
 });
 
 test("Linux and Windows build versioned release hosts and consume the prepared blocker", () => {
@@ -285,6 +328,7 @@ test("desktop CI lints first-party crates without vendored GPUI, Linux runs the 
   const clippyScope = "--locked --workspace --exclude 'gpui*'";
   for (const [name, steps] of [
     ["linux", readYaml("../actions/checks/action.yml").runs.steps],
+    ["linux pull requests", ci.jobs["rust-lint"].steps],
     ["macos", workflows["_os-macos"].jobs.build.steps],
     ["windows", workflows["_os-windows"].jobs.build.steps],
   ]) {
@@ -303,7 +347,7 @@ test("desktop CI lints first-party crates without vendored GPUI, Linux runs the 
       assert.ok(commands.some((command) => command.endsWith("cargo test --locked --workspace --exclude ui")), name);
       assert.ok(commands.some((command) => command.endsWith("cargo test --locked -p ui --lib --test integration --test scale")), name);
       assert.ok(commands.some((command) => command.includes("FONTCONFIG_FILE=") && command.endsWith("cargo test --locked -p ui --test shots")), name);
-    } else {
+    } else if (name === "windows") {
       assert.ok(!commands.some((command) => command.includes("cargo test")), "Linux already runs the portable tests (#20068)");
       const [scope, tests] = ["Select Windows test crates", "Native tests"].map((name) => steps.find((step) => step.name === name));
       for (const step of [scope, tests]) assert.equal(step.if, "inputs.mode == 'ci' && matrix.cpu == 'x64'");

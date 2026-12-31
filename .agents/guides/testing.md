@@ -52,15 +52,20 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   Checks. List a root file a test only writes into a temporary repo in its `FIXTURE_NAMES`, and build a folder you
   only use as a fixture with a template (`${top}/${folder}/`) so it does not route.
   A newer push cancels superseded jobs on `main` too.
-- Checks runs the full root suite on ten Ubuntu shards. A scoped PR gets one to ten, enough to keep each shard's
-  tests near `SHARD_SECONDS`. When changing the full count, update both coverage checks in `release.yml`. A file longer
+- `root-tests` in `ci.yml` runs the full root suite on ten Ubuntu shards for every PR and push (#20067). A file longer
   than that is listed in `TEST_PARTS`: `scripts/ci/root-test-part.mjs` runs every nth test of it in each part, so its
   tests can't rely on state an earlier test left. A suite that runs four scenarios at once is listed in
   `FILLS_A_RUNNER`, which spreads those over the shards. Refresh `HEAVY_SECONDS` in `scripts/ci/select-root-tests.mjs` from
   the median per-file timings in several full runs. Each shard computes the whole partition independently, so the
   shard 1 allowance uses fixed weights for four workers per runner, independent of local CPU availability.
-- The checks job in `ci.yml` and the generalized tests in `release.yml` fetch full history for the Windows engine
-  pin checks. Keep both checkouts unfiltered. The previous root suite's `blob:limit=300k` fetch could stall (#19220).
+- `checks` and `root-tests` in `ci.yml` and the generalized tests in `release.yml` fetch full history: the Windows engine
+  pin checks need it, and an engine key test and a `warm-main` test skip without it. Keep these checkouts unfiltered. The
+  previous root suite's `blob:limit=300k` fetch could stall (#19220).
+- **Linux Rust tests in `ci.yml`** (#20067): `rust-build` compiles every crate `cargo metadata` lists and runs the doctests,
+  `rust-tests` runs the packed tests and harnesses on eight shards, and `rust-verify` fails unless each listed test passed
+  on exactly one. Don't take the crates from `plan.py`: its Linux list leaves out `mobile`, `mobile-store` and
+  `uniffi-bindgen`. A pull request lints in `rust-lint`; a push lints in `rust-build`, so `main` saves one Cargo cache
+  that every job can restore.
 - **A rule `main` already fails**: when a rule in `scripts/ci/main-already-fails.json` fails on a pull request, `--run` runs
   it on the `main` it is merged into, too. The same findings there, in files the pull request doesn't touch, don't fail it
   (#18436). `main` stays strict, so fix it at once. List only a rule whose last assertion compares its whole list of
@@ -103,6 +108,9 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   summary.
 - `conventions.yml` starts its test files through `node scripts/ci/select-root-tests.mjs --files …`, which stops a file after 120 s and names the test and the processes that were still running (#19050). `node --test` prints nothing about a file that hangs, and `--test-timeout` can't stop a test that waits in `spawnSync`.
 - **`process.exit()` can freeze Node 24 for good** (nodejs/node#66171, not in a Node 24 release up to 24.24.0): it waits for V8's compile threads while one of them waits for the main thread. A script that CI or a release waits for sets `process.exitCode` and lets Node end by itself; `apps/ios/scripts/asc.mjs` throws `Ended` for that (#19050).
+- **A Python loop that a signal ends can't wait in `time.sleep`** (#20073): a signal that lands just before the sleep starts
+  doesn't interrupt it, so the handler runs only when the whole sleep is over. Wait with `select` on the pipe given to
+  `signal.set_wakeup_fd`, as `scripts/dev/agent/cpu-cap` does.
 - CI runs short jobs on GitHub's runners and heavy ones on Blacksmith; the [runner guide](ci-runners.md) lists which.
   On fresh Mac releases, `macos-smoke`, `macos-smoke-rn` and `invariants` consume the signed ZIP while `appcast-deltas` builds
   Sparkle updates on `macos-26`. Both `gpui-update-smoke` and `publish` require that feed.
