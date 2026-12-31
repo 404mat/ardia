@@ -3085,6 +3085,14 @@ Both are ports of the Mac's native code (`ArdiaWebView+Peek.mm`, `ArdiaWebView+T
   GPU info, left out when unknown; the display count and the largest scale factor from `display::Screen`; and
   `av1`, `vp9`, `hevc` and `h264` from the hardware decoder profiles the GPU process reports. Names are trimmed to
   256 bytes. Telemetry's hardware fields and Copy Diagnostics get real values.
+- **NVIDIA video decoding on native Wayland** (#18474). Chromium skips `nvidia-drm` before querying VA-API
+  profiles unless `VaapiOnNvidiaGPUs` is enabled. Ardia enables that probe when `/sys/module/nvidia/version`
+  reports 565.57.01 or newer and `NVD_BACKEND` is unset or `direct`, following the
+  [driver's Chrome guidance](https://github.com/elFarto/nvidia-vaapi-driver#chrome). Chromium still decides
+  which codecs the active GPU can decode. The X11 restart after a failed Wayland start drops the probe again
+  unless `--enable-features` asked for it. To compare with the upstream default, restart Ardia with
+  `--disable-features=VaapiOnNvidiaGPUs`. On hybrid systems check the GPU process's render node when comparing
+  playback with `vainfo`. The shell can use a different GPU.
 - **`tabs.reportCommits {on}`** turns on the Mac's commit stamps for one window's tabs, until its renderer goes
   away: each `navigation` event then carries `committedAt` (the time, in milliseconds, of the tab's last
   cross-document commit in the main frame, 0 before the first) and `httpStatus` when that document had a response
