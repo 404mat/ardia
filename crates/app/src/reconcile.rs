@@ -5618,6 +5618,40 @@ mod tests {
     }
 
     #[test]
+    fn return_on_the_address_already_shown_leaves_no_navigation_pending() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = ControlScope::isolated();
+            let h = SlotApp::build(backend, false);
+            h.slots(Vec::new());
+            let key = h.show_calls()[0]["key"].clone();
+            for (shown, typed) in [
+                ("chrome://settings/", "chrome://settings/"),
+                ("https://a.example/", "https://a.example/"),
+                ("https://a.example/", "a.example/"),
+                ("https://a.example/", "https://a.example"),
+            ] {
+                let arrives = || {
+                    h.engine_sends(
+                        "tab",
+                        json!({"key": key, "name": "navigation", "data": {"url": shown}}),
+                    );
+                    let state = h.app.store().snapshot();
+                    let tab = &state.tabs[&h.tab];
+                    (tab.url.clone(), tab.live.navigation.clone())
+                };
+                arrives();
+                h.app.send(HostCommand::Navigate(
+                    h.window.clone(),
+                    h.tab.clone(),
+                    typed.into(),
+                ));
+                h.pump_all();
+                assert_eq!(arrives(), (shown.to_owned(), None), "{backend:?} {typed}");
+            }
+        }
+    }
+
+    #[test]
     fn desktop_f12_tracks_the_inspected_tab_through_toggles_and_native_close() {
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
             let _scope = ControlScope::isolated();
