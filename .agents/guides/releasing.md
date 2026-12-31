@@ -31,6 +31,7 @@ Follow `.agents/skills/release/SKILL.md`:
 - `commit` must be a full lowercase SHA already on `main`, with green CI of its own, and can't be combined with `from_run` or `windows_signpath`.
 - The dry run records it as the artifact `release-source-<sha>`. `promote-source.sh` reads that, because GitHub lists the run under the commit it was dispatched on. A dry run without the artifact was built from the dispatched commit.
 - GitHub loads `release.yml` and `_os-*.yml` from the dispatched `main`, while scripts and `.github/actions` come from the release commit. The run stops when the newer workflows call a file that commit doesn't have, and warns when they only differ. Read the warning: a script that exists but takes other arguments isn't caught until it runs.
+- `publish` never runs code from a newer `main`. The release commit's `site-version.mjs` edits the data files in a separate worktree of `main`, with Git hooks off, and only that data is pushed. A field that `main` added to `release.json` after the release commit keeps its old value: run `node scripts/release/site-version.mjs --published` on `main` and open a PR with the result.
 - A new job in `_os-*.yml` needs `ref: ${{ inputs.ref }}` on its checkout, and one in `release.yml` needs `source_sha` (`tools/checks/invariants/release-builds-one-commit.mjs`).
 
 ## Site Deploys, Perf Regressions, and Rollback Controls

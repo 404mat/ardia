@@ -501,13 +501,20 @@ jobs:
         if: ${{ !contains(inputs.version, '-') }}
       - name: Update Nix pins and site downloads
         if: ${{ !inputs.dry_run }}
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.hooksPath
+          GIT_CONFIG_VALUE_0: /dev/null
         run: |-
+          validated="$PWD/scripts/release/site-version.mjs"
+          site="$RUNNER_TEMP/site"
           git fetch origin main
-          git checkout --force --detach FETCH_HEAD
-          node scripts/release/site-version.mjs "$VERSION"
-          git add packaging/nix/*.json apps/site/src/data/release.json README.md
-          if ! git diff --cached --quiet; then
-            git commit -m "Update downloads and Nix pins for $VERSION"
-            git push origin HEAD:main
+          git worktree add --detach "$site" FETCH_HEAD
+          (cd "$site" && node "$validated" "$VERSION")
+          git -C "$site" add packaging/nix/*.json apps/site/src/data/release.json README.md
+          if ! git -C "$site" diff --cached --quiet; then
+            git -C "$site" commit -m "Update downloads and Nix pins for $VERSION"
+            updated=$(git -C "$site" rev-parse HEAD)
+            git push origin "$updated:refs/heads/main"
           fi
           gh workflow run deploy.yml --ref main -f service=site

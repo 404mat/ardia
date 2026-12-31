@@ -108,31 +108,46 @@ test("a commit from before release-source.sh existed can still be promoted", () 
   assert.equal(pick({ FROM_RUN: "42", PROMOTED: before, GITHUB_SHA: head }).status, 0);
 });
 
-test("the site's downloads land on main's newest commit when the release built an older one", () => {
-  const { run } = workflows.release.jobs.publish.steps.find((step) => step.name === "Update Nix pins and site downloads");
-  const [origin, work, bin] = ["origin", "work", "bin"].map((name) => join(dir, name));
+test("the site's downloads land on main's newest commit without running anything that commit changed", () => {
+  const { env, run } = workflows.release.jobs.publish.steps.find((step) => step.name === "Update Nix pins and site downloads");
+  const [origin, work, bin, temp, ran] = ["origin", "work", "bin", "temp", "main-ran"].map((name) => join(dir, name));
   git(dir, "clone", "-q", "--bare", repo, origin);
   git(dir, "clone", "-q", origin, work);
   git(work, "config", "user.name", "release");
   git(work, "config", "user.email", "release@example.invalid");
-  for (const path of ["packaging/nix/nightly.json", "apps/site/src/data/release.json"]) {
-    mkdirSync(dirname(join(work, path)), { recursive: true });
-    writeFileSync(join(work, path), "old\n");
-  }
-  git(work, "add", "-A");
-  git(work, "commit", "-qm", "pins");
-  const released = git(work, "rev-parse", "HEAD");
-  writeFileSync(join(work, "newer.md"), "merged during the release\n");
-  git(work, "add", "-A");
-  git(work, "commit", "-qm", "newer");
+  const save = (files) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(work, path)), { recursive: true });
+      writeFileSync(join(work, path), text, { mode: 0o755 });
+    }
+    git(work, "add", "-A");
+    git(work, "commit", "-qm", "change");
+    return git(work, "rev-parse", "HEAD");
+  };
+  const updater = (body) => `import { execFileSync } from "node:child_process";\nimport { readFileSync, writeFileSync } from "node:fs";\nimport { update } from "../lib/update.mjs";\nconst root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();\nconst pin = \`\${root}/packaging/nix/nightly.json\`;\n${body}`;
+  const released = save({
+    "packaging/nix/nightly.json": "old\n",
+    "apps/site/src/data/release.json": "old\n",
+    "scripts/lib/update.mjs": "export const update = (text) => `${text.trim()} updated\\n`;\n",
+    "scripts/release/site-version.mjs": updater("writeFileSync(pin, update(readFileSync(pin, \"utf8\")));\n"),
+  });
+  const intrusion = `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(ran)}, "script");\n`;
+  const newest = save({
+    "packaging/nix/nightly.json": "newer\n",
+    "scripts/lib/update.mjs": `${intrusion}export const update = (text) => text;\n`,
+    "scripts/release/site-version.mjs": intrusion,
+    ...Object.fromEntries(["post-checkout", "pre-commit", "commit-msg", "post-commit", "pre-push", "reference-transaction"].map((name) => [`hooks/${name}`, `#!/bin/bash\necho ${name} >> ${JSON.stringify(ran)}\n`])),
+  });
   git(work, "push", "-q", "origin", "HEAD:main");
-  const newest = git(work, "rev-parse", "HEAD");
   git(work, "checkout", "-q", "--detach", released);
-  mkdirSync(bin);
-  writeFileSync(join(bin, "node"), "#!/bin/bash\necho new > packaging/nix/nightly.json\n", { mode: 0o755 });
+  git(work, "config", "core.hooksPath", join(temp, "site/hooks"));
+  for (const path of [bin, temp]) mkdirSync(path);
   writeFileSync(join(bin, "gh"), "#!/bin/bash\n", { mode: 0o755 });
-  const result = spawnSync("bash", ["-eo", "pipefail", "-c", run], { cwd: work, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VERSION: "1.2.3-nightly.1" } });
+  const result = spawnSync("bash", ["-e", "-c", run], { cwd: work, encoding: "utf8", env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: temp, VERSION: "1.2.3-nightly.1" } });
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(existsSync(ran) ? readFileSync(ran, "utf8") : "", "", "main's newest commit ran code in the publish job");
   assert.equal(git(origin, "rev-parse", "main^"), newest);
-  assert.equal(git(origin, "show", "main:packaging/nix/nightly.json"), "new");
+  assert.equal(git(origin, "show", "main:packaging/nix/nightly.json"), "newer updated");
+  assert.equal(git(origin, "diff", "--name-only", "main^", "main"), "packaging/nix/nightly.json");
+  assert.equal(git(work, "rev-parse", "HEAD"), released, "the publish job stays on the release commit");
 });
