@@ -588,6 +588,8 @@ jobs:
           path: assets
       - name: Smoke and verify the Sparkle signatures
         if: inputs.mode == 'release'
+        env:
+          REQUIRE_STAPLE: '1'
         run: |-
           source scripts/lib/releases.sh
           stem=$(mac_asset_stem "$VERSION")

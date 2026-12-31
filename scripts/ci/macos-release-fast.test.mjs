@@ -44,6 +44,15 @@ test("the signed app keeps its package, launch and Sparkle checks", () => {
   assert.doesNotMatch(readFileSync(join(root, "scripts/release/release.sh"), "utf8") + JSON.stringify(jobs), /APPCAST_DELTA_SKIP/, "every delta is applied before it ships");
 });
 
+test("a release's package check refuses an app or DMG without its notarization ticket", () => {
+  const steps = jobs.test.steps.filter((step) => step.name === "Smoke and verify the Sparkle signatures");
+  assert.equal(steps.length, 1);
+  const [step] = steps;
+  assert.equal(step.if, "inputs.mode == 'release'");
+  assert.match(step.run, /^scripts\/release\/check-packages\.sh "\$PWD\/assets" "\$VERSION"$/m);
+  assert.equal(step.env?.REQUIRE_STAPLE, "1");
+});
+
 function packaging(version) {
   const dir = testFolder("release-fast-");
   for (const path of ["bin", "log", "scripts/lib", "scripts/release", "engine", "apps/site/src/content/release-notes"]) mkdirSync(join(dir, path), { recursive: true });
