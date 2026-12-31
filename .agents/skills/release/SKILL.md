@@ -422,11 +422,14 @@ scripts/release/macos-smoke.sh dist/<version>-rc <version>
 scripts/perf/desktop/stable-gate.sh dist/<version>-rc/Ardia-<version>.dmg      # a stable only (step 4b)
 ```
 
+**Releasing while `main` moves.** Add `-f commit=<40-character SHA>` to the dry run to build a commit of `main` whose CI
+is green, so merges can go on. Promote it with `from_run` alone (`.agents/guides/releasing.md` › Releasing an older commit).
+
 **Promoting a dry run.** Once a dry run passed its smoke jobs and the perf gate, publish its exact artifacts with
 `-f dry_run=false -f from_run=<dry-run id>` (and the same `linux`, `windows` and `gpui_ref`) instead of building again.
 Leave `from_run` empty only to rebuild from scratch. Preflight (`scripts/release/promote-source.sh`) refuses unless
 `from_run` is the numeric ID of a completed, successful `release.yml` dry run in this repository whose `publish` job
-passed, built on the dispatched commit or one before it, whose `version.env` there is `<version>`, and whose
+passed, built from the dispatched commit or one before it, whose `version.env` there is `<version>`, and whose
 `release`, `release-zip` and `release-dmg` artifacts haven't expired (14 days). With `linux=true` it also needs
 `linux` and `linux-update` and a passed `linux-sign`; with `windows=true`, the three `windows-release-*` artifacts,
 `windows-update` and a passed `windows-sign`. Intel ships when the dry run has `intel-release` and a passed

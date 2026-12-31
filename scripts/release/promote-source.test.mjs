@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { requirePackage } from "../lib/packages.cjs";
 import "../lib/scratch-git.mjs";
 import { testFolder } from "../lib/test-folder.mjs";
+import { workflows } from "../ci/workflows.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -120,6 +121,19 @@ test("a passing dry run on an earlier commit of the same version is promoted and
   assert.deepEqual(result.values, { tag_sha: SOURCE });
 });
 
+test("a dry run pinned to an older commit is promoted from the commit it recorded, not the one it was dispatched on", () => {
+  const older = "c".repeat(40);
+  const result = promote({ artifacts: [...artifactsRequired, `release-source-${older}`] });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.values, { tag_sha: older });
+  assert.match(result.calls, new RegExp(`compare/${older}\\.\\.\\.${HEAD}`));
+  assert.match(result.calls, new RegExp(`version\\.env\\?ref=${older}`));
+  assert.match(result.calls, /select\(\.expired == false or \(\.name \| startswith\("release-source-"\)\)\)/);
+  assert.doesNotMatch(result.calls, new RegExp(`(?:compare/|ref=)${SOURCE}`));
+  refused({ artifacts: [...artifactsRequired, `release-source-${older}`, `release-source-${SOURCE}`] }, /didn't record one release commit/);
+  refused({ artifacts: [...artifactsRequired, "release-source-main"] }, /didn't record one release commit/);
+});
+
 test("a dry run on the dispatched commit itself needs no ancestry lookup", () => {
   const result = promote({ head: SOURCE });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -227,17 +241,22 @@ test("only a validated promotion skips the platform builds and uses the source a
   assert.deepEqual(simulate({}, ""), ["generalized-tests"]);
   assert.deepEqual(simulate({ dry_run: true }), ["generalized-tests"]);
   for (const github of [{ actor: "other" }, { triggering_actor: "other" }, { ref: "refs/heads/work" }]) assert.deepEqual(simulate({}, SOURCE, github), []);
-  const plan = jobs["generalized-tests"].steps.find((step) => step.id === "plan");
-  assert.equal(plan.env.FROM_RUN, "${{ inputs.from_run }}");
-  assert.equal(plan.env.SKIP_PERF, "${{ inputs.skip_perf }}");
-  assert.match(plan.run, /scripts\/release\/promote-source\.sh "\$tmp_out"[\s\S]*target_sha=.*"\$tmp_out"[\s\S]*cat "\$tmp_out" >> "\$GITHUB_OUTPUT"/);
+  const source = jobs["generalized-tests"].steps.find((step) => step.id === "source");
+  assert.equal(source.env.COMMIT, "${{ inputs.commit }}");
+  assert.equal(source.env.FROM_RUN, "${{ inputs.from_run }}");
+  assert.equal(source.env.SKIP_PERF, "${{ inputs.skip_perf }}");
+  const record = jobs["generalized-tests"].steps.find((step) => step.with?.name?.startsWith("release-source-"));
+  assert.equal(record.with.name, "release-source-${{ steps.source.outputs.source_sha }}");
+  assert.equal(record.if, "inputs.from_run == ''");
+  for (const upload of [workflows["_os-macos"], workflows["_os-linux"], workflows["_os-windows"]].flatMap(({ jobs: built }) => Object.values(built)).flatMap(({ steps }) => steps).filter((step) => artifactsRequired.includes(step.with?.name?.replace("${{ matrix.cpu }}", "arm64")) && step.uses.startsWith("actions/upload-artifact@")))
+    assert.ok(record.with["retention-days"] > upload.with["retention-days"], "the record outlives the files it describes");
   const downloads = jobs.publish.steps.filter((step) => step.uses?.startsWith("actions/download-artifact@"));
   assert.deepEqual(downloads.map((step) => step.with.name), artifactsRequired);
   for (const step of downloads) {
     assert.equal(step.with["run-id"], "${{ inputs.from_run || github.run_id }}");
     assert.equal(step.with["github-token"], "${{ github.token }}");
   }
-  assert.equal(jobs.publish.env.TAG_SHA, "${{ needs.generalized-tests.outputs.tag_sha || github.sha }}");
+  assert.equal(jobs.publish.env.TAG_SHA, "${{ needs.generalized-tests.outputs.source_sha }}");
   assert.match(workflowText, /git tag "v\$VERSION" "\$TAG_SHA"/);
   assert.match(workflowText, /engine-source\.sh "\$TAG_SHA"/);
 });

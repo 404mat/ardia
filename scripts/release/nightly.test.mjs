@@ -598,7 +598,8 @@ test("nightly runs the same preflight and promotion checks as release.yml", () =
   const script = planScript(repoFile(".github/workflows/release.yml"));
   assert.match(script, /^set -euo pipefail\n/);
   assert.match(script, /node scripts\/release\/preflight\.mjs "\$VERSION" --github --mode "\$mode"/);
-  assert.match(script, /scripts\/release\/promote-source\.sh "\$tmp_out"/);
+  assert.match(script, /scripts\/release\/release-source\.sh "\$GITHUB_OUTPUT"/);
+  assert.doesNotMatch(script, /git (?:checkout|switch|reset)/, "it runs in a person's checkout");
   assert.match(script, /workflows\/ci\.yml\/runs\?branch=main&event=push&head_sha=\$target_sha/);
   assert.doesNotMatch(script, /\$\{\{/);
   assert.equal(spawnSync("bash", ["-n"], { input: script }).status, 0);
@@ -609,8 +610,8 @@ test("nightly runs the same preflight and promotion checks as release.yml", () =
   const outFile = join(dir, "github-output");
   spawnSync("mkdir", ["-p", bin, scriptsDir]);
   writeFileSync(join(scriptsDir, "preflight.mjs"), "process.exitCode = 0;\n");
-  writeFileSync(join(scriptsDir, "promote-source.sh"), '#!/usr/bin/env bash\necho "tag_sha=$PROMOTED_SHA" > "$1"\n');
-  chmodSync(join(scriptsDir, "promote-source.sh"), 0o755);
+  writeFileSync(join(scriptsDir, "release-source.sh"), '#!/usr/bin/env bash\necho "source_sha=${PROMOTED_SHA:-$GITHUB_SHA}" >> "$1"\n');
+  chmodSync(join(scriptsDir, "release-source.sh"), 0o755);
   writeFileSync(join(bin, "gh"), '#!/usr/bin/env bash\necho "$*" >> "$GH_LOG"\ncase "$*" in\n  *verify-formal.yml*) printf "%s\\n" "${GH_FORMAL_REPLY:-}" ;;\n  *engine.yml*) printf "%s\\n" "${GH_ENGINE_REPLY:-}" ;;\n  *) printf "%s\\n" "$GH_REPLY" ;;\nesac\n');
   chmodSync(join(bin, "gh"), 0o755);
   const runPlan = (reply, extraEnv = {}) => {
@@ -643,5 +644,5 @@ test("nightly runs the same preflight and promotion checks as release.yml", () =
   const promoted = runPlan("14\tcompleted\tsuccess", { DRY_RUN: "false", FROM_RUN: "77", PROMOTED_SHA: OLD });
   assert.equal(promoted.status, 0, promoted.stdout + promoted.stderr);
   assert.match(promoted.log, new RegExp(`head_sha=${OLD}`));
-  assert.match(promoted.out, new RegExp(`tag_sha=${OLD}`));
+  assert.match(promoted.out, new RegExp(`source_sha=${OLD}`));
 });

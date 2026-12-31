@@ -15,7 +15,7 @@ const publishes = (changed = {}, inputs = {}, cancelled = false) => {
 };
 
 test("perf-gate starts as soon as macos finishes and reads only its Apple Silicon artifact", () => {
-  assert.deepEqual([perf.needs].flat(), ["macos"]);
+  assert.deepEqual(perf.needs, ["generalized-tests", "macos"]);
   assert.deepEqual(downloads(perf), ["macos-arm64"]);
   assert.doesNotMatch(JSON.stringify(perf), /needs\.(?:linux|windows)\b/);
   assert.doesNotMatch(perf.if, /\b(?:always|failure|cancelled)\(\)/);

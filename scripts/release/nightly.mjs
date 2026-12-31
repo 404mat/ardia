@@ -57,9 +57,12 @@ export function historyWith(text, pin, version) {
 }
 
 export function planScript(workflow) {
-  const block = /\n {6}- id: plan\n[\s\S]*?\n {8}run: \|\n((?: {10}.*\n|\n)+)/.exec(workflow)?.[1];
-  if (!block) throw new Stop("release.yml has no preflight plan step to check with");
-  return block.replace(/^ {10}/gm, "");
+  const step = (id) => {
+    const block = new RegExp(`\\n {6}- id: ${id}\\n[\\s\\S]*?\\n {8}run: \\|\\n((?: {10}.*\\n|\\n)+)`).exec(workflow)?.[1];
+    if (!block) throw new Stop(`release.yml has no ${id} step to check with`);
+    return block.replace(/^ {10}/gm, "");
+  };
+  return `${step("source")}SOURCE_SHA=$(sed -n 's/^source_sha=//p' "$GITHUB_OUTPUT")\n${step("plan")}`;
 }
 
 async function survey(io, wanted, issue, checked) {

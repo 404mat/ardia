@@ -66,7 +66,7 @@ test("only the protected signing job imports credentials and cleanup precedes up
   const upload = steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact@"));
   assert.ok(unpack > 0 && unpack < setup && setup < sign && sign < cleanup && cleanup < upload);
   assert.doesNotMatch(JSON.stringify(steps[unpack]), /secrets\./);
-  assert.equal(steps[sign].env.GPUI_PORT_SHA, "${{ github.sha }}");
+  assert.equal(steps[sign].env.GPUI_PORT_SHA, "${{ inputs.ref }}");
   assert.equal(steps[cleanup].if, "always()");
   assert.equal(steps[setup].env.SPARKLE_ED_PRIVATE_KEY, "${{ secrets.SPARKLE_ED_PRIVATE_KEY }}");
   assert.match(steps[unpack].run, /provenance_line .*"engine key"[\s\S]*ARDIACORE_FRAMEWORK_ENGINE=/);

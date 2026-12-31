@@ -30,6 +30,10 @@ on:
         description: Promote the signed artifacts of a successful dry run
         type: string
         default: ''
+      commit:
+        description: 40-character git commit SHA on main to build from; defaults to main HEAD
+        type: string
+        default: ''
       engine_floor:
         description: Optional Chromium version floor override (RELEASE_ENGINE_FLOOR) when shipping a nightly on an older patch of the same milestone than the latest stable.
         type: string
@@ -52,7 +56,7 @@ env:
 
 jobs:
   windows-signpath:
-    if: inputs.windows_signpath && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
+    if: inputs.windows_signpath && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04' && inputs.commit == ''
     permissions:
       actions: read
       contents: read
@@ -70,7 +74,8 @@ jobs:
       contents: read
       actions: read
     outputs:
-      tag_sha: ${{ steps.plan.outputs.tag_sha }}
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      tag_sha: ${{ steps.source.outputs.tag_sha }}
     if: inputs.windows_signpath == false && github.ref == 'refs/heads/main' && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 60
@@ -83,25 +88,31 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - id: source
+        name: Pick the release commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+          FROM_RUN: ${{ inputs.from_run }}
+          SKIP_PERF: ${{ inputs.skip_perf }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scripts/release/release-source.sh "$GITHUB_OUTPUT"
+      - name: Check out the release commit
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        run: git checkout --force --detach "$SOURCE_SHA"
       - id: plan
         name: Validate release metadata
         env:
-          FROM_RUN: ${{ inputs.from_run }}
-          SKIP_PERF: ${{ inputs.skip_perf }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mode=release
           if [[ "$DRY_RUN" == true ]]; then mode=dry-run; fi
           node scripts/release/preflight.mjs "$VERSION" --github --mode "$mode"
-          target_sha="$GITHUB_SHA"
-          if [[ -n "$FROM_RUN" ]]; then
-            tmp_out=$(mktemp)
-            trap 'rm -f "$tmp_out"' EXIT
-            scripts/release/promote-source.sh "$tmp_out"
-            target_sha=$(sed -n 's/^tag_sha=//p' "$tmp_out")
-            if [[ -n "${GITHUB_OUTPUT:-}" ]]; then cat "$tmp_out" >> "$GITHUB_OUTPUT"; fi
-          fi
+          target_sha="$SOURCE_SHA"
           ci_info=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$target_sha&per_page=20" \
             --jq '.workflow_runs[0] | if . then [(.id | tostring), (.status // ""), (.conclusion // "")] | join("\t") else "" end' 2>&1) \
             || { echo "::error::couldn't read main's CI for $target_sha: $ci_info"; exit 1; }
@@ -134,6 +145,15 @@ jobs:
               fi
             fi
           done
+      - name: Record the release commit for promotion
+        if: inputs.from_run == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-source-${{ steps.source.outputs.source_sha }}
+          path: version.env
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
       - uses: ./.github/actions/rust-env
         id: rust
         with:
@@ -157,6 +177,7 @@ jobs:
       mode: release
       version: ${{ inputs.version }}
       engine_floor: ${{ inputs.engine_floor }}
+      ref: ${{ needs.generalized-tests.outputs.source_sha }}
     secrets:
       MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -174,6 +195,7 @@ jobs:
       mode: release
       version: ${{ inputs.version }}
       engine_floor: ${{ inputs.engine_floor }}
+      ref: ${{ needs.generalized-tests.outputs.source_sha }}
     secrets:
       LINUX_UPDATE_ED_PRIVATE_KEY: ${{ secrets.LINUX_UPDATE_ED_PRIVATE_KEY }}
       LINUX_RPM_GPG_PRIVATE_KEY: ${{ secrets.LINUX_RPM_GPG_PRIVATE_KEY }}
@@ -189,11 +211,12 @@ jobs:
       mode: release
       version: ${{ inputs.version }}
       engine_floor: ${{ inputs.engine_floor }}
+      ref: ${{ needs.generalized-tests.outputs.source_sha }}
     secrets:
       LINUX_UPDATE_ED_PRIVATE_KEY: ${{ secrets.LINUX_UPDATE_ED_PRIVATE_KEY }}
 
   perf-gate:
-    needs: [macos]
+    needs: [generalized-tests, macos]
     if: ${{ inputs.from_run == '' && !inputs.skip_perf }}
     permissions:
       contents: read
@@ -202,6 +225,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ needs.generalized-tests.outputs.source_sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -249,7 +273,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG_SHA: ${{ needs.generalized-tests.outputs.tag_sha || github.sha }}
+      TAG_SHA: ${{ needs.generalized-tests.outputs.source_sha }}
       PUBLISH_PACKAGES_CHECKED: "1"
       ARCH_IMAGE: archlinux@sha256:0324bd70c1c4b19f8fbaf4e3e288445ca85fda2b511567e8696e6c395e6c6917
     if: >-
@@ -263,6 +287,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ needs.generalized-tests.outputs.source_sha }}
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -477,6 +502,8 @@ jobs:
       - name: Update Nix pins and site downloads
         if: ${{ !inputs.dry_run }}
         run: |-
+          git fetch origin main
+          git checkout --force --detach FETCH_HEAD
           node scripts/release/site-version.mjs "$VERSION"
           git add packaging/nix/*.json apps/site/src/data/release.json README.md
           if ! git diff --cached --quiet; then

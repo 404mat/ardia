@@ -15,6 +15,9 @@ on:
       engine_floor:
         type: string
         default: ''
+      ref:
+        type: string
+        default: ''
       signing_policy:
         type: string
         default: test-signing
@@ -60,6 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -117,6 +121,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -193,6 +198,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/rust-env
         id: rust
@@ -232,6 +238,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -284,6 +291,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -359,6 +367,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Resolve Windows build identity
         env:
@@ -376,7 +385,7 @@ jobs:
           "BUILD=$($project.ARDIA_BUILD)" >> $env:GITHUB_ENV
           "SETUP=Ardia-$version-windows-$env:CPU-setup.exe" >> $env:GITHUB_ENV
           "SYMBOLS=Ardia-$version-windows-$env:CPU-symbols.zip" >> $env:GITHUB_ENV
-          "Ardia $version build $($project.ARDIA_BUILD) ($env:CPU, $env:POLICY) at $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "Ardia $version build $($project.ARDIA_BUILD) ($env:CPU, $env:POLICY) at $(git rev-parse HEAD)" >> $env:GITHUB_STEP_SUMMARY
       - name: Test Authenticode verification
         run: scripts/build/windows/verify-authenticode.test.ps1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -530,6 +539,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
