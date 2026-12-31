@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Read as _;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -10,6 +10,7 @@ use crate::control_scope::PerScope;
 pub const EXCEPTION_LIFETIME: f64 = 7.0 * 86_400.0;
 pub const DYNAMIC_HOST_LIMIT: usize = 5_000;
 pub const MAX_AGE_LIMIT: f64 = 365.0 * 86_400.0;
+const PRELOAD_LIST_LIMIT: u64 = 16 * 1024 * 1024;
 pub const FATAL_ERRORS: [&str; 2] = ["invalid", "revoked"];
 pub const PRELOADED_SUFFIXES: [&str; 32] = [
     "android",
@@ -303,14 +304,10 @@ pub struct HostList {
 
 impl HostList {
     pub fn new(bytes: Vec<u8>) -> Self {
-        let mut starts = if bytes.is_empty() {
-            Vec::new()
-        } else {
-            vec![0]
-        };
+        let mut starts = Vec::new();
         for (index, byte) in bytes.iter().enumerate() {
-            if *byte == b'\n' {
-                starts.push(index + 1);
+            if *byte != b'\n' && (index == 0 || bytes[index - 1] == b'\n') {
+                starts.push(index);
             }
         }
         Self { bytes, starts }
@@ -339,6 +336,13 @@ impl HostList {
     }
 }
 
+fn read_capped(source: impl Read) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut capped = source.take(PRELOAD_LIST_LIMIT + 1);
+    capped.read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= PRELOAD_LIST_LIMIT).then_some(bytes)
+}
+
 pub struct Preloaded {
     subdomains: HostList,
     exact: HostList,
@@ -347,11 +351,8 @@ pub struct Preloaded {
 impl Preloaded {
     pub fn load(directory: &Path) -> Option<Self> {
         let read = |name: &str| -> Option<HostList> {
-            let data = std::fs::read(directory.join(name)).ok()?;
-            let mut raw = Vec::new();
-            flate2::read::ZlibDecoder::new(&data[..])
-                .read_to_end(&mut raw)
-                .ok()?;
+            let data = read_capped(std::fs::File::open(directory.join(name)).ok()?)?;
+            let raw = read_capped(flate2::read::DeflateDecoder::new(&data[..]))?;
             Some(HostList::new(raw))
         };
         Some(Self {
@@ -807,5 +808,113 @@ mod tests {
             transport_file(Path::new("/d"), "ab"),
             PathBuf::from("/d/WebKit Transport Security/p6162.json")
         );
+    }
+
+    #[test]
+    fn host_list_ignores_trailing_and_blank_newlines() {
+        let single = HostList::new(b"only.com\n".to_vec());
+        assert!(single.contains("only.com"));
+        assert!(!single.contains(""));
+
+        let trailing = HostList::new(b"a.com\nb.org\nz.net\n".to_vec());
+        assert!(trailing.contains("a.com"));
+        assert!(trailing.contains("b.org"));
+        assert!(trailing.contains("z.net"));
+        assert!(!trailing.contains("c.com"));
+        assert!(!trailing.contains(""));
+
+        let blank_only = HostList::new(b"\n".to_vec());
+        assert!(!blank_only.contains(""));
+
+        let with_blanks = HostList::new(b"\na.com\n\nb.org\n\n".to_vec());
+        assert!(with_blanks.contains("a.com"));
+        assert!(with_blanks.contains("b.org"));
+        assert!(!with_blanks.contains(""));
+    }
+
+    #[test]
+    fn preloaded_lists_decode_raw_deflate_from_hsts_directory() {
+        use std::io::Write as _;
+
+        let raw_deflate = |bytes: &[u8]| {
+            let mut encoder =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(bytes).unwrap();
+            encoder.finish().unwrap()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let hsts = dir.path().join("HSTS");
+        std::fs::create_dir_all(&hsts).unwrap();
+        std::fs::write(
+            hsts.join("subdomains.hosts"),
+            raw_deflate(b"a.org\nexample.org\n"),
+        )
+        .unwrap();
+        std::fs::write(hsts.join("exact.hosts"), raw_deflate(b"only.com\n")).unwrap();
+
+        let loaded = Preloaded::load(&hsts).expect("raw-deflate HSTS preload lists load");
+        assert!(loaded.requires_https("example.org"));
+        assert!(loaded.requires_https("deep.example.org"));
+        assert!(loaded.requires_https("only.com"));
+        assert!(!loaded.requires_https("sub.only.com"));
+        assert!(!loaded.requires_https("other.net"));
+        assert!(!loaded.requires_https(""));
+
+        {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            configure(None, Some(dir.path().to_path_buf()));
+            assert!(requires_secure_transport("deep.example.org", "s", false));
+            assert!(requires_secure_transport("only.com", "s", false));
+            assert!(!requires_secure_transport("other.net", "s", false));
+            let errors = vec!["authorityInvalid".to_owned()];
+            allow("s", false, "deep.example.org", "FP", &errors);
+            assert!(!allows("s", false, "deep.example.org", "FP", &errors));
+            assert!(!has_exception("s", false, "deep.example.org"));
+            configure(None, None);
+        }
+
+        let empty_exact = tempfile::tempdir().unwrap();
+        std::fs::write(
+            empty_exact.path().join("subdomains.hosts"),
+            raw_deflate(b"example.org"),
+        )
+        .unwrap();
+        std::fs::write(empty_exact.path().join("exact.hosts"), raw_deflate(b"")).unwrap();
+        let loaded_empty =
+            Preloaded::load(empty_exact.path()).expect("empty raw-deflate exact list loads");
+        assert!(loaded_empty.requires_https("example.org"));
+        assert!(!loaded_empty.requires_https("only.com"));
+
+        let zlib_dir = tempfile::tempdir().unwrap();
+        let mut zlib_enc =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        zlib_enc.write_all(b"example.org").unwrap();
+        let zlib_bytes = zlib_enc.finish().unwrap();
+        std::fs::write(zlib_dir.path().join("subdomains.hosts"), &zlib_bytes).unwrap();
+        std::fs::write(zlib_dir.path().join("exact.hosts"), &zlib_bytes).unwrap();
+        assert!(Preloaded::load(zlib_dir.path()).is_none());
+
+        let oversized = vec![b'a'; PRELOAD_LIST_LIMIT as usize + 1];
+        std::fs::write(hsts.join("exact.hosts"), raw_deflate(&oversized)).unwrap();
+        assert!(Preloaded::load(&hsts).is_none());
+
+        let mut padded = raw_deflate(b"only.com\n");
+        padded.resize(PRELOAD_LIST_LIMIT as usize, 0);
+        std::fs::write(hsts.join("exact.hosts"), &padded).unwrap();
+        assert!(Preloaded::load(&hsts).is_some());
+        padded.push(0);
+        std::fs::write(hsts.join("exact.hosts"), &padded).unwrap();
+        assert!(Preloaded::load(&hsts).is_none());
+    }
+
+    #[test]
+    fn capped_read_stops_at_the_limit() {
+        let at_limit = read_capped(std::io::repeat(b'a').take(PRELOAD_LIST_LIMIT));
+        assert_eq!(at_limit.unwrap().len() as u64, PRELOAD_LIST_LIMIT);
+
+        let mut endless = std::io::repeat(b'a').take(2 * PRELOAD_LIST_LIMIT);
+        assert!(read_capped(&mut endless).is_none());
+        assert_eq!(endless.limit(), PRELOAD_LIST_LIMIT - 1);
     }
 }
