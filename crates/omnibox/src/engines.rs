@@ -220,6 +220,53 @@ pub fn search_template_error(url: &str) -> Option<&'static str> {
     }
 }
 
+pub fn is_google_host(host: &str) -> bool {
+    let bare = host.strip_prefix("www.").unwrap_or(host);
+    let Some(rest) = bare.strip_prefix("google.") else {
+        return false;
+    };
+    let lower_letters = |part: &str, sizes: std::ops::RangeInclusive<usize>| {
+        sizes.contains(&part.len()) && part.bytes().all(|c| c.is_ascii_lowercase())
+    };
+    let mut parts = rest.split('.');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(a), None, None) => lower_letters(a, 2..=3),
+        (Some(a), Some(b), None) => lower_letters(a, 2..=3) && lower_letters(b, 2..=2),
+        _ => false,
+    }
+}
+
+fn encoding_parameter(host: &str) -> Option<&'static str> {
+    if is_google_host(host) {
+        Some("ie")
+    } else if host == "search.yahoo.co.jp"
+        || host == "search.yahoo.com"
+        || host.ends_with(".search.yahoo.com")
+    {
+        Some("ei")
+    } else {
+        None
+    }
+}
+
+pub fn declare_utf8(mut address: String) -> String {
+    let sent = address.trim_end().split('#').next().unwrap_or_default();
+    let end = sent.len();
+    let undeclared = url::Url::parse(sent).ok().and_then(|url| {
+        let parameter = url.host_str().and_then(encoding_parameter)?;
+        let web_search = url.path().eq_ignore_ascii_case("/search")
+            && url.query().is_some()
+            && !url
+                .query_pairs()
+                .any(|(name, _)| name.eq_ignore_ascii_case(parameter));
+        web_search.then_some(parameter)
+    });
+    if let Some(parameter) = undeclared {
+        address.insert_str(end, &format!("&{parameter}=UTF-8"));
+    }
+    address
+}
+
 pub const LEGACY_CUSTOM_KEYWORD: &str = "custom";
 
 pub fn template_host(template: &str) -> String {
@@ -512,7 +559,7 @@ mod tests {
         assert_eq!(engine_by_id(&engines, "missing").id, "google");
         assert_eq!(
             engine_by_id(&engines, "google").search_url("a b"),
-            "https://www.google.com/search?q=a%20b"
+            "https://www.google.com/search?q=a%20b&ie=UTF-8"
         );
         assert_eq!(
             engine_by_id(&engines, "duckduckgo").host(),

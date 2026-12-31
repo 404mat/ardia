@@ -515,11 +515,11 @@ pub fn encode_uri_component(text: &str) -> String {
 
 pub fn search_url_for(template: &str, query: &str) -> String {
     let q = encode_uri_component(query.trim());
-    if template.contains("%s") {
+    crate::engines::declare_utf8(if template.contains("%s") {
         template.replace("%s", &q)
     } else {
         format!("{template}{q}")
-    }
+    })
 }
 
 fn is_hidden_char(c: char) -> bool {
@@ -1196,11 +1196,11 @@ mod tests {
         assert_eq!(fixup_url("weather"), None);
         assert_eq!(
             resolve_input("rust lang", GOOGLE),
-            "https://www.google.com/search?q=rust%20lang"
+            "https://www.google.com/search?q=rust%20lang&ie=UTF-8"
         );
         assert_eq!(
             resolve_input("?github.com", GOOGLE),
-            "https://www.google.com/search?q=github.com"
+            "https://www.google.com/search?q=github.com&ie=UTF-8"
         );
         assert_eq!(resolve_input("?", GOOGLE), "");
         assert_eq!(resolve_input("   ", GOOGLE), "");
@@ -1272,7 +1272,7 @@ mod tests {
     fn search_templates_encode_like_encode_uri_component() {
         assert_eq!(
             search_url_for(GOOGLE, " a&b=c/ü "),
-            "https://www.google.com/search?q=a%26b%3Dc%2F%C3%BC"
+            "https://www.google.com/search?q=a%26b%3Dc%2F%C3%BC&ie=UTF-8"
         );
         assert_eq!(
             search_url_for("https://x.example/?q=", "it's (ok)!"),
