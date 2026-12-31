@@ -158,6 +158,8 @@
       self !== devices ||
       (options !== undefined && options !== null && typeof options !== "object" && typeof options !== "function") ||
       (policy && allowsFeature && !apply(allowsFeature, policy, ["display-capture"]));
+    const pageMax = guard((video, side) => video[side].max);
+    const sizeLimit = (max, limit) => (isFinite(max) && max >= 2 && max < limit ? max : limit);
     displayMediaShim = asNative(nativeGetDisplayMedia, (target, self, args) => {
       const constraints = args[0];
       if (nativeRejects(self, constraints)) return apply(target, self, args);
@@ -177,7 +179,9 @@
       return new Promise((resolve, reject) => {
         const id = ++displaySeq;
         const options = constraints || {};
-        displayRequests.set(id, { self, resolve, reject, constraints: options, controller });
+        const { video } = options;
+        const maxWidth = sizeLimit(pageMax(video, "width"), 3840), maxHeight = sizeLimit(pageMax(video, "height"), 2160);
+        displayRequests.set(id, { self, resolve, reject, video, controller, maxWidth, maxHeight });
         const windowAudio = options.windowAudio === "exclude" || options.windowAudio === "window" ? options.windowAudio : "system";
         send("displayMedia", { id, audio: !!options.audio, systemAudio: options.systemAudio !== "exclude", windowAudio, controller: controller !== undefined, clicked: !!activation && !!isActive && apply(isActive, activation, []) === true });
       });
@@ -197,12 +201,12 @@
         request.reject(new DOMException("Permission denied", "NotAllowedError"));
         return;
       }
-      const video = request.constraints.video;
+      const { video } = request;
       const frameRate = (video && video.frameRate && (video.frameRate.max || video.frameRate.ideal || video.frameRate)) || 30;
       apply(getUserMedia, request.self, [
         {
           audio: audio === true ? { mandatory: { chromeMediaSource: "desktop" } } : false,
-          video: { mandatory: { chromeMediaSource: "desktop", chromeMediaSourceId: sourceId, maxWidth: 3840, maxHeight: 2160, maxFrameRate: +frameRate || 30 } },
+          video: { mandatory: { chromeMediaSource: "desktop", chromeMediaSourceId: sourceId, maxWidth: request.maxWidth, maxHeight: request.maxHeight, maxFrameRate: +frameRate || 30 } },
         },
       ]).then((stream) => request.resolve(bindController(request.controller, stream)), request.reject);
     };

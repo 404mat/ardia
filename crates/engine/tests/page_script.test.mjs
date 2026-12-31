@@ -3977,6 +3977,7 @@ test("the Linux page script keeps password-eye listeners lazy, defers theme chec
 
 const displayMediaPage = ({ active, everActive }) => {
   const state = { active, everActive };
+  const captures = [];
   class UserActivation {
     get isActive() {
       return state.active;
@@ -3989,14 +3990,15 @@ const displayMediaPage = ({ active, everActive }) => {
     getDisplayMedia() {
       return Promise.reject(new Error("the native picker must not open"));
     }
-    getUserMedia() {
+    getUserMedia({ video }) {
+      captures.push(video.mandatory);
       return Promise.resolve({ native: true });
     }
   }
   const mediaDevices = new MediaDevices();
   const env = loadPageScript({ overrides: { navigator: { userActivation: new UserActivation(), mediaDevices } } });
   const asks = () => env.messages.filter((m) => m.kind === "displayMedia").map((m) => m.data);
-  return { env, mediaDevices, asks };
+  return { env, mediaDevices, asks, captures };
 };
 
 test("a page clicked before still reaches Ardia's picker after its click's activation lapsed", async () => {
@@ -4019,6 +4021,39 @@ test("a click's live activation still asks for the screen", () => {
   mediaDevices.getDisplayMedia({ video: true });
   assert.equal(asks().length, 1);
   assert.equal(asks()[0].clicked, true);
+});
+
+test("a share is captured no larger than the page's maximum size, and never above 4K", async () => {
+  const { env, mediaDevices, asks, captures } = displayMediaPage({ active: true, everActive: true });
+  const throwing = {
+    get max() {
+      throw new Error("page trick");
+    },
+  };
+  const bad = [0, 1, -1280, NaN, Infinity, "1280", { valueOf: () => 1280 }];
+  for (const [video, width, height] of [
+    [true, 3840, 2160],
+    [{ width: 1280, height: { ideal: 720 } }, 3840, 2160],
+    [{ width: { max: 1280 }, height: { max: 720 } }, 1280, 720],
+    [{ width: { max: 1280 } }, 1280, 2160],
+    [{ height: { max: 720 } }, 3840, 720],
+    [{ width: { max: 7680 }, height: { max: 4320 } }, 3840, 2160],
+    [{ width: throwing, height: { max: 720 } }, 3840, 720],
+    ...bad.map((max) => [{ width: { max }, height: { max } }, 3840, 2160]),
+  ]) {
+    let reads = 0;
+    const share = mediaDevices.getDisplayMedia({
+      get video() {
+        if (reads++) throw new Error("read twice");
+        return video;
+      },
+    });
+    Object.assign(video, { width: { max: 640 }, height: { max: 360 } });
+    env.receive("displayMedia", JSON.stringify({ id: asks().at(-1).id, sourceId: "screen:1:0", audio: false }));
+    const { maxWidth, maxHeight } = captures.pop();
+    assert.deepEqual([maxWidth, maxHeight], [width, height]);
+    assert.deepEqual(await share, { native: true });
+  }
 });
 
 test("the Linux password eye keeps the document input listener off on plain text fields and tracks type flips", async () => {
