@@ -183,7 +183,11 @@ public final class LiveServices {
       nightShadeChanged: { [weak nightShade] in nightShade?.applyAll() },
       setNotifications: { [weak notifications] kind, on in notifications?.set(kind, on: on) }
     )
-    sync.onViewChanged = { [weak self] view in
+    var listedSpaces: Set<String> = []
+    sync.onViewChanged = { [weak self, runtime] view in
+      let listed = Set(view?.profiles.map(\.syncId) ?? [])
+      if !listedSpaces.isSubset(of: listed) { runtime.unlistIcons() }
+      listedSpaces = listed
       self?.writeWidgets(view)
       if self?.model?.shell.surface == .deck { self?.deck?.deck.refresh() }
       self?.watchUnlistedIcons()

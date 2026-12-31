@@ -295,6 +295,8 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     }
   }
 
+  func unlistIcons() { broadcast([.iconsUnlisted]) }
+
   private func broadcast(_ events: [ArdiaShell.CoreEvent]) {
     let listeners = state.withLock { Array($0.listeners.values) }
     for event in events {

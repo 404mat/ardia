@@ -472,10 +472,25 @@ pub(crate) fn sync_entropy(seed: u8) -> Vec<u8> {
         .collect()
 }
 
-pub(crate) fn mac_folder(dir: &Path, entropy: &[u8]) {
+pub(crate) fn mac_log(dir: &Path, entropy: &[u8], scope: &str, seq: u32, id: &str, ops: &str) {
     use mobile_sync::SyncFolder as _;
     let keys = mobile_sync::SyncKeys::from_entropy(entropy).unwrap();
     let folder = mobile_sync::FsFolder::new(dir);
+    let payload = format!(
+        r#"{{"v":1,"kind":"log","device":"{MAC}","seq":{seq},"at":1790812800000,"ops":{ops}}}"#
+    );
+    let scope_dir = format!("{}/{}", keys.chain_tag(), keys.scope_tag(scope));
+    folder.create_directory(keys.chain_tag()).ok();
+    folder.create_directory(&scope_dir).ok();
+    let sealed = keys
+        .seal(payload.as_bytes(), &keys.scope_tag(scope), id)
+        .unwrap();
+    folder
+        .write(&format!("{scope_dir}/{id}.nns"), &sealed)
+        .unwrap();
+}
+
+pub(crate) fn mac_folder(dir: &Path, entropy: &[u8]) {
     let logs = [
         (
             "app",
@@ -493,18 +508,7 @@ pub(crate) fn mac_folder(dir: &Path, entropy: &[u8]) {
         ),
     ];
     for (scope, id, ops) in logs {
-        let payload = format!(
-            r#"{{"v":1,"kind":"log","device":"{MAC}","seq":1,"at":1790812800000,"ops":{ops}}}"#
-        );
-        let scope_dir = format!("{}/{}", keys.chain_tag(), keys.scope_tag(scope));
-        folder.create_directory(keys.chain_tag()).ok();
-        folder.create_directory(&scope_dir).ok();
-        let sealed = keys
-            .seal(payload.as_bytes(), &keys.scope_tag(scope), id)
-            .unwrap();
-        folder
-            .write(&format!("{scope_dir}/{id}.nns"), &sealed)
-            .unwrap();
+        mac_log(dir, entropy, scope, 1, id, &ops);
     }
 }
 
