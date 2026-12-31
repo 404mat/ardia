@@ -25,7 +25,7 @@ function release() {
   write("cli/plugin.json", JSON.stringify({ manifest: 3, id: "cli", version: VERSION }));
   write(`ardia-cli-${VERSION}/bin/ardia`, "#!/bin/sh\n", 0o755);
   mkdirSync(join(dir, "assets"));
-  for (const platform of ["macos-arm64", "linux-x64", "linux-arm64"]) {
+  for (const platform of ["macos-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"]) {
     for (const [name, top] of [["cli-plugin", "cli"], ["ardia-cli", `ardia-cli-${VERSION}`]]) {
       const file = `${name}-${VERSION}-${platform}.tar.gz`;
       execFileSync("tar", ["-czf", join("assets", file), top], { cwd: dir, env: { ...process.env, COPYFILE_DISABLE: "1" } });
@@ -52,6 +52,10 @@ test("the pin names the release the workflow published: its repo, its tag and it
   assert.equal(result.status, 0, result.stderr);
   const cli = JSON.parse(readFileSync(pin, "utf8")).plugins.find(({ name }) => name === "cli");
   assert.equal(cli.release, `https://github.com/${repo}/releases/download/${tag}`);
+  for (const cpu of ["x64", "arm64"]) {
+    assert.equal(cli.artifacts[`windows-${cpu}`]?.file, `cli-plugin-${VERSION}-windows-${cpu}.tar.gz`);
+    assert.equal(cli.artifacts[`windows-${cpu}-standalone`]?.file, `ardia-cli-${VERSION}-windows-${cpu}.tar.gz`);
+  }
   for (const { file } of Object.values(cli.artifacts)) assert.ok(published.includes(file), `${file} is in the release: ${published.join(" ")}`);
   assert.equal(readFileSync(synced, "utf8"), readFileSync(join(dir, "assets/install.sh"), "utf8"));
 });

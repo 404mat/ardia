@@ -1,6 +1,7 @@
 import "../lib/scratch-git.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -394,7 +395,7 @@ test("seed generations continue sequentially and a resume cannot wipe its own tr
   assert.equal(wipe.if, "inputs.fresh == 'true' && inputs.first == 'true'");
 });
 
-test("CLI packaging validates three platforms and never publishes a dry run", () => {
+test("CLI packaging validates every platform and never publishes a dry run", () => {
   const cli = workflows["release-plugins"];
   assert.deepEqual(cli.on.push.tags, ["cli-v*"]);
   assert.equal(cli.on.workflow_dispatch.inputs.dry_run.default, true);
@@ -404,9 +405,69 @@ test("CLI packaging validates three platforms and never publishes a dry run", ()
   );
   assert.equal(cli.jobs["sign-macos"]["runs-on"], "macos-26");
   assert.equal(cli.jobs["package-macos"]["runs-on"], "macos-26");
-  assert.deepEqual(cli.jobs.publish.needs, ["validate", "build", "package-macos"]);
+  assert.deepEqual(cli.jobs.publish.needs, ["validate", "build", "build-windows", "package-macos"]);
+  for (const need of ["build", "build-windows", "package-macos"]) assert.ok(cli.jobs.publish.if.includes(`needs.${need}.result == 'success'`), need);
   assert.match(cli.jobs.publish.steps.at(-1).if, /!inputs.dry_run/);
   assert.equal(workflows.maintenance.jobs["update-cua-driver"].if, "github.event.schedule == '0 13 * * *'");
+});
+
+test("the CLI release builds, checks and publishes Windows x64 and arm64 archives", (t) => {
+  const { "build-windows": build, publish } = workflows["release-plugins"].jobs;
+  assert.equal(build.needs, "validate");
+  assert.deepEqual(build.strategy.matrix.include, [
+    { platform: "windows-x64", runner: "windows-2025" },
+    { platform: "windows-arm64", runner: "windows-11-arm" },
+  ]);
+  assert.equal(build["runs-on"], "${{ matrix.runner }}");
+  assert.equal(build.defaults.run.shell, "bash");
+  assert.equal(build.env.ARDIA_CLI_PLATFORM, "${{ matrix.platform }}");
+  assert.doesNotMatch(JSON.stringify(build), /secrets\.|continue-on-error/);
+  const at = (text) => build.steps.findIndex((step) => (step.run ?? step.uses).includes(text));
+  assert.ok(at("plugins/cli/build.sh") > 0);
+  assert.ok(at("scripts/release/cli-check-build.sh") > at("plugins/cli/build.sh"));
+  assert.ok(at("actions/upload-artifact@") > at("scripts/release/cli-check-build.sh"));
+  const upload = build.steps[at("actions/upload-artifact@")].with;
+  assert.equal(upload.name, "cli-${{ matrix.platform }}");
+  assert.equal(upload["if-no-files-found"], "error");
+  assert.deepEqual(
+    upload.path.trim().split("\n"),
+    ["ardia-cli", "cli-plugin"].flatMap((name) => ["", ".sha256"].map((end) => "${{ runner.temp }}/out/" + name + "-${{ env.VERSION }}-${{ matrix.platform }}.tar.gz" + end)),
+  );
+
+  const download = publish.steps.find((step) => step.with?.pattern === "cli-windows-*");
+  assert.equal(download.with["merge-multiple"], true);
+  assert.equal(download.with.path, "assets");
+  const verify = publish.steps.findIndex((step) => step.name === "Verify checksums and prepare the installer");
+  assert.ok(publish.steps.indexOf(download) < verify);
+  assert.match(publish.steps.at(-1).run, /gh release create "cli-v\$VERSION" assets\/\*/);
+
+  const dir = mkdtempSync(join(tmpdir(), "cli-publish-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "plugins/cli"), { recursive: true });
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "plugins/cli/install.sh"), "#!/bin/sh\nrepo=old\n");
+  writeFileSync(join(dir, "bin/sha256sum"), '#!/bin/sh\nexec shasum -a 256 "$@"\n', { mode: 0o755 });
+  const names = ["macos-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"]
+    .flatMap((platform) => ["cli-plugin", "ardia-cli"].map((name) => `${name}-1.2.3-${platform}.tar.gz`));
+  const run = (change = () => {}) => {
+    rmSync(join(dir, "assets"), { recursive: true, force: true });
+    mkdirSync(join(dir, "assets"));
+    for (const name of names) {
+      writeFileSync(join(dir, "assets", name), name);
+      writeFileSync(join(dir, "assets", name + ".sha256"), `${createHash("sha256").update(name).digest("hex")}  ${name}\n`);
+    }
+    change();
+    return spawnSync("bash", ["-ec", publish.steps[verify].run], {
+      cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, VERSION: "1.2.3", GITHUB_REPOSITORY: "ardia-browser/ardia" },
+    });
+  };
+  const good = run();
+  assert.equal(good.status, 0, good.stderr);
+  assert.match(readFileSync(join(dir, "assets/install.sh"), "utf8"), /^repo=ardia-browser\/ardia$/m);
+  for (const name of names) {
+    assert.notEqual(run(() => writeFileSync(join(dir, "assets", name), "changed")).status, 0, `${name} was changed`);
+    assert.notEqual(run(() => rmSync(join(dir, "assets", name + ".sha256"))).status, 0, `${name} has no checksum`);
+  }
 });
 
 test("cargo-deny checks every crate for advisories on dependency changes and once a day", () => {

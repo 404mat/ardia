@@ -397,8 +397,10 @@ def page_size_problem(key, path):
 
 def windows_program_problem(top, declared, files):
     contributes = declared.get("contributes")
-    programs = contributes.get("programs") if isinstance(contributes, dict) else None
-    for program in programs if isinstance(programs, list) else []:
+    programs = contributes.get("programs", []) if isinstance(contributes, dict) else []
+    if not isinstance(programs, list):
+        return f"has a contributes.programs in {top}/plugin.json that isn't a list, which Ardia refuses"
+    for program in programs:
         path = program.get("path") if isinstance(program, dict) else None
         if not isinstance(path, str) or not path.lower().endswith(WINDOWS_RUNNABLE):
             return f"declares the program {path!r} in {top}/plugin.json, which Windows can't run: it must end in {', '.join(WINDOWS_RUNNABLE)}"
