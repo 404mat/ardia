@@ -188,7 +188,7 @@ const SCANNED_TEXT = new Map([
   ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.(?:md|mp4|wav|png|jpg)$)/s, /generate_(?:keys|appcast)|sign_(?:update)/, { skipsBinary: true }]],
 ]);
 const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|spec\/data)\/|^spec\/privacy\.md$|^spec\/data\/official-plugins\.json$/;
-const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/build/linux/runtime_files.py", "scripts/build/linux/elf_fixture.py"]);
+const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/build/linux/runtime_files.py", "scripts/build/linux/elf_fixture.py", "scripts/build/linux/interruptible.py"]);
 const UBO_SOURCE_PATTERN = /^crates\/(?:app\/resources\/ubo\.sh|app\/src\/content_blocker\/|ui\/src\/settings\/data\.rs)/;
 const MOBILE_OR_CLI_PATTERN = /^(?:apps\/(?:phone|android|ios)|packaging\/cli)\//;
 const SCANNED_ONLY_APP_PATTERN = /^apps\/(?:bot|dashboard|videos)\//;

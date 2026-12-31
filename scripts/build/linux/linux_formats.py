@@ -856,7 +856,12 @@ def write_flatpak_manifest(folder, version, source, screenshots_ref=None, bundle
 @contextlib.contextmanager
 def flatpak_state_lock(state_dir):
     with open(state_dir / '.manifest.lock', 'w') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                threading.Event().wait(interruptible.CHECK_SECONDS)
         try:
             yield
         finally:

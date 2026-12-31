@@ -658,8 +658,16 @@ test("a root test failure with an open issue names that issue", () => {
   assert.deepEqual(knownIssueNotices("Error: something new"), []);
 });
 
-test("a change to the Linux ELF checks official-plugins.py imports runs the official plugins tests", () => {
-  for (const file of ["scripts/build/linux/runtime_files.py", "scripts/build/linux/elf_fixture.py"]) {
+test("Python pool and lock callers run the Ctrl-C regressions", () => {
+  const testFile = "scripts/build/linux/interruptible.test.mjs";
+  const route = routing([testFile], new Map());
+  for (const file of ["scripts/release/swift-shims.py", "engine/scripts/ci/tripwire.py", "scripts/dev/agent/film-gnome", "apps/dashboard/pipeline/ch_sync.py"]) {
+    assert.ok(route(file).includes(testFile), file);
+  }
+});
+
+test("a change to the build helpers official-plugins.py imports runs the official plugins tests", () => {
+  for (const file of ["scripts/build/linux/runtime_files.py", "scripts/build/linux/elf_fixture.py", "scripts/build/linux/interruptible.py"]) {
     assert.ok(selectGlobs({ eventName: "pull_request", allGlobs: [], changedFiles: [file] }).globs.includes("scripts/release/official-plugins.test.mjs"), file);
   }
   assert.ok(!selectGlobs({ eventName: "pull_request", allGlobs: [], changedFiles: ["scripts/build/linux/x11_click.py"] }).globs.includes("scripts/release/official-plugins.test.mjs"));
