@@ -1045,6 +1045,14 @@ impl VisualTestContext {
     }
 
     #[allow(missing_docs)]
+    pub fn set_supports_layer_motion(&mut self, supports: bool) {
+        self.cx
+            .test_window(self.window)
+            .set_supports_layer_motion(supports);
+        self.update(|window, _| window.refresh());
+    }
+
+    #[allow(missing_docs)]
     pub fn set_composites_visual_effects(&mut self, composites: bool) {
         self.cx
             .test_window(self.window)

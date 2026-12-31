@@ -645,8 +645,8 @@ impl TestWindow {
         self.0.lock().composites_opacity_groups = composites;
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_supports_layer_motion(&self, supports: bool) {
+    #[allow(missing_docs)]
+    pub fn set_supports_layer_motion(&self, supports: bool) {
         self.0.lock().supports_layer_motion = supports;
     }
 

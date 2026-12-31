@@ -136,6 +136,8 @@ impl Window {
         if self.supports_layer_motion()
             && self.fast_layers.painting.is_none()
             && let Some(slide) = slide.filter(|slide| slide.page.size.width <= widest)
+            && let rows = snapshot.glass_rows(rest, slide.clip)
+            && !self.next_frame.scene.paints_beneath_slide(rows)
             && self.next_frame.scene.try_push_sliding_layer(slide)
         {
             let shown = (self.current_view(), layer.motion.clone());

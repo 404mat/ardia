@@ -55,6 +55,7 @@ pub struct LayerSlide {
     pub clip: Bounds<ScaledPixels>,
     pub page: Bounds<ScaledPixels>,
     pub offset: ScaledPixels,
+    pub glass: Option<u64>,
     pub layered: bool,
 }
 
@@ -79,6 +80,26 @@ pub(crate) struct GroupStyle {
 }
 
 impl SceneSnapshot {
+    pub(crate) fn glass_rows(
+        &self,
+        rest: Point<ScaledPixels>,
+        clip: Bounds<ScaledPixels>,
+    ) -> Bounds<ScaledPixels> {
+        let glass = self.paint_operations.iter().filter_map(|operation| {
+            let PaintOperation::LiquidGlass(region) = operation else {
+                return None;
+            };
+            let shown = region.visible_bounds();
+            let origin = point(clip.origin.x, shown.origin.y + rest.y);
+            Some(Bounds::new(
+                origin,
+                size(clip.size.width, shown.size.height),
+            ))
+        });
+        let rows = glass.filter(|row| !row.is_empty());
+        rows.reduce(|rows, row| rows.join(&row)).unwrap_or_default()
+    }
+
     pub(crate) fn slide(
         &self,
         key: u64,
@@ -87,11 +108,25 @@ impl SceneSnapshot {
         offset: ScaledPixels,
     ) -> Option<LayerSlide> {
         let mut painted = Bounds::default();
+        let mut glass = None;
         for operation in &self.paint_operations {
             match operation {
+                PaintOperation::LiquidGlass(region)
+                    if region.triangle.is_none()
+                        && region.group_id.is_some()
+                        && glass.is_none_or(|id| region.group_id == Some(id)) =>
+                {
+                    glass = region.group_id;
+                }
                 PaintOperation::Primitive(Primitive::NativeView(_)) => return None,
                 PaintOperation::Primitive(primitive) => {
-                    painted = primitive.clipped_bounds().join(&painted);
+                    let mut shown = primitive.clipped_bounds();
+                    if let Primitive::MonochromeSprite(sprite) = primitive
+                        && self.animations.get(sprite.animation.0 as usize).is_some()
+                    {
+                        shown = shown.dilate(shown.size.width.max(shown.size.height));
+                    }
+                    painted = shown.join(&painted);
                 }
                 PaintOperation::StartGroup(style) if style.surface.is_none() => {}
                 PaintOperation::StartLayer(_)
@@ -106,11 +141,12 @@ impl SceneSnapshot {
             origin: point(ScaledPixels(left), clip.origin.y),
             size: size(ScaledPixels(width), clip.size.height),
         };
-        self.animations.is_empty().then_some(LayerSlide {
+        Some(LayerSlide {
             key,
             clip,
             page,
             offset,
+            glass,
             layered: false,
         })
     }
@@ -179,6 +215,12 @@ pub enum SceneBatch {
 pub(super) struct OpenGroup {
     style: GroupStyle,
     pub(super) scene: Scene,
+}
+
+impl OpenGroup {
+    pub(super) fn slides(&self) -> bool {
+        self.style.slide.is_some()
+    }
 }
 
 #[derive(Clone)]
@@ -268,7 +310,14 @@ impl Scene {
             }
         }
         for group in &mut self.groups {
-            group.slide.iter_mut().for_each(&mut *place);
+            if let Some(slide) = &mut group.slide {
+                let before = slide.offset;
+                place(slide);
+                if !slide.layered {
+                    let by = slide.offset - before;
+                    shift_glass(&mut self.liquid_glass_regions, slide.glass, by);
+                }
+            }
             if group.upper_key.is_some() {
                 group.content.borrow_mut().place_slides(place);
             }
@@ -351,6 +400,9 @@ impl Scene {
         for group in &mut self.groups {
             if let Some(slide) = &mut group.slide {
                 slide.layered = layered.contains(&slide.key);
+                if !slide.layered {
+                    shift_glass(&mut self.liquid_glass_regions, slide.glass, slide.offset);
+                }
             }
         }
     }
@@ -411,6 +463,15 @@ impl Scene {
                     .map(GroupNative::View),
             )
             .collect::<Vec<_>>();
+        if let Some(slide) = slide {
+            for native in &mut natives {
+                if let GroupNative::Glass(region) = native {
+                    region.bounds.origin.x += slide.page.origin.x;
+                    region.content_mask.origin.x = slide.clip.origin.x;
+                    region.content_mask.size.width = slide.clip.size.width;
+                }
+            }
+        }
         scene.adopted_native_views.clear();
         super::sort_small_by_order(&mut natives, GroupNative::order);
         scene.finish();
@@ -459,6 +520,7 @@ impl Scene {
         let holes = natives
             .iter()
             .enumerate()
+            .filter(|_| slide.is_none())
             .flat_map(|(index, native)| {
                 scene
                     .holes_above(native.order(), native.visible_bounds())
@@ -1541,6 +1603,13 @@ impl Scene {
     }
 }
 
+fn shift_glass(regions: &mut [LiquidGlassRegion], group: Option<u64>, by: ScaledPixels) {
+    let moved = |region: &&mut LiquidGlassRegion| group.is_some() && region.group_id == group;
+    for region in regions.iter_mut().filter(moved) {
+        region.bounds.origin.x += by;
+    }
+}
+
 fn fills_opaquely(background: &crate::Background) -> bool {
     match background.tag {
         crate::BackgroundTag::Solid => background.solid.a >= 1.,
@@ -1646,6 +1715,7 @@ mod tests {
             clip,
             page: clip,
             offset: ScaledPixels(5.),
+            glass: None,
             layered: false,
         }
     }
@@ -1731,41 +1801,6 @@ mod tests {
         scene.pop_layer();
         assert!(scene.try_push_sliding_layer(sliding(1, square(0., 100.))));
         scene.pop_group();
-    }
-
-    fn rounded(bounds: Bounds<ScaledPixels>) -> crate::fast::rounded_clip::Shape {
-        let radius = size(ScaledPixels(4.), ScaledPixels(4.));
-        crate::fast::rounded_clip::Shape {
-            bounds,
-            radii: Corners {
-                top_left: radius,
-                top_right: radius,
-                bottom_right: radius,
-                bottom_left: radius,
-            },
-            force_with_effects: false,
-        }
-    }
-
-    #[test]
-    fn a_sliding_page_leaves_rounded_clips_elsewhere_as_they_are_at_rest() {
-        use crate::fast::rounded_clip::{ClipOperation, record};
-        for (fades, compiled) in [(false, true), (true, false)] {
-            let mut scene = Scene::default();
-            record(&mut scene, ClipOperation::Begin(rounded(square(200., 40.))));
-            scene.insert_primitive(opaque(200., 40.));
-            record(&mut scene, ClipOperation::End);
-            assert!(scene.try_push_sliding_layer(sliding(1, square(0., 40.))));
-            if fades {
-                overlapping_group(&mut scene, 0.5);
-            } else {
-                scene.insert_primitive(opaque(10., 5.));
-            }
-            scene.pop_group();
-            scene.finish();
-            assert_eq!(scene.fast_rounded_clip.compiled, compiled, "fades: {fades}");
-            assert_eq!(layered_keys(&scene), [1], "fades: {fades}");
-        }
     }
 
     #[test]
@@ -1899,6 +1934,172 @@ mod tests {
         assert!(keys.contains(&!7));
     }
 
+    fn rounded(bounds: Bounds<ScaledPixels>) -> crate::fast::rounded_clip::Shape {
+        let radius = size(ScaledPixels(4.), ScaledPixels(4.));
+        crate::fast::rounded_clip::Shape {
+            bounds,
+            radii: Corners {
+                top_left: radius,
+                top_right: radius,
+                bottom_right: radius,
+                bottom_left: radius,
+            },
+            force_with_effects: false,
+        }
+    }
+
+    #[test]
+    fn a_sliding_page_leaves_rounded_clips_elsewhere_as_they_are_at_rest() {
+        use crate::fast::rounded_clip::{ClipOperation, record};
+        for (fades, compiled) in [(false, true), (true, false)] {
+            let mut scene = Scene::default();
+            record(&mut scene, ClipOperation::Begin(rounded(square(200., 40.))));
+            scene.insert_primitive(opaque(200., 40.));
+            record(&mut scene, ClipOperation::End);
+            assert!(scene.try_push_sliding_layer(sliding(1, square(0., 40.))));
+            if fades {
+                overlapping_group(&mut scene, 0.5);
+            } else {
+                scene.insert_primitive(opaque(10., 5.));
+            }
+            scene.pop_group();
+            scene.finish();
+            assert_eq!(scene.fast_rounded_clip.compiled, compiled, "fades: {fades}");
+            assert_eq!(layered_keys(&scene), [1], "fades: {fades}");
+        }
+    }
+
+    fn tile(group: u64, id: u64, x: f32) -> LiquidGlassRegion {
+        LiquidGlassRegion {
+            id,
+            group_id: Some(group),
+            alpha: 0.5,
+            ..glass(x)
+        }
+    }
+
+    fn slide_with_tile(scene: &mut Scene, key: u64, offset: f32) -> bool {
+        let mut page = Scene::default();
+        page.insert_primitive(opaque(0., 40.));
+        page.insert_liquid_glass(tile(key + 100, key + 200, 10.));
+        page.insert_primitive(opaque(12., 4.));
+        let page = page.into_snapshot();
+        let clip = square(0., 40.);
+        let slide = page.slide(key, Point::default(), clip, ScaledPixels(offset));
+        let slide = slide.expect("tiles of one group can slide");
+        assert_eq!(slide.glass, Some(key + 100));
+        let rows = page.glass_rows(Point::default(), clip);
+        if scene.paints_beneath_slide(rows) || !scene.try_push_sliding_layer(slide) {
+            return false;
+        }
+        let rest = point(-slide.page.origin.x, ScaledPixels(0.));
+        scene.replay_snapshot_translated(&page, rest, slide.texture());
+        scene.pop_group();
+        true
+    }
+
+    fn tiles_at(scene: &Scene) -> Vec<(u64, f32)> {
+        let regions = scene.liquid_glass_regions.iter();
+        let mut tiles = regions
+            .map(|region| (region.id, region.bounds.origin.x.0))
+            .collect::<Vec<_>>();
+        tiles.sort_by_key(|(id, _)| *id);
+        tiles
+    }
+
+    #[test]
+    fn the_glass_of_a_layered_page_rests_while_that_of_an_inline_page_moves() {
+        for (covered, expected) in [
+            (false, [(201, 10.), (202, 10.)]),
+            (true, [(201, 5.), (202, 45.)]),
+        ] {
+            let mut scene = Scene::default();
+            scene.insert_visual_effect(effect(0.));
+            assert!(slide_with_tile(&mut scene, 1, -5.));
+            assert!(slide_with_tile(&mut scene, 2, 35.));
+            if covered {
+                scene.insert_primitive(opaque(20., 5.));
+            }
+            scene.finish();
+            assert_eq!(tiles_at(&scene), expected, "covered: {covered}");
+            let slides = scene.composited_groups().into_iter();
+            assert_eq!(slides.count(), if covered { 0 } else { 2 });
+            scene.place_slides(&mut |slide| slide.offset += ScaledPixels(3.));
+            let by = if covered { 3. } else { 0. };
+            let moved = expected.map(|(id, x)| (id, x + by));
+            assert_eq!(tiles_at(&scene), moved, "covered: {covered}");
+        }
+    }
+
+    #[test]
+    fn pages_that_bring_the_first_glass_of_a_scene_slide_in_layers() {
+        let mut scene = Scene::default();
+        assert!(slide_with_tile(&mut scene, 1, -5.));
+        assert!(slide_with_tile(&mut scene, 2, 35.));
+        scene.finish();
+        assert_eq!(layered_keys(&scene), [1, 2]);
+        assert_eq!(tiles_at(&scene), [(201, 10.), (202, 10.)]);
+    }
+
+    #[test]
+    fn a_sliding_tile_keeps_the_height_its_list_shows_and_the_width_of_the_clip() {
+        let mut scene = Scene::default();
+        scene.insert_visual_effect(effect(0.));
+        let mut half = tile(1, 1, 10.);
+        half.content_mask.size.height = ScaledPixels(4.);
+        let mut page = Scene::default();
+        page.insert_primitive(opaque(0., 40.));
+        page.insert_liquid_glass(half);
+        let page = page.into_snapshot();
+        let (rest, clip) = (Point::default(), square(0., 40.));
+        let slide = page.slide(1, rest, clip, ScaledPixels(-9.)).unwrap();
+        assert!(scene.try_push_sliding_layer(slide));
+        scene.replay_snapshot_translated(&page, rest, slide.texture());
+        scene.pop_group();
+        scene.finish();
+        let mask = scene.liquid_glass_regions[0].content_mask;
+        assert_eq!((mask.origin.x, mask.size.width.0), (clip.origin.x, 40.));
+        assert_eq!(mask.size.height.0, 4.);
+    }
+
+    #[test]
+    fn a_page_with_glass_slides_only_where_nothing_is_painted_beneath_it() {
+        for (x, slides) in [(20., false), (60., true)] {
+            let mut scene = Scene::default();
+            scene.insert_visual_effect(effect(0.));
+            scene.insert_primitive(opaque(x, 5.));
+            assert_eq!(slide_with_tile(&mut scene, 1, 0.), slides, "paint at {x}");
+        }
+        let mut scene = Scene::default();
+        let mut above = opaque(0., 40.);
+        above.bounds.origin.y = ScaledPixels(-6.);
+        above.bounds.size.height = ScaledPixels(5.);
+        above.content_mask.bounds = above.bounds;
+        scene.insert_primitive(above);
+        assert!(slide_with_tile(&mut scene, 1, 0.), "paint above the tiles");
+        for (gap, alpha, slides) in [(5., 0.1, true), (3., 0.1, false), (5., 0.5, false)] {
+            let shape = Bounds {
+                origin: point(ScaledPixels(0.), ScaledPixels(-20. - gap)),
+                size: size(ScaledPixels(40.), ScaledPixels(20.)),
+            };
+            let reach = shape.dilate(ScaledPixels(12.));
+            let mut scene = Scene::default();
+            scene.insert_primitive(crate::Shadow {
+                order: 0,
+                blur_radius: ScaledPixels(4.),
+                bounds: reach,
+                corner_radii: Default::default(),
+                content_mask: ContentMask { bounds: reach },
+                color: crate::black().opacity(alpha),
+                shape_bounds: shape,
+                shape_corner_radii: Default::default(),
+                inset: false.into(),
+                knockout: crate::Shadow::knockout_from_shape(Point::default()),
+            });
+            assert_eq!(slide_with_tile(&mut scene, 1, 0.), slides, "{gap} {alpha}");
+        }
+    }
+
     #[test]
     fn a_page_drawn_inline_over_glass_is_lifted_above_it() {
         for (over, lifted) in [(None, false), (Some(80.), true)] {
@@ -1926,6 +2127,54 @@ mod tests {
     }
 
     #[test]
+    fn a_page_with_a_spinner_slides_in_a_layer_that_keeps_turning_it() {
+        let mut page = Scene::default();
+        page.insert_primitive(opaque(0., 40.));
+        let at = square(30., 10.);
+        let turn = crate::TimedTransformation::new(std::time::Duration::from_secs(1))
+            .to(crate::Transformation::rotate(crate::radians(3.)));
+        page.insert_animated_sprite(
+            crate::MonochromeSprite {
+                order: 0,
+                bounds: at,
+                content_mask: ContentMask {
+                    bounds: square(-500., 1000.),
+                },
+                color: crate::red(),
+                tile: crate::AtlasTile {
+                    texture_id: crate::AtlasTextureId {
+                        index: 0,
+                        kind: crate::AtlasTextureKind::Monochrome,
+                    },
+                    tile_id: crate::TileId(0),
+                    padding: 0,
+                    bounds: Default::default(),
+                },
+                transformation: crate::TransformationMatrix::unit(),
+                animation: crate::scene::SpriteAnimationId::NONE,
+            },
+            crate::SpriteAnimation::new(turn, point(crate::px(35.), crate::px(5.)), 1.),
+        );
+        let page = page.into_snapshot();
+        let slide = page
+            .slide(1, Point::default(), square(0., 40.), ScaledPixels(-9.))
+            .expect("a spinner is no reason to redraw the slide");
+        assert_eq!(slide.page.right(), ScaledPixels(50.), "room to turn in");
+        let mut scene = Scene::default();
+        assert!(scene.try_push_sliding_layer(slide));
+        scene.replay_snapshot_translated(&page, Point::default(), slide.texture());
+        scene.pop_group();
+        scene.finish();
+        assert_eq!(layered_keys(&scene), [1]);
+        assert_eq!(scene.animation_frame_interval(), Some(Default::default()));
+        let turned =
+            |scene: &Scene| scene.groups[0].content.borrow().monochrome_sprites[0].transformation;
+        let before = turned(&scene);
+        scene.advance_animations(std::time::Duration::from_millis(400));
+        assert_ne!(turned(&scene), before);
+    }
+
+    #[test]
     fn a_page_drawn_inline_covers_the_pixels_whose_centers_are_in_its_clip() {
         let mut scene = Scene::default();
         scene.insert_visual_effect(effect(0.));
@@ -1947,6 +2196,11 @@ mod tests {
         assert!(fits(&|scene| overlapping_group(scene, 0.5)));
         assert!(!fits(&|scene| scene.insert_liquid_glass(glass(0.))));
         assert!(!fits(&|scene| scene.insert_visual_effect(effect(0.))));
+        assert!(fits(&|scene| scene.insert_liquid_glass(tile(1, 1, 0.))));
+        assert!(!fits(&|scene| {
+            scene.insert_liquid_glass(tile(1, 1, 0.));
+            scene.insert_liquid_glass(tile(2, 2, 20.));
+        }));
     }
 
     #[test]

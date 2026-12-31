@@ -1,4 +1,5 @@
 mod landing;
+pub(crate) mod layers;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -203,6 +204,22 @@ impl Pager {
             self.swipe.last_position().to_bits(),
             self.swipe.settling_to().map(f32::to_bits),
         )
+    }
+
+    fn layer_motion(&self, slot: usize, width: f32) -> gpui::LayerMotion {
+        let offset = |position: f32| (slot as f32 - position) * width;
+        let Some((start, target, curve)) = self.swipe.settle_curve() else {
+            return gpui::LayerMotion::Tracking(offset(self.swipe.last_position()));
+        };
+        let mut layer = gpui::SlidingLayer {
+            key: 0,
+            motion: gpui::LayerMotion::Idle(offset(curve(Duration::ZERO))),
+        };
+        let span = Duration::from_secs_f32(2.0 * SETTLE_RESPONSE);
+        layer.settle(gpui::px(offset(target)), span, start, |elapsed| {
+            gpui::px(offset(curve(elapsed)))
+        });
+        layer.motion
     }
 
     pub fn swallows_momentum(&self) -> bool {

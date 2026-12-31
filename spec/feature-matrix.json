@@ -241,7 +241,7 @@
     "sliding-layers": {
       "title": "Slides the system compositor moves without a window redraw",
       "core": "platform-native",
-      "macos": "tracked:#18058",
+      "macos": "implemented",
       "windows": "tracked:#18093",
       "linux": "tracked:#18093",
       "iphone": "desktop-only:desktop-sidebar-and-desktop-tabs",
