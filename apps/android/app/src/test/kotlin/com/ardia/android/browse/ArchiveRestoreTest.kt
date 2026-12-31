@@ -10,13 +10,16 @@ import com.ardia.mobile.TabAction
 import com.ardia.mobile.TabOrigin
 import java.io.File
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -36,11 +39,14 @@ class ArchiveRestoreTest {
 
     private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob())
-    private val archiveOpen = MutableStateFlow(true)
+    private val archiveOpen = MutableStateFlow(false)
     private val shown = mutableListOf<String>()
     private lateinit var core: Core
     private lateinit var store: CoreStore
+    private lateinit var restores: ArchiveRestore
+    private var fetch: suspend (String) -> Boolean = { store.fetchArchived(it) }
     private lateinit var archived: String
+    private lateinit var other: String
     private lateinit var current: String
 
     @Before
@@ -57,9 +63,11 @@ class ArchiveRestoreTest {
         )
         store = CoreStore(core, scope, ExpoUpgradeReport(ExpoDatabase.NoExpoData, 0, 0))
         archived = open("https://archived.example/")
+        other = open("https://other.example/")
         current = open("https://current.example/")
-        store.apply(TabAction.Archive(listOf(archived), false))
-        Unit
+        store.apply(TabAction.Archive(listOf(archived, other), false))
+        restores = ArchiveRestore(store, archiveOpen, { shown += it }) { fetch(it) }
+        restores.openArchive()
     }
 
     @After
@@ -75,8 +83,24 @@ class ArchiveRestoreTest {
         return checkNotNull(store.apply(TabAction.Open(request))?.opened).id
     }
 
-    private fun restore(fetch: suspend (String) -> Boolean = store::fetchArchived) = runBlocking {
-        ArchiveRestore(store, archiveOpen, { shown += it }, fetch).restore(archived)
+    private fun restore(slowly: suspend (String) -> Boolean = store::fetchArchived) = runBlocking {
+        fetch = slowly
+        restores.restore(archived)
+    }
+
+    private fun tapBoth(first: String, second: String, arrivals: List<Int>, between: () -> Unit = {}) = runBlocking {
+        val gates = List(2) { CompletableDeferred<Unit>() }
+        val waiting = ArrayDeque(gates)
+        fetch = { id ->
+            waiting.removeFirst().await()
+            store.fetchArchived(id)
+        }
+        val taps = listOf(first, second).map { launch(start = CoroutineStart.UNDISPATCHED) { restores.restore(it) } }
+        gates[arrivals.first()].complete(Unit)
+        taps[arrivals.first()].join()
+        between()
+        gates[arrivals.last()].complete(Unit)
+        taps[arrivals.last()].join()
     }
 
     private val openIds get() = store.snapshot.value.open.map { it.id }.toSet()
@@ -115,5 +139,50 @@ class ArchiveRestoreTest {
         assertEquals(emptyList<String>(), shown)
         assertEquals(setOf(archived, current), openIds)
         assertEquals(current, store.snapshot.value.selectedId)
+    }
+
+    @Test
+    fun aTabRestoredAfterTheArchiveWasClosedAndOpenedAgainLeavesItOpen() {
+        restore { id ->
+            store.fetchArchived(id).also {
+                archiveOpen.value = false
+                restores.openArchive()
+            }
+        }
+        assertTrue("the archive the person opened again was closed", archiveOpen.value)
+        assertEquals(emptyList<String>(), shown)
+        assertEquals(setOf(archived, current), openIds)
+        assertEquals(current, store.snapshot.value.selectedId)
+    }
+
+    @Test
+    fun ofTwoTappedTabsTheLastIsShownWhenTheFirstArrivesFirst() {
+        tapBoth(archived, other, arrivals = listOf(0, 1)) {
+            assertTrue("the archive closed before the last tapped tab arrived", archiveOpen.value)
+            assertEquals(emptyList<String>(), shown)
+            assertEquals(current, store.snapshot.value.selectedId)
+        }
+        assertLandedOn(other)
+    }
+
+    @Test
+    fun ofTwoTappedTabsTheLastIsShownWhenItArrivesFirst() {
+        tapBoth(archived, other, arrivals = listOf(1, 0)) { assertEquals(listOf(other), shown) }
+        assertLandedOn(other)
+    }
+
+    private fun assertLandedOn(id: String) {
+        assertEquals(listOf(id), shown)
+        assertFalse(archiveOpen.value)
+        assertEquals(setOf(archived, other, current), openIds)
+        assertEquals(id, store.snapshot.value.selectedId)
+    }
+
+    @Test
+    fun theSameTabTappedTwiceIsShown() {
+        tapBoth(archived, archived, arrivals = listOf(0, 1))
+        assertEquals(listOf(archived), shown)
+        assertFalse(archiveOpen.value)
+        assertEquals(setOf(archived, current), openIds)
     }
 }
