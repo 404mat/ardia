@@ -265,7 +265,7 @@ test("macOS CI warms a separate Cargo cache on main after both AppKit checks pas
   assert.equal(dailySave.if, "github.ref == 'refs/heads/main' && !inputs.dry_run");
 });
 
-test("desktop CI lints first-party crates without vendored GPUI and runs the full workspace test suite", () => {
+test("desktop CI lints first-party crates without vendored GPUI, and Linux runs the portable tests macOS leaves out", () => {
   const clippyScope = "--locked --workspace --exclude 'gpui*'";
   for (const [name, steps] of [
     ["linux", readYaml("../actions/checks/action.yml").runs.steps],
@@ -276,7 +276,8 @@ test("desktop CI lints first-party crates without vendored GPUI and runs the ful
     assert.ok(commands.includes(`cargo clippy ${clippyScope} --no-deps --all-targets -- -D warnings`), name);
     if (name === "macos") {
       assert.ok(commands.includes("cargo test --locked -p gpui_platform --no-run"), name);
-      assert.ok(commands.some((command) => command.endsWith("cargo test --locked --workspace --exclude gpui_platform")), name);
+      assert.ok(commands.some((command) => command.startsWith("python3 -I scripts/ci/test-runner.py macos ")), name);
+      assert.ok(!commands.some((command) => /\bcargo test\b.*--workspace/.test(command)), "macOS runs the portable tests Linux already runs");
       const macTest = workflows["_os-macos"].jobs.test;
       assert.equal(macTest["runs-on"], "${{ matrix.cpu == 'x64' && 'blacksmith-6vcpu-macos-27' || 'macos-26' }}");
       assert.match(macTest.strategy.matrix.cpu, /\["arm64", "x64"\].*\|\| '\["arm64"\]'/);

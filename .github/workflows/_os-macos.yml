@@ -138,11 +138,13 @@ jobs:
         env:
           ARDIA_GOLDENS: check
           ARDIA_GOLDENS_OUT: ${{ runner.temp }}/ui-goldens
+          GPUI_TESTS_DEADLINE: 2400
         run: |-
           node --test engine/tests/invisible-window-pin.test.mjs
           cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
           cargo test --locked -p gpui_platform --no-run
-          cargo test --locked --workspace --exclude gpui_platform
+          crates=$(cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; print(",".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"])))')
+          python3 -I scripts/ci/test-runner.py macos "$RUNNER_TEMP/macos.json" --crates "$crates" --unify-crates "$crates" --focused-only --visual
       - name: Upload UI golden diffs on failure
         if: failure() && inputs.mode == 'ci'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
