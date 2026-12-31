@@ -158,6 +158,7 @@
     "chromium-mac-page-menu-without-spelling-wait.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "The page menu waits for the spelling service"},
     "chromium-mac-page-surface-size.patch": {"class": "retire-phase-4", "group": "appkit-page-view", "why": "Cover the last Retina pixel when a Cocoa page view has a fractional size", "gate": "The shell supplies pixel dimensions for exported page surfaces", "override": "#17434: Only the Cocoa widget can round the compositor size without moving or resizing the hosted view"},
     "chromium-mac-passkey-configured-cached.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "AuthenticationServices query on the UI thread"},
+    "chromium-mac-sandbox-pipe-failure.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Running out of file descriptors stops the browser as a helper starts"},
     "chromium-mac-secure-enclave-token-watcher.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "A second TKTokenWatcher; send with the shared watcher patch"},
     "chromium-mac-soft-navigation-time-origin.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Fixed on Chromium main (kInvalidTimeOrigin); drop at the pin that has it"},
     "chromium-mac-token-watcher-shared.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "A new TKTokenWatcher for each call"},

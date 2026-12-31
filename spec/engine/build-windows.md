@@ -472,6 +472,7 @@ a Windows build needs.
 | `chromium-mac-battery-read-off-main.patch` | left out (`mac`) | Mac only | `battery_level_provider_mac.mm` and `power_monitor_device_source_mac.mm` are compiled for macOS alone; Chromium’s Windows provider already reads on a worker (#14267). |
 | `chromium-mac-known-screens-off-main.patch` | left out (`mac`) | Mac only | Its only file, `ui/display/mac/screen_mac.mm`, isn't compiled on Windows |
 | `chromium-mac-new-screen-built-once.patch` | left out (`mac`) | Mac only | Its only file, `ui/display/mac/screen_mac.mm`, isn't compiled on Windows |
+| `chromium-mac-sandbox-pipe-failure.patch` | left out (`mac`) | Mac and shared | Every change is in a file only the Mac compiles or behind `IS_MAC`; Windows starts helpers without a pipe or a descriptor limit like the Mac's |
 | `chromium-mac-frame-adjustment-skips-space-query.patch` | left out (`mac`) | Mac only | Only AppKit asks about Spaces when it fits a window to a changed screen. |
 | `chromium-mac-window-order-only-when-used.patch` | left out (`mac`) | Mac only | Its only file, `components/remote_cocoa/app_shim/window_occlusion_checker_mac.mm`, isn't compiled on Windows |
 | `chromium-zombie-dealloc-tagged-pointers.patch` | left out (`mac`) | Mac only | `components/crash/core/common/objc_zombie.mm` hooks the Objective-C runtime and is compiled only on Apple platforms. |

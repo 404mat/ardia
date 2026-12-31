@@ -238,6 +238,7 @@ chromium chromium-native-hosts-end-after-quit.patch mac,linux
 chromium chromium-mac-page-menu-without-spelling-wait.patch mac
 chromium chromium-restored-form-state-until-restored.patch
 chromium chromium-webrtc-audio-extension-renumber.patch
+chromium chromium-mac-sandbox-pipe-failure.patch mac
 
 layer engine/chromium
 layer engine/core mac
