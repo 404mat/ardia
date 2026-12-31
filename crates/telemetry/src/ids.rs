@@ -71,10 +71,15 @@ pub fn iso_timestamp(ms: i64) -> String {
 
 pub fn parse_iso(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();
-    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' {
+    let separators = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if bytes.len() < 20 || separators.iter().any(|&(at, mark)| bytes[at] != mark) {
         return None;
     }
-    let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let number = |from: usize, to: usize| {
+        let digits = text.get(from..to)?;
+        let plain = digits.bytes().all(|b| b.is_ascii_digit());
+        plain.then(|| digits.parse::<i64>().ok())?
+    };
     let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
     let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
     let millis = if bytes.get(19) == Some(&b'.') {
@@ -87,16 +92,14 @@ pub fn parse_iso(text: &str) -> Option<i64> {
     } else {
         0
     };
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    Some(
-        days_from_civil(year, month, day) * 86_400_000
-            + hour * 3_600_000
-            + minute * 60_000
-            + second * 1000
-            + millis,
-    )
+    let days = days_from_civil(year, month, day);
+    if civil(days) != (year, month, day) {
+        return None;
+    }
+    Some(days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1000 + millis)
 }
 
 pub fn valid_day(day: &str) -> bool {
@@ -132,6 +135,22 @@ mod tests {
         assert_eq!(utc_day(1_795_524_295_184), "2026-11-24");
         assert!(valid_day("2026-02-28"));
         assert!(!valid_day("2026-2-28"));
+    }
+
+    #[test]
+    fn impossible_dates_and_malformed_times_are_refused() {
+        assert!(valid_day("2028-02-29"));
+        for day in ["2026-02-29", "2026-02-31", "2026-04-31", "2026-01-00"] {
+            assert!(!valid_day(day), "{day}");
+        }
+        for text in [
+            "2026-11-24T12:44:99Z",
+            "2026-11-24T-1:-1:-1Z",
+            "2026-11-24T+1:44:55Z",
+            "2026-11-24T12X44Y55Z",
+        ] {
+            assert_eq!(parse_iso(text), None, "{text}");
+        }
     }
 
     #[test]
