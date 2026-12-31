@@ -35,6 +35,59 @@ test("lsof sees this process's open files", { skip: spawnSync("lsof", ["-v"]).er
   fs.closeSync(fd);
 });
 
+function withProgram(name, script, run) {
+  const bin = path.join(fresh(), "bin");
+  write(path.join(bin, name), `#!/bin/sh\n${script}\n`);
+  fs.chmodSync(path.join(bin, name), 0o755);
+  const { PATH } = process.env;
+  process.env.PATH = `${bin}:${PATH}`;
+  try {
+    return run();
+  } finally {
+    process.env.PATH = PATH;
+  }
+}
+
+test("the open files are readable wherever lsof lists this process, first included, and never without it (#20195)", () => {
+  const own = `printf 'p%s\\nR1\\nfcwd\\nn/own\\n' "$PPID"`;
+  const lockHolder = `printf 'p99998\\nR%s\\nf3\\nn/lock\\n' "$PPID"`;
+  const other = "printf 'p99999\\nR1\\nf3\\nn/other\\n'";
+  const listed = (...parts) => withProgram("lsof", parts.join("\n"), () => openPaths());
+  assert.deepEqual(listed(own, lockHolder, other), ["/own", "/other"], "a wrapped process id puts this process first");
+  assert.deepEqual(listed(other, own, lockHolder), ["/other", "/own"]);
+  assert.equal(listed(lockHolder, other), null, "a list without this process is incomplete");
+  assert.equal(listed(`printf 'p%s0\\nR1\\nn/longer\\n' "$PPID"`), null, "a longer id isn't this process");
+  assert.equal(listed("exit 1"), null);
+  for (const signal of ["KILL", "TERM"]) assert.equal(listed(own, `kill -${signal} $$`), null, `SIG${signal} cut the list short after this process`);
+});
+
+test("--prune deletes nothing when a signal ends lsof after it listed this process (#20340)", () => {
+  const dir = folder(fresh(), "ardia-remote/target/wt");
+  const old = stale(dir);
+  const refused = withProgram("lsof", `printf 'p%s\\nR1\\nfcwd\\nn/own\\n' "$PPID"\nkill -KILL $$`, () => prune(dir));
+  assert.equal(refused.status, 75, refused.stderr);
+  assert.match(refused.stderr, /SIGKILL ended it early/);
+  assert.equal(fs.existsSync(old), true);
+});
+
+test("--prune says why lsof's list can't be used, and deletes nothing (#20195)", () => {
+  const dir = folder(fresh(), "ardia-remote/target/wt");
+  const old = stale(dir);
+  const refused = withProgram("lsof", "echo 'lsof: no space for files' >&2\nexit 1", () => prune(dir));
+  assert.equal(refused.status, 75, refused.stderr);
+  assert.match(refused.stderr, /it ended with 1 and left out process \d+: lsof: no space for files/);
+  assert.equal(fs.existsSync(old), true);
+});
+
+test("--prune works when its own process is the first one lsof lists (#20195)", { skip: !onMac && "needs lsof and lockf" }, () => {
+  const dir = folder(fresh(), "ardia-remote/target/wt");
+  const old = stale(dir);
+  write(path.join(dir, "debug", ".cargo-lock"), "");
+  const pruned = withProgram("lsof", 'exec /usr/sbin/lsof -a -p "$PPID" "$@"', () => prune(dir));
+  assert.equal(pruned.status, 0, pruned.stderr);
+  assert.equal(fs.existsSync(old), false);
+});
+
 const unit = "ui-0123456789abcdef";
 const object = (generation, part = "a") => `${unit}.${part}.${generation}.rcgu.o`;
 
@@ -116,18 +169,7 @@ test("unique blocks leave out what a clone or a hard link elsewhere still holds"
   assert.equal(measured.together.unique, size, "both clones together free the shared megabyte once");
 });
 
-function withPython(script, run) {
-  const bin = path.join(fresh(), "bin");
-  write(path.join(bin, "python3"), `#!/bin/sh\n${script}\n`);
-  fs.chmodSync(path.join(bin, "python3"), 0o755);
-  const { PATH } = process.env;
-  process.env.PATH = `${bin}:${PATH}`;
-  try {
-    return run();
-  } finally {
-    process.env.PATH = PATH;
-  }
-}
+const withPython = (script, run) => withProgram("python3", script, run);
 
 test("a size helper that never ends is stopped, and the prune goes on without the size", { skip: !onMac && "the helper only runs on macOS", timeout: 60_000 }, () => {
   const started = Date.now();
