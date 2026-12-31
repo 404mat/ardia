@@ -31,6 +31,10 @@ gpui = { workspace = true, features = ["test-support"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
 syn = { version = "2", features = ["clone-impls", "extra-traits", "fold", "full", "parsing", "printing", "visit"] }
+crypto = { workspace = true, features = ["default"] }
+sync-core = { workspace = true, features = ["default"] }
+update-core = { workspace = true, features = ["default"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [features]
 focused-windows = ["harnesses"]
@@ -44,16 +48,12 @@ scheduler = { optional = true, git = "https://github.com/longbridge/gpui-fast", 
 util_macros = { optional = true, git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-crypto = { workspace = true, features = ["default"] }
-sync-core = { workspace = true, features = ["default"] }
-update-core = { workspace = true, features = ["default"] }
 app = { path = "../app" }
 gpui_platform = { workspace = true, features = ["test-support", "wayland", "x11", "font-kit"] }
 mio = "1"
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CARenderer", "objc2-core-video"] }
 object = { version = "0.40", default-features = false, features = ["macho", "read_core", "std", "write_core"] }
 scheduler = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", features = ["test-support"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 indexmap = { version = "2", features = ["serde"] }
@@ -71,10 +71,15 @@ app = { optional = true, path = "../app", features = ["attached-harness"] }
 gpui_windows = { optional = true, path = "../../third_party/gpui/gpui_windows" }
 windows = { optional = true, version = "0.62", features = ["Win32_Storage_Xps"] }
 
+[target.'cfg(windows)'.build-dependencies]
+fastrand = "2"
+memchr = "2"
+winnow = { version = "1", features = ["simd"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 image = { version = "0.25.1", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_System_CorrelationVector"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_CorrelationVector"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }

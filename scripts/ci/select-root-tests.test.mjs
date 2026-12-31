@@ -618,7 +618,7 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.equal(skipExpected("needs Linux and its X server", "win32"), true);
   assert.equal(skipExpected("needs Linux and its X server", "linux"), false, "Linux has it");
   assert.equal(skipExpected("needs Xvfb", "linux"), false, "a Linux job without it stops running the test unnoticed");
-  assert.equal(skipExpected("needs a Mac, whose host features it compares, with cargo and a filled registry cache", "darwin"), true, "no job fills that cache");
+  assert.equal(skipExpected("needs a Mac or Windows, whose host features it compares, with cargo and a filled registry cache", "darwin"), true, "no job fills that cache");
 });
 
 const untilExec = (command) => `(until ps -o args= -p $$ | grep -q "^${command}"; do sleep 0.02; done; : > ready) & exec ${command}`;

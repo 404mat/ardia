@@ -10,6 +10,7 @@ const CHECKS = [
   "Windows engine inputs",
   "Select Windows test crates",
   "Native tests",
+  "Compare focused builds with the workspace build",
 ];
 const LINT = "cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings";
 const SAVE = "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'";
@@ -55,6 +56,7 @@ test("the Windows checks run every command the serial job ran", () => {
   assert.equal(run("Test update verifier builds"), "scripts/build/windows/update-verify.test.ps1");
   assert.match(run("Windows engine inputs"), /native_hosts_test\.cc -o [\s\S]*\n& "\$env:RUNNER_TEMP\/native_hosts_test\.exe"$/);
   assert.match(run("Native tests"), /test-runner\.py windows "\$REPORT" [\s\S]*\n.*test-runner\.py verify-windows "\$REPORT"$/);
+  assert.match(run("Compare focused builds with the workspace build"), /^cargo fetch --locked --target x86_64-pc-windows-msvc\nnode --test --test-name-pattern='focused build with test-features' scripts\/dev\/agent\/warm-main\.test\.mjs$/);
 });
 
 test("a Windows release still builds both CPUs without waiting for the CI checks", () => {

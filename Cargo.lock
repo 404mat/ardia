@@ -7485,6 +7485,7 @@ version = "0.3.0"
 dependencies = [
  "app",
  "crypto",
+ "fastrand",
  "fs",
  "gpui",
  "gpui_platform",
@@ -7519,6 +7520,7 @@ dependencies = [
  "webkit",
  "windows 0.62.2",
  "windows-sys 0.61.2",
+ "winnow 1.0.5",
 ]
 
 [[package]]
