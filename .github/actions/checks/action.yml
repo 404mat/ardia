@@ -50,6 +50,7 @@ runs:
         node --test "spec/data/*.test.ts" integrations/raycast/src/scripts.test.ts
         node --test "plugins/pdf-viewer/test/*.test.ts" plugins/kitchen-sink/test/sink.test.ts engine/desktop/tests/media_command_script.test.mjs
         node --test "apps/site/server/test/*.test.mjs"
+        node --test "apps/videos/scripts/features/*.test.mjs"
         (cd apps/dashboard && node --import ./test-resolve.mjs --test "src/**/*.test.ts")
         (cd apps/dashboard/pipeline && python3 -m unittest test_attention test_lead_metrics)
         node --test crates/app/src/translate/pageTranslator.test.mjs infra/vault/test/*.test.mjs
