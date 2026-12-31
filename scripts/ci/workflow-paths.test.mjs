@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { chooseShards } from "./select-root-tests.mjs";
 import { jobs, readYaml, workflows } from "./workflows.mjs";
@@ -31,6 +31,19 @@ test("all workflow dependencies, local calls and pinned external actions resolve
       }
     }
   }
+});
+
+test("every script a workflow step runs directly is executable", () => {
+  const direct = /^\s*((?:scripts|engine|packaging|tools)\/[\w./-]+)(?=\s|$)/gm;
+  const broken = [];
+  let checked = 0;
+  for (const { name, id, job } of jobs) for (const { run = "" } of job.steps ?? []) for (const [, script] of run.replaceAll("\\\n", " ").matchAll(direct)) {
+    if (script.endsWith(".ps1") || !existsSync(path(script))) continue;
+    checked += 1;
+    if (!(statSync(path(script)).mode & 0o111)) broken.push(`${name}/${id}: ${script}`);
+  }
+  assert.ok(checked > 20, `${checked} scripts checked`);
+  assert.deepEqual(broken, []);
 });
 
 test("every desktop and mobile caller grants the permissions of every called job", () => {
@@ -307,7 +320,7 @@ function unauthenticatedApiSteps(entries) {
       const permissions = job.permissions ?? workflow.permissions ?? {};
       for (const step of job.steps ?? []) {
         const run = step.run ?? "";
-        const perfGate = PERF_GATE_CALL.test(run);
+        const perfGate = PERF_GATE_CALL.test(run.replaceAll("quick-gate.sh --verdict ", ""));
         if (!perfGate && !GH_API_CALL.test(run)) continue;
         const env = { ...workflow.env, ...job.env, ...step.env };
         const token = env.GH_TOKEN ?? env.GITHUB_TOKEN ?? "";
@@ -345,11 +358,17 @@ test("perf-gate and every workflow step querying GitHub passes a token and keeps
     assert.deepEqual(sample({ GH_TOKEN: "${{ github.token }}" }, {}, wrapped), [], wrapped);
   }
 
-  const perf = release.jobs["perf-gate"];
-  assert.equal(perf.permissions?.contents, "read");
-  const step = perf.steps.find((entry) => entry.id === "perf");
-  assert.ok(step?.run?.includes('scripts/perf/desktop/"$gate"-gate.sh'));
-  assert.equal(step.env?.GH_TOKEN, "${{ github.token }}");
+  const verdict = "scripts/perf/desktop/quick-gate.sh --verdict one two --out out";
+  assert.deepEqual(sample({}, {}, verdict), [], "judging saved rounds asks GitHub nothing");
+  assert.deepEqual(sample({}, { contents: "read" }, `${verdict}\nscripts/perf/desktop/quick-gate.sh app --out out`), ["sample/gate/perf: missing GH_TOKEN"]);
+
+  for (const [id, gate] of [["perf-round", "quick"], ["perf-gate-stable", "stable"]]) {
+    const perf = workflows["_os-macos"].jobs[id];
+    assert.equal(perf.permissions?.contents, "read");
+    const step = perf.steps.find((entry) => entry.id === "perf");
+    assert.ok(step?.run?.includes(`scripts/perf/desktop/${gate}-gate.sh`));
+    assert.equal(step.env?.GH_TOKEN, "${{ github.token }}");
+  }
   assert.deepEqual(unauthenticatedApiSteps(Object.entries(workflows)), []);
 });
 

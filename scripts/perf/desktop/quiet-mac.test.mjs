@@ -53,7 +53,7 @@ test("ps rows are read by the program's own name, in every time format", () => {
 test("both gates wait before each round and print and save what they saw", () => {
   for (const name of ["quick-gate", "stable-gate"]) {
     const gate = readFileSync(new URL(`./${name}.sh`, import.meta.url), "utf8");
-    const loop = gate.slice(gate.indexOf("for r in "), gate.indexOf("\ndone\nverdict="));
+    const loop = gate.slice(gate.indexOf("\nfor r in "), gate.indexOf("\ndone\n", gate.indexOf("\nfor r in ")));
     assert.match(loop, /quiet-mac\.mjs" wait [\s\S]*native-bench|quiet-mac\.mjs" wait [\s\S]*"\$\{bench\[@\]\}"/);
     assert.match(loop, /quiet-mac\.mjs" round /);
     assert.match(gate, /printf '%s\\n' "\$verdict" \$\{notes\[@\]\+"\$\{notes\[@\]\}"\} > "\$out\/verdict\.md"/);

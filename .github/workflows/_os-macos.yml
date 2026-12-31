@@ -27,6 +27,13 @@ on:
       base_sha:
         type: string
         default: ''
+      skip_perf:
+        type: boolean
+        default: false
+    outputs:
+      perf_gate:
+        description: pass when the performance comparison ran and passed, empty otherwise
+        value: ${{ jobs.perf-verdict.outputs.gate || jobs.perf-gate-stable.outputs.gate }}
     secrets:
       MACOS_CERTIFICATE_P12:
         required: false
@@ -368,6 +375,175 @@ jobs:
           rm -f unsigned/archive.tar
       - name: Navigation and UI invariants
         run: scripts/ci/desktop.sh macos-ux "$DIST/Ardia.xcarchive/Products/Applications/Ardia.app" "$(mktemp -d "$HOME/.ux.XXXXXX")"
+
+  perf-round:
+    needs: build
+    if: inputs.mode == 'release' && !inputs.skip_perf && contains(inputs.version, '-nightly.')
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+    permissions:
+      contents: read
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DIST: dist/${{ inputs.version }}
+      APP: dist/${{ inputs.version }}/Ardia.xcarchive/Products/Applications/Ardia.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-macos-arm64
+          path: unsigned
+      - name: Unpack and validate the unsigned archive
+        run: |-
+          python3 -I scripts/release/unpack-build.py unsigned/archive.tar "$DIST" "$VERSION"
+          rm -f unsigned/archive.tar
+      - name: Give the candidate the published app's contents and entitlements
+        run: |-
+          bash scripts/release/prepare-export.sh "$RUNNER_TEMP/export" "$APP" -
+          codesign --force --deep --sign - "$APP"
+          codesign --force --sign - --entitlements crates/app/resources/release/Ardia.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+      - name: Time one round against the previous nightly
+        id: perf
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUND: ${{ matrix.round }}
+        run: |-
+          out="$HOME/ardia-scratch/pg"
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          if grep -q -- --only-round scripts/perf/desktop/quick-gate.sh; then
+            scripts/perf/desktop/quick-gate.sh "$PWD/$APP" --only-round "$ROUND" --out "$out"
+          elif [[ "$ROUND" == 1 ]]; then
+            scripts/perf/desktop/quick-gate.sh "$PWD/$APP" --out "$out"
+          else
+            mkdir -p "$out"
+            echo "This commit's quick-gate.sh times both rounds on one Mac, in round 1's job" | tee "$out/one-mac.txt"
+          fi
+      - name: Upload the round
+        if: always() && steps.perf.outputs.out != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: perf-gate-round-${{ matrix.round }}
+          path: |
+            ${{ steps.perf.outputs.out }}/**/*.log
+            ${{ steps.perf.outputs.out }}/**/*.json
+            ${{ steps.perf.outputs.out }}/**/*.md
+            ${{ steps.perf.outputs.out }}/**/*.txt
+            !${{ steps.perf.outputs.out }}/**/Ardia.app/**
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+  perf-verdict:
+    needs: perf-round
+    if: "!cancelled() && needs.perf-round.result != 'skipped'"
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      gate: ${{ steps.verdict.outputs.gate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: perf-gate-round-*
+          path: ${{ runner.temp }}/perf-gate
+      - name: Judge both rounds
+        id: verdict
+        run: |-
+          out="$RUNNER_TEMP/perf-gate"
+          if [[ -f "$out/perf-gate-round-2/one-mac.txt" ]]; then
+            node scripts/perf/desktop/gate-verdict.mjs --quick --control control --candidate candidate --json "$out/verdict.json" "$out/perf-gate-round-1/round1" "$out/perf-gate-round-1/round2"
+          else
+            scripts/perf/desktop/quick-gate.sh --verdict "$out/perf-gate-round-1/round1" "$out/perf-gate-round-2/round2" --out "$out"
+          fi
+          echo "gate=pass" >> "$GITHUB_OUTPUT"
+      - name: Upload benchmark logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: perf-gate-logs
+          path: ${{ runner.temp }}/perf-gate
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+  perf-gate-stable:
+    needs: build
+    if: inputs.mode == 'release' && !inputs.skip_perf && !contains(inputs.version, '-nightly.')
+    permissions:
+      contents: read
+    runs-on: macos-26
+    timeout-minutes: 120
+    outputs:
+      gate: ${{ steps.perf.outputs.gate }}
+    env:
+      DIST: dist/${{ inputs.version }}
+      APP: dist/${{ inputs.version }}/Ardia.xcarchive/Products/Applications/Ardia.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-macos-arm64
+          path: unsigned
+      - name: Unpack and validate the unsigned archive
+        run: |-
+          python3 -I scripts/release/unpack-build.py unsigned/archive.tar "$DIST" "$VERSION"
+          rm -f unsigned/archive.tar
+      - name: Give the candidate the published app's contents and entitlements
+        run: |-
+          bash scripts/release/prepare-export.sh "$RUNNER_TEMP/export" "$APP" -
+          codesign --force --deep --sign - "$APP"
+          codesign --force --sign - --entitlements crates/app/resources/release/Ardia.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+      - name: Compare against the previous stable
+        id: perf
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |-
+          out="$HOME/ardia-scratch/pg"
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          scripts/perf/desktop/stable-gate.sh "$PWD/$APP" --out "$out"
+          echo "gate=pass" >> "$GITHUB_OUTPUT"
+      - name: Upload benchmark logs
+        if: always() && steps.perf.outputs.out != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: perf-gate-logs
+          path: |
+            ${{ steps.perf.outputs.out }}/**/*.log
+            ${{ steps.perf.outputs.out }}/**/*.json
+            ${{ steps.perf.outputs.out }}/**/*.md
+            ${{ steps.perf.outputs.out }}/**/*.txt
+            !${{ steps.perf.outputs.out }}/**/Ardia.app/**
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
 
   test:
     strategy:

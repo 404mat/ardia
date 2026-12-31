@@ -78,10 +78,8 @@ test("the release commit check catches each way back to the dispatched commit", 
         if (isCheckout(step)) assert.deepEqual(broken((files) => delete files[name].jobs[id].steps[index].with.ref), [`${name}/${id} checks out inputs.ref`]);
       });
   for (const id of ["macos", "linux", "windows"]) assert.deepEqual(broken(({ release }) => delete release.jobs[id].with.ref), [`release/${id} builds the picked commit`]);
-  for (const id of ["perf-gate", "publish"]) {
-    assert.deepEqual(broken(({ release }) => delete release.jobs[id].steps.find(isCheckout).with.ref), [`release/${id} builds the picked commit`]);
-    assert.deepEqual(broken(({ release }) => (release.jobs[id].needs = ["macos"])), [`release/${id} can read the picked commit`]);
-  }
+  assert.deepEqual(broken(({ release }) => delete release.jobs.publish.steps.find(isCheckout).with.ref), ["release/publish builds the picked commit"]);
+  assert.deepEqual(broken(({ release }) => (release.jobs.publish.needs = ["macos"])), ["release/publish can read the picked commit"]);
   assert.deepEqual(broken(({ release }) => (release.jobs.publish.env.TAG_SHA = "${{ github.sha }}")), ["release never reads the dispatched commit"]);
   const plan = (release) => release.jobs["generalized-tests"].steps.find(({ id }) => id === "plan");
   for (const other of ["${{ github.workflow_sha }}", "${{ inputs.commit }}", undefined])

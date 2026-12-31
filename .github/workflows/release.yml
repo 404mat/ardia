@@ -164,6 +164,7 @@ jobs:
       version: ${{ inputs.version }}
       engine_floor: ${{ inputs.engine_floor }}
       ref: ${{ needs.generalized-tests.outputs.source_sha }}
+      skip_perf: ${{ inputs.skip_perf }}
     secrets:
       MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -204,45 +205,18 @@ jobs:
   perf-gate:
     needs: [generalized-tests, macos]
     if: ${{ inputs.from_run == '' && !inputs.skip_perf }}
-    permissions:
-      contents: read
-    runs-on: macos-26
-    timeout-minutes: 120
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ needs.generalized-tests.outputs.source_sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: macos-arm64
-          path: candidate
-      - name: Compare against the previous release
-        id: perf
+      - name: Require the macOS lane's performance verdict
         env:
-          GH_TOKEN: ${{ github.token }}
+          PERF_GATE: ${{ needs.macos.outputs.perf_gate }}
         run: |-
-          gate=stable
-          if [[ "$VERSION" == *-nightly.* ]]; then gate=quick; fi
-          out="$HOME/ardia-scratch/pg"
-          echo "out=$out" >> "$GITHUB_OUTPUT"
-          scripts/perf/desktop/"$gate"-gate.sh "$PWD/candidate/Ardia-$VERSION.zip" --out "$out"
-      - name: Upload benchmark logs
-        if: always() && steps.perf.outputs.out != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: perf-gate-logs
-          path: |
-            ${{ steps.perf.outputs.out }}/**/*.log
-            ${{ steps.perf.outputs.out }}/**/*.json
-            ${{ steps.perf.outputs.out }}/**/*.md
-            ${{ steps.perf.outputs.out }}/**/*.txt
-          if-no-files-found: ignore
-          retention-days: 7
+          if [[ "$PERF_GATE" != pass ]]; then
+            echo "::error::the macOS lane finished without a passing performance comparison (got '$PERF_GATE')"
+            exit 1
+          fi
 
   publish:
     needs:

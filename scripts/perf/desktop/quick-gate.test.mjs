@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isAlive } from "../../lib/pid.mjs";
 import { SOCKET, socketPathLimit } from "./driver.mjs";
+import { QUICK_GATE_ROWS } from "./gate-verdict.mjs";
 import { findPreviousNightly } from "./quick-gate-previous.mjs";
 import { PAGE_SIZE } from "./stable-gate-previous.mjs";
 import "../../lib/scratch-git.mjs";
@@ -305,6 +306,15 @@ test("the control downloads while a candidate named after its version unpacks", 
   });
 });
 
+test("an unpacked .app names its version, so its control downloads while it is copied", macOnly, () => {
+  const ditto = DOWNLOAD_TOOLS.ditto.replace('[ "$1" = -x ]', '[ "$3" = "$QG_SCRATCH/candidate/Ardia.app" ]');
+  withGate({ givenControl: false, tools: { ...DOWNLOAD_TOOLS, ditto }, args: (ctx) => ["--out", verdictOut(ctx)] }, ({ run, prep, scratch, log }) => {
+    assert.equal(run.status, 12, log);
+    assert.ok(prep, `the prepare never started: ${log}`);
+    assert.deepEqual(listed(join(scratch, "downloads")), [dmgUrl("0.2.51-nightly.1")]);
+  });
+});
+
 test("a candidate whose name isn't its version is compared with the nightly before its real version", macOnly, () => {
   withGate({ archive: "Ardia-0.2.51-nightly.9.zip", givenControl: false, tools: DOWNLOAD_TOOLS, env: { QG_WRONG: "nightly.8" }, args: (ctx) => ["--out", verdictOut(ctx)] }, ({ run, scratch, log }) => {
     assert.equal(run.status, 12, log);
@@ -363,6 +373,115 @@ test("a printed verdict replaces the old verdict.md and keeps gate-verdict's exi
     assert.match(ctx.run.stdout, /gate: FAIL \(tab switch\)/);
     assert.equal(readFileSync(join(verdictOut(ctx), "verdict.md"), "utf8"), `${verdict}\n${WAITED}`);
   });
+});
+
+const roundCalls = ({ scratch }) => readFileSync(join(scratch, "calls"), "utf8").split("\n").filter((line) => line.includes(" --prepared "));
+
+test("--only-round times that round alone, saves its notes and judges nothing", macOnly, () => {
+  const disturbed = "DISTURBED: fileproviderd used 42 s of processor time during it";
+  for (const round of [1, 2]) {
+    withGate({ args: (ctx) => ["--only-round", String(round), "--out", verdictOut(ctx)], env: { QG_BENCH_STATUS: "0", QG_VERDICT: "gate: FAIL", QG_VERDICT_STATUS: "1", QG_DISTURBED: disturbed } }, (ctx) => {
+      assert.equal(ctx.run.status, 0, ctx.log);
+      assert.ok(ctx.prep, ctx.log);
+      const calls = roundCalls(ctx);
+      assert.equal(calls.length, 1, ctx.log);
+      assert.ok(calls[0].endsWith(`--out ${join(realpathSync(verdictOut(ctx)), `round${round}`)}`), calls[0]);
+      assert.doesNotMatch(calls[0], /--only|--runs|--launch-runs|--quick-settle|--quick-idle/);
+      assert.equal(readFileSync(join(verdictOut(ctx), `round${round}.notes.txt`), "utf8"), `quick-gate: round ${round}: waited 60 s until fileproviderd was still\nquick-gate: round ${round}: ${disturbed}\n`);
+      assert.doesNotMatch(ctx.log, /gate: FAIL/);
+      assert.ok(!existsSync(join(verdictOut(ctx), "verdict.md")));
+    });
+  }
+  withGate({ args: () => ["--only-round", "3"] }, ({ run, prep }) => assert.deepEqual([run.status, prep], [64, null]));
+});
+
+test("--only-round reaches the gate that runs under the perflab lock", () => {
+  const scratch = mkdtempSync("/tmp/qgf-");
+  try {
+    const script = join(scratch, "scripts/perf/desktop/quick-gate.sh");
+    mkdirSync(dirname(script), { recursive: true });
+    copyFileSync(join(here, "quick-gate.sh"), script);
+    executable(join(scratch, "scripts/dev/agent/locked"), '#!/bin/sh\nprintf "%s\\n" "$@"\n');
+    execFileSync("git", ["init", "-q", scratch]);
+    const given = ["my app.zip", "--only-round", "2", "--out", "/tmp/o p", "--port", "9400"];
+    const env = { ...process.env };
+    delete env.QUICK_GATE_LOCKED;
+    const run = spawnSync("bash", [script, ...given], { encoding: "utf8", env });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.stdout.trimEnd().split("\n").slice(-given.length), given);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+const sideResults = (switchMs, cdhash) => JSON.stringify({
+  meta: { quick: true, kind: "gpui", source: { version: "0.2.54-nightly.2", build: "179", cdhash }, bundleSha: `gpui:${cdhash}`, preparedFrom: { app: `/Users/runner/ardia-scratch/pg/${cdhash}/Ardia.app` } },
+  launch: Array.from({ length: 4 }, () => ({ window: 400, withContent: 420, js: null, firstPaint: 480, firstFrame: 460 })),
+  session: [],
+  windows: [],
+  quick: [{
+    idle: { tabs1: { total: { cpu: 0.5, wakeups: 7 }, kinds: { browser: { cpu: 0.3, wakeups: 2 } } } },
+    tabSwitch: Array(8).fill(switchMs),
+    throttled: { tabSwitch: 0 },
+    swipe: { p99: 9, max: 11, turns: 40, switched: 6, swipes: 6, unopened: 600, opened: Array(4).fill(30), displayHz: 60 },
+    newWindow: Array.from({ length: 4 }, () => ({ window: 50, withContent: 50, firstPaint: 90, firstFrame: 70 })),
+  }],
+});
+
+test("--verdict judges two rounds from two Macs with the real gate-verdict on any host, and fails closed", () => {
+  const scratch = mkdtempSync("/tmp/qgv-");
+  const dirs = [1, 2].map((r) => join(scratch, `perf-gate-round-${r}`, `round${r}`));
+  const save = (r, switchMs, candidate = "candidate") => {
+    for (const [side, ms, cdhash] of [["control", 10, "control"], ["candidate", switchMs, candidate]]) {
+      mkdirSync(join(dirs[r - 1], side), { recursive: true });
+      writeFileSync(join(dirs[r - 1], side, "results.json"), sideResults(ms, cdhash));
+    }
+    writeFileSync(`${dirs[r - 1]}.notes.txt`, `quick-gate: round ${r}: waited 10 s until fileproviderd was still\n`);
+  };
+  const judge = (...args) => spawnSync("bash", [join(here, "quick-gate.sh"), ...args], { encoding: "utf8" });
+  const verdict = () => judge("--verdict", ...dirs, "--out", scratch);
+  try {
+    save(1, 10);
+    save(2, 10);
+    const passed = verdict();
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    assert.match(passed.stdout, /^gate: pass \(2 rounds\)/m);
+    const saved = readFileSync(join(scratch, "verdict.md"), "utf8");
+    for (const text of [passed.stdout, saved]) for (const r of [1, 2]) assert.ok(text.includes(`quick-gate: round ${r}: waited 10 s until fileproviderd was still\n`), text);
+    for (const [label] of QUICK_GATE_ROWS) assert.ok(saved.includes(`| ${label} |`), label);
+    assert.equal(JSON.parse(readFileSync(join(scratch, "verdict.json"), "utf8")).rounds, 2);
+
+    save(1, 40);
+    save(2, 40);
+    const slower = verdict();
+    assert.equal(slower.status, 1, slower.stdout + slower.stderr);
+    assert.match(slower.stdout, /^gate: FAIL \(tab switch → shown\)$/m);
+
+    save(1, 10);
+    save(2, 10, "another-build");
+    const mixed = verdict();
+    assert.equal(mixed.status, 2, mixed.stdout + mixed.stderr);
+    assert.match(mixed.stdout, /the candidate's build differs between rounds/);
+
+    const missing = judge("--verdict", dirs[0], join(scratch, "never-uploaded"), "--out", scratch);
+    assert.equal(missing.status, 2, missing.stdout + missing.stderr);
+    assert.match(missing.stdout, /never-uploaded left no notes[\s\S]*gate: INVALID/);
+    const absent = judge("--verdict", join(scratch, "absent-1"), join(scratch, "absent-2"), "--out", scratch);
+    assert.equal(absent.status, 2, absent.stdout + absent.stderr);
+    assert.match(absent.stdout, /^gate: INVALID$/m);
+
+    const alias = join(scratch, "alias");
+    symlinkSync(dirs[0], alias);
+    for (const again of [`${dirs[0]}/`, join(dirs[0], "..") + "/./round1", alias]) {
+      const twice = judge("--verdict", dirs[0], again, "--out", scratch);
+      assert.equal(twice.status, 64, `one round judged twice as ${again}: ${twice.stdout}`);
+      assert.doesNotMatch(twice.stdout, /^gate: /m);
+    }
+
+    for (const args of [["--verdict", ...dirs], ["--verdict", dirs[0], dirs[0], "--out", scratch], ["--verdict", dirs[0]], ["app.zip", "--verdict", ...dirs, "--out", scratch], ["--verdict", ...dirs, "--only-round", "1", "--out", scratch]]) assert.equal(judge(...args).status, 64, args.join(" "));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 test("a verdict that can't be saved fails the gate", macOnly, () => {

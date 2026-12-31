@@ -86,7 +86,7 @@ test("the unlocked Mac keeps the keyboard tests and the release smoke tests", ()
 });
 
 test("a macOS release never starts or waits for the Clippy job", () => {
-  assert.deepEqual(Object.keys(jobs).sort(), ["build", "clippy", "scripts", "sign", "test", "ubo-seed", "ux"]);
+  assert.deepEqual(Object.keys(jobs).sort(), ["build", "clippy", "perf-gate-stable", "perf-round", "perf-verdict", "scripts", "sign", "test", "ubo-seed", "ux"]);
   assert.equal(jobs["ubo-seed"].if, "inputs.mode == 'release'");
   assert.equal(build.needs, "ubo-seed");
   assert.equal(build.if, "!cancelled() && (inputs.mode == 'ci' || needs.ubo-seed.result == 'success')");
