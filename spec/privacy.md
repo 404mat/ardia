@@ -79,7 +79,8 @@ document. The Incognito rules below are the same.
 
 - iPhone (`apps/ios/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift`): `https://<host>/apple-touch-icon.png`, then
   `https://<host>/favicon.ico`, with no cookies, and only from public addresses. Answers stay in the app's own
-  `Caches/SiteIcons`, 8 MB at most, until you clear the cache or your data, or history is deleted (below). In
+  `Caches/SiteIcons`, 8 MB at most, until you clear the cache or your data, or history is deleted (below). If the icon or
+  a redirect to it says `Cache-Control: no-store` or `private`, the iPhone keeps that icon in memory only. In
   Incognito the app requests no icon and stores none. It shows an icon regular tabs already loaded in this run, or a letter.
 - Android (`apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt`): the icon the page names, or
   `/favicon.ico` on its host, with no cookies. If an icon redirect says `Cache-Control: no-store`, Android keeps that
