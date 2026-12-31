@@ -276,6 +276,7 @@ fun TabDeck(
     exiting: Boolean,
     overlayVisible: Boolean,
     transition: DeckTransitionController,
+    miniPlayer: MiniPlayerView,
     onOpenTab: (Tab, DeckRect, Float, Float) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -367,7 +368,7 @@ fun TabDeck(
             }
         }
         Box(Modifier.graphicsLayer { alpha = chromeAlpha }) {
-            DeckTopBar(browser, incognito, groups, ordered.map { it.id }) { group -> naming = GroupNaming.Rename(group.id, group.name) }
+            DeckTopBar(browser, incognito, miniPlayer, groups, ordered.map { it.id }) { group -> naming = GroupNaming.Rename(group.id, group.name) }
         }
         val flying = activeTransition?.takeUnless { it.phase == DeckTransitionPhase.SettlingTab }
         if (flying != null) {

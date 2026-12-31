@@ -57,6 +57,7 @@ import com.ardia.android.browse.closeDuplicateTabs
 import com.ardia.android.browse.duplicateTabIds
 import com.ardia.android.browse.recentlyClosedTabs
 import com.ardia.android.browse.reopenClosedTab
+import com.ardia.android.browse.Surface
 import com.ardia.android.browse.restoreClosedTabs
 import com.ardia.android.theme.MaterialType
 import com.ardia.design.ArdiaSymbols
@@ -77,7 +78,7 @@ object DeckMenuWords {
 }
 
 @Composable
-internal fun DeckTopBar(browser: Browser, incognito: Boolean, groups: List<TabGroup>, tabIds: List<String>, onRenameGroup: (TabGroup) -> Unit) {
+internal fun DeckTopBar(browser: Browser, incognito: Boolean, miniPlayer: MiniPlayerView, groups: List<TabGroup>, tabIds: List<String>, onRenameGroup: (TabGroup) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val undo = remember { SnackbarHostState() }
@@ -155,7 +156,7 @@ internal fun DeckTopBar(browser: Browser, incognito: Boolean, groups: List<TabGr
         }
         SnackbarHost(
             hostState = undo,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = navigation + Bar.inset + Bar.height + 12.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = navigation + Bar.inset + Bar.height + 12.dp + miniPlayerRoom(miniPlayer, Surface.Deck, false)),
         ) { Snackbar(it) }
     }
     if (closedSheet) {

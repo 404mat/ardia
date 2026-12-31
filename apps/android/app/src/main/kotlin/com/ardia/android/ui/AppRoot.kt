@@ -356,6 +356,7 @@ private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit, on
                         exiting = surface == Surface.Browsing && !deckTransition.isPulled,
                         overlayVisible = overlayVisible || deckTransition.isPulled,
                         transition = deckTransition,
+                        miniPlayer = miniPlayer,
                         onOpenTab = openTabFromDeck,
                     )
                 }
