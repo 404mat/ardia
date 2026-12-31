@@ -14,7 +14,7 @@ import "../lib/scratch-git.mjs";
 const YAML = requirePackage("yaml");
 
 const allGlobs = readRootTestGlobs();
-const fullShards = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const fullShards = [1, 2, 3, 4];
 
 test("test:root reports a worker's exit code or signal even before it reports a test", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "worker-exit-"));
@@ -31,7 +31,7 @@ test("test:root reports a worker's exit code or signal even before it reports a 
   if (process.platform !== "win32") assert.match(stdout + stderr, /killed\.mjs.*SIGKILL/);
 });
 
-test("full runs and unavailable file lists plan ten shards", () => {
+test("full runs and unavailable file lists plan every shard", () => {
   for (const input of [
     { eventName: "push" },
     { eventName: "pull_request", fullCi: "true", changedFiles: ["apps/site/index.ts"] },
@@ -62,12 +62,12 @@ test("a scoped PR gets as many shards as its estimated seconds need, whatever it
   const small = Array.from({ length: 40 }, (_, i) => `test-${i}.test.mjs`);
   assert.equal(plan([]), 1);
   assert.equal(plan(small), 1);
-  const slow = ["scripts/ci/workflow-paths.test.mjs", "scripts/dev/agent/run.test.mjs"];
+  const slow = ["scripts/perf/desktop/rival-stop.test.mjs", "scripts/dev/agent/run.test.mjs"];
   assert.equal(plan(slow), 2);
   assert.equal(plan([slow[0]]), 1);
-  assert.equal(plan([slow[0]], shardOnePenalty({ RUN_DOCS: "true" })), 2);
+  assert.equal(plan([slow[0]], shardOnePenalty({ RUN_DOCS: "true", RUN_PIN: "true" })), 2);
   const agentAndRelease = globSync(["scripts/dev/agent/*.test.mjs", "scripts/release/*.test.mjs", "scripts/ci/*.test.mjs"]);
-  assert.ok(plan(agentAndRelease) >= 4, String(plan(agentAndRelease)));
+  assert.ok(plan(agentAndRelease) >= 3, String(plan(agentAndRelease)));
   assert.deepEqual(chooseShards({ full: false, files: globSync(allGlobs) }), fullShards);
 });
 
@@ -95,7 +95,7 @@ test("every root test lands exactly once with balanced work including shard one'
       const fillers = shards.map((bucket, index) => bucket.files.filter(fillsARunner).length + Number(index === 0 && penalty > 12));
       assert.ok(Math.max(...fillers) - Math.min(...fillers) <= 1, `suites that run four scenarios at once share a runner, or join shard one's docs and pin checks, as little as they can: ${fillers.join(", ")}`);
     }
-    assert.deepEqual(partitionFiles(units.toReversed(), 10, penalty), partitionFiles(units, 10, penalty));
+    assert.deepEqual(partitionFiles(units.toReversed(), fullShards.length, penalty), partitionFiles(units, fullShards.length, penalty));
   }
   assert.ok(Math.max(...units.map(fileWeight)) <= 30, "a file longer than a shard's whole budget needs an entry in TEST_PARTS, or no shard count helps");
 });
@@ -437,14 +437,14 @@ test("the plan counts the tests picked by a changed file's text though its check
     "apps/docs/new.md": "text no scan reads\n",
   });
   assert.deepEqual(picked.ran, [signedIn, python, cargo].sort());
-  assert.deepEqual([picked.plan, picked.planInFull], [planned(3, [1, 2]), planned(3, [1, 2])]);
+  assert.deepEqual([picked.plan, picked.planInFull], [planned(3, [1]), planned(3, [1])]);
   assert.ok(picked.fetched("scripts/build/windows/new.ps1") && !picked.fetched("apps/docs/new.md"), "only a file some scan may read is fetched");
   const plain = plans({ "scripts/build/windows/new.ps1": "Get-Date\n", "infra/docs/new": "#!/bin/sh\n" });
   assert.deepEqual([plain.plan, plain.planInFull, plain.ran], [planned(0, [1]), planned(0, [1]), []]);
   const deleted = plans({ "infra/docs/gone": null, "infra/docs/new": "#!/bin/sh\n" });
   assert.deepEqual([deleted.plan, deleted.planInFull, deleted.ran], [planned(1, [1]), planned(1, [1]), [python]]);
   const linked = plans({ "infra/docs/new": { target: "gone" } });
-  assert.deepEqual([linked.plan, linked.planInFull, linked.ran], [planned(3, [1, 2]), planned(1, [1]), [python]], "a link counts as unreadable, never as the path it holds");
+  assert.deepEqual([linked.plan, linked.planInFull, linked.ran], [planned(3, [1]), planned(1, [1]), [python]], "a link counts as unreadable, never as the path it holds");
   const offline = plans({ "scripts/build/windows/new.ps1": "Get-Date\n" }, { offline: true });
   assert.deepEqual([offline.plan, offline.planInFull], [planned(3, [1]), planned(0, [1])], "a file that can't be read counts as one its scans may fail on");
 });
@@ -552,7 +552,7 @@ registerHooks({ load: (url, context, next) => {
   const loaded = next(url, context);
   return url.endsWith("/select-root-tests.mjs") ? { ...loaded, source: String(loaded.source).replace("await runPool(assigned, concurrency)", "assigned.map((name) => (console.log('UNIT ' + name), { name, code: 0, durationMs: 0, output: '' }))") } : loaded;
 } });`;
-  const env = { PATH: process.env.PATH, EVENT_NAME: "pull_request", FULL_CI: "true", SHARDS: "10" };
+  const env = { PATH: process.env.PATH, EVENT_NAME: "pull_request", FULL_CI: "true", SHARDS: String(fullShards.length) };
   const args = ["--import", `data:text/javascript,${encodeURIComponent(list)}`, resolve("scripts/ci/select-root-tests.mjs"), "--run"];
   const units = fullShards.flatMap((shard) => {
     const output = execFileSync(process.execPath, args, { cwd, env: { ...env, SHARD: String(shard) }, encoding: "utf8" });

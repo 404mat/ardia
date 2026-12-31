@@ -43,9 +43,9 @@ const RUN_BY_NO_JOB_YET = [
   /^the Expo app is gone$/,
   /with cargo and a filled registry cache$/,
 ];
-const FULL_RUN_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const FULL_RUN_SHARDS = [1, 2, 3, 4];
 const SHARD_SECONDS = 30;
-const SHARD_WORKERS = 4;
+const SHARD_WORKERS = 8;
 const FILE_TIMEOUT_MS = 6 * 60_000;
 const SHARD_ONE_BASE_PENALTY = 12;
 const SHARD_ONE_DOCS_PENALTY = 36;

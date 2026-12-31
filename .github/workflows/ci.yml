@@ -120,12 +120,12 @@ jobs:
   root-tests:
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -144,6 +144,8 @@ jobs:
           pnpm install --frozen-lockfile
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast" @ast-grep/cli@0.51.3
           echo "$RUNNER_TEMP/ast/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Keep new network namespaces loopback-only
+        run: sudo sysctl -w net.core.fb_tunnels_only_for_init_net=2
       - name: Root script tests
         env:
           ARDIA_REQUIRE_CRASH_FIXTURES: "1"
