@@ -77,6 +77,13 @@ fn is_valid_host_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')
 }
 
+fn contains_ascii_nightly(version: &str) -> bool {
+    version
+        .as_bytes()
+        .windows(b"nightly".len())
+        .any(|window| window.eq_ignore_ascii_case(b"nightly"))
+}
+
 fn is_valid_port(port: &str) -> bool {
     let bytes = port.as_bytes();
     if bytes.is_empty()
@@ -425,7 +432,7 @@ pub fn verify_windows_update<'a, C: Crypto>(
         return Err(UpdateError::Version);
     }
     let parsed = verify_windows_manifest::<C>(public_key, manifest, signature, published_under)?;
-    if channel == Channel::Stable && parsed.version.contains("nightly") {
+    if channel == Channel::Stable && contains_ascii_nightly(parsed.version) {
         return Err(UpdateError::Channel);
     }
     if parsed.build <= current_build {
@@ -437,4 +444,84 @@ pub fn verify_windows_update<'a, C: Crypto>(
         build: parsed.build,
         installer,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crypto::Backend;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    fn signed_windows_manifest(
+        version: &str,
+        build: u64,
+    ) -> ([u8; PUBLIC_KEY_BYTES], Vec<u8>, [u8; SIGNATURE_BYTES]) {
+        let key = SigningKey::from_bytes(&[0x52; 32]);
+        let public_key = key.verifying_key().to_bytes();
+        let sha256 = "a".repeat(64);
+        let url = format!("{WINDOWS_PUBLISHED_UNDER}windows-alpha/Ardia-Setup-x64-{build}.exe");
+        let manifest = format!(
+            "{{\"version\":\"{version}\",\"build\":{build},\"x64\":{{\"url\":\"{url}\",\"sha256\":\"{sha256}\",\"bytes\":100}}}}"
+        )
+        .into_bytes();
+        let signature = key.sign(&manifest).to_bytes();
+        (public_key, manifest, signature)
+    }
+
+    #[test]
+    fn stable_channel_rejects_case_insensitive_nightly_versions() {
+        for version in [
+            "0.2.48-nightly.1",
+            "0.2.48-Nightly.1",
+            "0.2.48-NIGHTLY.1",
+            "0.2.48-NiGhTlY.1",
+        ] {
+            let (public_key, manifest, signature) = signed_windows_manifest(version, 60);
+            assert_eq!(
+                verify_windows_update::<Backend>(
+                    &public_key,
+                    &manifest,
+                    &signature,
+                    WINDOWS_PUBLISHED_UNDER,
+                    WindowsCpu::X64,
+                    59,
+                    Channel::Stable,
+                ),
+                Err(UpdateError::Channel),
+                "{version}"
+            );
+            let nightly = verify_windows_update::<Backend>(
+                &public_key,
+                &manifest,
+                &signature,
+                WINDOWS_PUBLISHED_UNDER,
+                WindowsCpu::X64,
+                59,
+                Channel::Nightly,
+            );
+            assert_eq!(
+                nightly.map(|update| update.version),
+                Ok(version),
+                "{version}"
+            );
+        }
+
+        for version in ["0.2.48", "0.2.48-RC.1", "1"] {
+            let (public_key, manifest, signature) = signed_windows_manifest(version, 60);
+            let stable = verify_windows_update::<Backend>(
+                &public_key,
+                &manifest,
+                &signature,
+                WINDOWS_PUBLISHED_UNDER,
+                WindowsCpu::X64,
+                59,
+                Channel::Stable,
+            );
+            assert_eq!(
+                stable.map(|update| update.version),
+                Ok(version),
+                "{version}"
+            );
+        }
+    }
 }
