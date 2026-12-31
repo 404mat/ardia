@@ -80,6 +80,22 @@ jobs:
           save: ${{ steps.rust.outputs.save }}
           main_scope: ${{ steps.rust.outputs.main_scope }}
 
+  fixtures:
+    if: inputs.mode == 'ci'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-setup
+      - name: Require the tools fixtures skip without
+        run: for tool in c++ clang++ curl dpkg dpkg-deb fakeroot flock git gpg jq mv node pkg-config readelf rpm rpmbuild sha256sum; do command -v "$tool"; done
+      - name: Install Rust before fixtures build with it in parallel
+        run: scripts/ci/rustup.sh toolchain install --profile minimal
+      - name: Run Linux engine fixtures
+        run: engine/scripts/linux-fixtures.sh --logs "$RUNNER_TEMP/fixtures"
+
   package:
     strategy:
       fail-fast: false
@@ -204,16 +220,13 @@ jobs:
         with:
           name: unsigned-linux-${{ matrix.cpu }}
           path: bins
-      - name: Linux scripts and engine fixtures
+      - name: Linux scripts
         if: inputs.mode == 'ci'
         run: |-
           readelf -h bins/libardia_app_host.so
           chmod +x bins/ardia-update-verify
           node --test "scripts/build/linux/*.test.mjs"
           python3 -m unittest discover -s scripts/build/linux -p "test_*.py"
-      - name: Run Linux engine fixtures
-        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
-        run: engine/scripts/linux-fixtures.sh --logs "$RUNNER_TEMP/fixtures" --jobs 2
       - id: ubo
         if: inputs.mode == 'ci' && matrix.cpu == 'x64'
         uses: ./.github/actions/ubo

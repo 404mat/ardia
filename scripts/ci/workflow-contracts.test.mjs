@@ -214,6 +214,35 @@ test("every reuse script counts only runs of the workflow file that calls it", a
   }
 });
 
+test("Linux CI runs every engine fixture beside the build, and its test job keeps the script and launch checks", () => {
+  const { fixtures, test: checks } = workflow("_os-linux.yml").jobs;
+  const commands = (job) => job.steps.flatMap(({ run }) => run?.split("\n") ?? []);
+  assert.equal(fixtures.if, "inputs.mode == 'ci'");
+  assert.equal(fixtures.needs, undefined);
+  assert.equal(fixtures.strategy, undefined);
+  assert.equal(fixtures["runs-on"], "blacksmith-8vcpu-ubuntu-2404");
+  assert.doesNotMatch(JSON.stringify(fixtures), /download-artifact|continue-on-error/);
+  assert.deepEqual(fixtures.steps.filter((step) => step.if), []);
+  const [tools, rust, ...run] = commands(fixtures);
+  assert.equal(rust, "scripts/ci/rustup.sh toolchain install --profile minimal");
+  assert.deepEqual(run, ['engine/scripts/linux-fixtures.sh --logs "$RUNNER_TEMP/fixtures"']);
+
+  const required = tools.match(/^for tool in (.+); do command -v "\$tool"; done$/)[1].split(" ");
+  const files = globSync(["engine/{linux,desktop,patches/build}/tests/test_*.py", "engine/chromium/src/chrome/browser/ardia/tests/test_*.py"], { cwd: ROOT });
+  const skips = files.flatMap((file) => read(file).match(/^.*skipUnless\(.*$/gm) ?? []).filter((line) => !line.includes("darwin"));
+  const optional = new Set(skips.flatMap((line) => [...line.matchAll(/which\(["']([^"']+)["']\)/g)].map(([, tool]) => tool)));
+  assert.deepEqual([...optional].filter((tool) => !required.includes(tool)).sort(), ["appstreamcli", "makepkg", "vercmp"]);
+
+  const kept = commands(checks);
+  assert.ok(!kept.some((line) => line.includes("linux-fixtures.sh")));
+  for (const line of [
+    "readelf -h bins/libardia_app_host.so",
+    'node --test "scripts/build/linux/*.test.mjs"',
+    'python3 -m unittest discover -s scripts/build/linux -p "test_*.py"',
+    'scripts/ci/desktop.sh linux-smoke --app "$RUNNER_TEMP/ardia" --out "$RUNNER_TEMP/smoke" --require-ubo',
+  ]) assert.ok(kept.includes(line), line);
+});
+
 test("macOS CI gives the native test runner every workspace crate, with goldens checked and their diffs kept", (t) => {
   const { steps, "timeout-minutes": limit } = workflow("_os-macos.yml").jobs.build;
   const native = steps.find((step) => step.name === "Native tests");
