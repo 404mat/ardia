@@ -633,6 +633,28 @@ struct AdapterTests {
     await third.close()
   }
 
+  @Test("A person's own search engine is saved, chosen, searched with and removed")
+  func customEngine() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let omnibox = LiveOmnibox(runtime: runtime)
+    let saved = try omnibox.saveSiteSearch(.engine, id: nil, name: "Docs", keyword: "docs", url: "https://docs.example/?q=%s", brandColor: "")
+    let engine = try #require(omnibox.siteSearches(.engine).first)
+    #expect(saved == .saved(engine))
+    try client.settings.set(key: .searchEngine, value: .text(engine.id))
+    runtime.configureOmnibox(client)
+    #expect(omnibox.currentEngine() == OmniboxEngine(id: engine.id, name: "Docs"))
+    #expect(omnibox.resolve("rust core") == "https://docs.example/?q=rust%20core")
+    #expect(omnibox.remoteRequest("rust core") == nil)
+    #expect(LiveSettings.row(client.omnibox.currentEngine()).detail == "docs.example")
+    #expect(try #require(client.omnibox.engines().first.map(LiveSettings.row)).detail == nil)
+    #expect(try omnibox.removeSiteSearch(.engine, id: engine.id))
+    #expect(omnibox.currentEngine().id == "google")
+    await runtime.close()
+  }
+
   @Test("A sync folder and local store keep data inside their roots")
   func syncStorage() throws {
     let scratch = try Scratch()

@@ -96,15 +96,15 @@ pub use crate::icon_face::{IconFace, icon_face};
 pub use crate::library::{BookmarkAdded, GonePages, SettingEntry, Settings, Space};
 pub use crate::logging::{CoreLogger, LogLevel, clear_logger, set_logger};
 pub use crate::omnibox::{
-    CustomEngine, EngineInfo, InputKind, Omnibox, RemoteSite, RemoteSuggestions, SearchConfig,
-    SuggestOptions, SuggestResult, Suggestion,
+    EngineInfo, InputKind, Omnibox, RemoteSite, RemoteSuggestions, SearchConfig, SuggestOptions,
+    SuggestResult, Suggestion,
 };
 pub use crate::site_searches::{
     SavedSearchKind, SearchScopeInfo, SearchScopeKind, SiteSearchInfo, SiteSearchSave,
 };
 pub use crate::sync::{
     CachedSyncView, LocalStore, LocalStoreError, SyncAttention, SyncCycle, SyncFolder,
-    SyncFolderError, SyncSearch, SyncSession, SyncSnapshot, SyncStart, SyncStarted, SyncView,
+    SyncFolderError, SyncSession, SyncSnapshot, SyncStart, SyncStarted, SyncView,
     sync_check_folder, sync_entropy_of, sync_folder_at, sync_generate_entropy, sync_material_of,
     sync_new_device_id, sync_phrase_of, sync_prepare_fresh, sync_store_at,
 };

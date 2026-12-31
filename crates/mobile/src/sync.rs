@@ -20,8 +20,7 @@ pub use bridge::{
     LocalStore, LocalStoreError, SyncFolder, SyncFolderError, sync_folder_at, sync_store_at,
 };
 pub use records::{
-    CachedSyncView, SyncAttention, SyncCycle, SyncSearch, SyncSnapshot, SyncStart, SyncStarted,
-    SyncView,
+    CachedSyncView, SyncAttention, SyncCycle, SyncSnapshot, SyncStart, SyncStarted, SyncView,
 };
 
 use crate::core::Inner;

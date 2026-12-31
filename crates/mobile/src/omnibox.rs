@@ -29,14 +29,6 @@ const INDEXED_BOOKMARKS: u32 = 5000;
 const MOST_SUGGESTIONS: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CustomEngine {
-    pub id: String,
-    pub name: String,
-    pub keyword: String,
-    pub url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SearchConfig {
     pub website_first: bool,
     pub switch_to_open_tab: bool,
