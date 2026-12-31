@@ -66,6 +66,24 @@ test("Windows engine checks run the shared launch and tab activation tests even 
   for (const name of ["test_launch_switches", "test_extension_tab_activation"]) assert.ok(modules.includes(name), name);
 });
 
+test("Land and the shepherd use the same documented UI approvers on the default branch", () => {
+  const file = ".github/UI_APPROVERS.td";
+  const logins = readFileSync(path(file), "utf8").trim().split(/\s+/);
+  assert.deepEqual(logins, ["mantrakp04", "shivamhwp", "araeyn"]);
+  for (const doc of ["AGENTS.md", ".agents/guides/landing.md", ".agents/guides/git-and-prs.md"]) {
+    const text = readFileSync(path(doc), "utf8");
+    assert.ok(text.includes(file), doc);
+    for (const login of logins) assert.ok(text.includes("@" + login), doc);
+  }
+  const land = workflows["pr-gate"].jobs;
+  const shepherd = workflows.maintenance.jobs.shepherd;
+  for (const job of [land.evaluate, land.sweep, land.labels, shepherd]) {
+    const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+    assert.equal(checkout.ref, "${{ github.event.repository.default_branch }}");
+    assert.ok(checkout["sparse-checkout"].split("\n").some((line) => line === ".github" || line === "/" + file));
+  }
+});
+
 test("shared checks have the history needed to verify Windows engine pins", () => {
   for (const job of [ci.jobs.checks, ci.jobs["root-tests"], release.jobs["generalized-tests"]]) {
     const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
