@@ -91,7 +91,7 @@ These go before or after the command name, for the commands that take them:
 | --- | --- | --- |
 | `--data-dir DIR` | `ARDIA_DATA_DIR` | Use another Ardia data folder instead of the installed app's. It also moves the config folder to `DIR/config` |
 | `--json` | | Print JSON |
-| `--timeout S` | | How long to wait for an answer, in seconds |
+| `--timeout S` | | How long to wait for an answer, such as `30s`. See [Times](./reference.md#times) for what a plain number means |
 | `--port N` | `ARDIA_PORT` | Talk to a plain DevTools server on `127.0.0.1:N` (for testing) |
 | `--ws URL` | `ARDIA_WS` | Talk to a browser WebSocket URL (for testing) |
 

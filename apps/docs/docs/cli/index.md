@@ -51,13 +51,13 @@ If your shell says `ardia: command not found`, `~/.local/bin` isn't on your PATH
 
 ## Set up a coding agent
 
-During onboarding, choose **Set up agents** with Command Line selected, or install Command Line later in Settings. Review the permissions before approving. Ardia looks for Claude Code, Codex, Cursor and OpenCode and installs the skill for each one it finds, skipping custom folders and skills you removed. If none are present it uses `~/.agents/skills/ardia`.
+During onboarding, choose **Set up agents** with Command Line selected, or install Command Line later in Settings. Review the permissions before approving. Ardia looks for Claude Code, Codex, Cursor, OpenCode, T3 Code, Hermes, OpenClaw, Herdr and Orca and installs the skill for each one it finds, skipping custom folders and skills you removed. If none are present it uses `~/.agents/skills/ardia`.
 
 Once the command is linked, choose **Copy Prompt** on its Settings page and paste it into a new agent session:
 
 > Use Ardia to read the title of example.com in a temporary tab, then close it.
 
-Expect **Example Domain**. To try the same read-only task from a terminal with Command Line 0.11.0:
+Expect **Example Domain**. To try the same read-only task from a terminal with Command Line 0.12.2:
 
 ```bash
 ardia browse script --close -e "return await withTab('https://example.com', p => p.title())"
@@ -115,7 +115,7 @@ The command talks to the Ardia that's running on your computer. It never starts 
 - **`ardia browse` works in background tabs of its own.** It never takes over the tab you're looking at unless you ask it to (`ardia browse here` or `ardia browse tab active`), and `ardia browse close` closes only the tabs it opened.
 - **Private windows are never reachable.** They don't appear in lists, don't send events and can't be driven.
 
-By default the command finds the installed Ardia. `--data-dir DIR` (or `$ARDIA_DATA_DIR`) points it at another Ardia data folder.
+By default the command finds the installed Ardia. `--data-dir DIR` (or `$ARDIA_DATA_DIR`) points it at another Ardia data folder. If Ardia has only just started, the command waits for it, for up to about 15 seconds.
 
 ## Next
 

@@ -29,7 +29,7 @@ return await withTabs(urls, pages => Promise.all(pages.map(async p => ({
 EOF
 ```
 
-Each page has its own handle. `withTabs` closes its tabs when the callback finishes, even on error. Add `--out report.json` before the heredoc to save the returned rows.
+Each page has its own handle. `withTabs` closes its tabs when the callback finishes, even on error. Add `--out report.json` before the heredoc to save the returned rows. To leave a tab open after `--close`, open it with `openTab(url, { label: 'results' })` instead and add `--keep results`.
 
 To check the first five links on a documentation page without following them, run the DOM query inside `evaluate`:
 
@@ -70,11 +70,15 @@ ardia browse tab new --label docs https://example.com/docs
 ardia browse tab docs                    # switch the session to that tab (by label, t1, tab-… or target id)
 ardia browse tab active                  # work in the tab you're looking at
 ardia browse tab t2 --show               # also show that tab in Ardia's window
+ardia browse tab clone                   # work in a background copy of the tab you're looking at
+ardia browse tab focus                   # bring the session's tab and its window to the front
 ardia browse tab close                   # close a tab the session opened
 ardia browse window new https://example.com
 ```
 
 Switching changes which tab the session acts on, not what Ardia shows, unless you add `--show`. `t1`-style ids are the same in every session and never move to another tab.
+
+`tab clone` copies the tab with its cookies, history, session storage and scroll position. Your own tab stays as it is, and `tab close` closes only the copy.
 
 ## Refs and selectors
 
@@ -163,6 +167,7 @@ ardia browse read-urls /orders/1 /orders/2 /orders/3 -s .summary
 ardia browse query .card --fields name=h2,price=.price,url=a@href     # one JSON line per card
 ardia browse query table.results                                       # a table: one row per line, keyed by headers
 ardia browse form                                                      # every field: label, type, value, ref
+ardia browse form --all --scroll                                       # hidden fields and sections that load on scroll too
 ardia browse links /docs/                                              # links whose URL contains /docs/
 ardia browse get text h1
 ardia browse get attr a.download href
@@ -241,6 +246,8 @@ ardia browse scrollintoview "#footer"
 ardia browse drag @e14 @e18                     # in a sortable list, takes the target's place
 ardia browse drag @e14 @e18 --before
 ardia browse mouse click 320 240
+ardia browse mouse click-batch 120,80 160,80 200,80     # click several points in one go
+ardia browse mouse stroke 100,100 200,150 300,100       # press, drag through the points, release
 ardia browse mouse wheel 500
 ```
 
@@ -273,10 +280,10 @@ ardia browse wait --text "Payment received"
 ardia browse wait --url "**/dashboard"
 ardia browse wait --load networkidle
 ardia browse wait --fn "document.querySelectorAll('.row').length > 10"
-ardia browse wait 1500                                # milliseconds
+ardia browse wait 1500ms                              # a fixed time
 ```
 
-Waits time out after 25 seconds unless you pass `--timeout ms`.
+Waits time out after 25 seconds unless you pass another time, such as `--timeout 60s`.
 
 ## Screenshots, PDFs and recordings
 
@@ -286,12 +293,14 @@ ardia browse screenshot --full full.png               # the whole page
 ardia browse screenshot "#chart" chart.png            # one element
 ardia browse screenshot --annotate labels.png         # numbered labels for the refs
 ardia browse screenshot --if-changed watch.png        # saves only when the view changed
-ardia browse pdf page.pdf --landscape
+ardia browse pdf page.pdf --format a4 --landscape
 ardia browse record start demo.webm https://example.com    # needs ffmpeg
 ardia browse record stop
 ```
 
 Without a path, screenshots go to `$TMPDIR/ardia-browse/screenshots`. `--screenshot-format png|jpeg` and `--screenshot-quality n` set the format.
+
+`pdf` uses the page's own CSS `@page` size unless you pass `--format` or `--landscape`.
 
 ## Frames and dialogs
 
@@ -368,6 +377,8 @@ The script runs outside the page (there's no `document`), and every `page.*` cal
 | `browse('tab', 'list')` | Any other `ardia browse` command |
 | `log(...)`, `sleep(ms)`, `state` | Log, pause, keep data between scripts |
 
+Times in a script are milliseconds, or text with a unit, such as `sleep('500ms')`.
+
 Code that touches the DOM goes in `page.evaluate`, and gets the script's values as arguments:
 
 ```bash
@@ -379,7 +390,7 @@ return await page.evaluate((min) => [...document.querySelectorAll('tr')]
 EOF
 ```
 
-A script stops after `--timeout` (90 seconds by default, at most `10m`). A failed command throws; uncaught, the script stops and names the line. `--out <file>` saves the whole return value.
+A script stops after `--timeout` (`90s` by default, at most `10m`). A failed command throws; uncaught, the script stops and names the line. `--out <file>` saves the whole return value.
 
 ## Flows: repeat a task in one call
 
@@ -432,6 +443,7 @@ ardia browse vitals                  # the page's own timings and web vitals
 ardia browse perf insight --reload   # load metrics with ratings and what to fix
 ardia browse perf trace --reload --out trace.json
 ardia browse a11y --tags wcag2aa     # accessibility check
+ardia browse check-layout            # sideways overflow and SVGs that may be empty
 ardia browse highlight ".hero"
 ardia browse logpoint add app.js:120 "user.id"     # log a value without pausing (tabs the session opened)
 ardia browse cdp Page.getLayoutMetrics             # any DevTools Protocol method

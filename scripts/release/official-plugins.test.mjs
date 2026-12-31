@@ -393,8 +393,10 @@ test("a macOS release checkout without scripts/build/linux still signs, verifies
   assert.equal(signed.plugins[0].name, realPin.plugins[0].name);
   sparseRun(["verify-registry", sparseRun(["registry"]).trim()]);
   const history = JSON.parse(readFileSync(historyFile, "utf8"));
-  const macos = realPin.plugins[0].artifacts["macos-arm64"].sha256;
-  const upcoming = history.plugins[realPin.plugins[0].name].filter((entry) => entry.artifact === macos && entry.version === realPin.plugins[0].version).at(-1).release;
+  const [{ name, version, artifacts: pinned }] = realPin.plugins;
+  const upcoming = "v99.0.0";
+  history.plugins[name].push({ release: upcoming, version, artifact: pinned["macos-arm64"].sha256 });
+  writeFileSync(join(sparse, "spec/data/official-plugins-history.json"), JSON.stringify(history));
   assert.match(sparseRun(["history-check", "--upcoming", upcoming]), /matches the pinned plugins/);
   const args = ["--pin", pin, "--from", artifacts];
   sparseRun([...args, "fetch", "cli", "macos-arm64", join(dir, "macos.tar.gz")]);

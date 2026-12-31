@@ -45,8 +45,7 @@ the release selected by its official plugin pin.
 - **Two installers, on purpose.** `plugins/cli/install.sh` is the source: edit that one, and the next CLI release
   publishes it. `packaging/cli/install.sh` is the pinned release's copy, which `scripts/build/linux/package.py` puts in the
   Linux packages, and `scripts/release/official-plugins.py check` fails when it isn't. They differ from an edit until its
-  release is pinned: never copy the packaged one back over the source or publish it. The 0.11.0 copy deletes leases while it
-  prunes, which can remove a version in use (ardia-browser/plugins#410). Move both together with
+  release is pinned: never copy the packaged one back over the source or publish it. Move both together with
   `scripts/release/official-plugins.py pin --write-installer packaging/cli/install.sh cli <version>`.
 
 ## Installing it

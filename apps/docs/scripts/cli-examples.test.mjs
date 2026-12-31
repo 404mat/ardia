@@ -110,7 +110,7 @@ test("published CLI examples use documented commands, flags and script helpers",
 
 test("script examples allow current options and reject unknown flags", () => {
   for (const name of ["ardia browse script", "ardia browse repl", "ardia repl"]) {
-    for (const flag of ["--close", "-e", "--eval", "-f", "--repl", "--reset"]) {
+    for (const flag of ["--close", "--keep", "-e", "--eval", "-f", "--repl", "--reset"]) {
       assert.deepEqual(checkCommand(`${name} ${flag}`), []);
     }
   }

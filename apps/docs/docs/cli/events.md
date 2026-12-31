@@ -79,7 +79,7 @@ They're set or removed for every run, never left over from an earlier one, and n
 - `--match` takes URL match patterns like `https://*.example.com/*`. Repeat it for several; any one may match. Events without a URL never match.
 - The program runs directly, not through a shell, unless the program is a shell. A leading `~` is expanded.
 - One run at a time. At most 100 events wait; past that the oldest are dropped with a warning.
-- `--timeout S` stops a run after that many seconds (default `60`): first `SIGTERM`, then `SIGKILL` 5 seconds later.
+- `--timeout 90s` stops a run after that long (default `60s`; a plain number is seconds): first `SIGTERM`, then `SIGKILL` 5 seconds later.
 - When Ardia quits or control turns off, `ardia on` waits and reconnects.
 
 :::warning{notitle}

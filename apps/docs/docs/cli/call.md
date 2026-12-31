@@ -56,7 +56,7 @@ ardia methods profiles.list       # the result's shape, to write your jq filter 
 
 ### Timeouts
 
-`--timeout S` sets how long to wait for the answer: 30 seconds by default, at most 600.
+`--timeout 60s` sets how long to wait for the answer: `30s` by default, at most `600s`. A plain number is seconds.
 
 ## Exit codes
 
