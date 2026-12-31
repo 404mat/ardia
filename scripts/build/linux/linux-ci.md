@@ -209,6 +209,12 @@ package job red after almost every merge.
      A release sets `ARDIA_FLATPAK_PARALLEL_XZ=1`, so `flatpak build-bundle` compresses at its usual preset 8 on up to
      16 threads in 16 MiB blocks (`flatpak-xz.c`). Stock Flatpak then installs the bundle, its commit must match the
      export, and any failure falls back to the serial bundle. The file is about 2% larger (#20181).
+     OSTree compresses a bundle's parts one after another, and its usual 32 MB part keeps only two threads busy, so the
+     encoder asks for parts of up to 300 MB. An install holds a whole part in memory, so keep them below the app binary,
+     which is a 309 MB part of its own: x64 needs 934 MB to install (861 MB with 32 MB parts, 1277 MB with a single part).
+     The Flatpak takes longest and much of it runs on one processor, so `release.sh` starts the other formats at nice 10.
+     flatpak-builder exports to a `bare-user-only` repository, since only `build-bundle` reads it and would undo the
+     default repository's zlib compression at once.
   3. For unversioned CI, separate X11 and Wayland jobs package the same compiled binaries and run
      `scripts/build/linux/smoke.mjs` under Xvfb and headless sway (`--wayland`) respectively. Only X11 builds
      the AppImage, runs `scripts/build/linux/reauth-check.mjs` on the tarball and then the AppImage, one at a time beside the smoke, once the engine loads `libardia_app.so` (see

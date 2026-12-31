@@ -979,7 +979,7 @@ def build_flatpak_from_source(source, destination, version, work=None, screensho
             manifest_folder = state_dir / 'manifest'
             shutil.rmtree(manifest_folder, ignore_errors=True)
             manifest = write_flatpak_manifest(manifest_folder, version, source, screenshots_ref, cpu=cpu, fast_repo=fast_repo)
-            if fast_repo:
+            if fast_repo or (bundle and shutil.which('ostree')):
                 subprocess.run(['ostree', f'--repo={repo}', 'init', '--mode=bare-user-only'], check=True)
             subprocess.run(['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', FLATHUB], check=True)
             run_flatpak_builder([*bus, 'flatpak-builder', f'--arch={arch}', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',

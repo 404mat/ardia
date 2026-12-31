@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { getPriority, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { STUCK } from "../lib/stuck.mjs";
@@ -50,6 +50,7 @@ case "$*" in
   *--rpm*) name=rpm ;;
   *) name=formats ;;
 esac
+"$TEST_DIR/real-python3" -c 'import os; print(os.nice(0))' >"$TEST_DIR/$name.nice"
 [ "$name" != "$FAILING" ] || { echo "$name broke"; exit 4; }`);
   for (const path of ["app.so.debug", "out/", "stage/"]) path.endsWith("/") ? mkdirSync(join(dir, path)) : writeFileSync(join(dir, path), "");
   const helpers = release.slice(release.indexOf("die() {"), release.indexOf("\ncpu=x64\n"));
@@ -65,7 +66,8 @@ lane=all version=1.0.0 cpu=x64 arch_flag=--package flatpak_mode=all defer_flatpa
 out=$TEST_DIR/out stage_dir=$TEST_DIR/stage stage_root=$TEST_DIR/stage/ardia app_lib=$TEST_DIR/app.so pack=(python3 package.py) ${names}
 ${formats}
 echo "built \${built_names[*]}"`], { cwd: dir, encoding: "utf8", env: { ...process.env, TEST_DIR: dir, FAILING: failing, PATH: `${join(dir, "bin")}:${process.env.PATH}` }, timeout: STUCK });
-  return { ...run, launched: readFileSync(join(dir, "launched"), "utf8").trim() };
+  const niceness = () => Object.fromEntries(["formats", "symbols", "rpm", "flatpak"].map((name) => [name, Number(readFileSync(join(dir, `${name}.nice`), "utf8"))]));
+  return { ...run, launched: readFileSync(join(dir, "launched"), "utf8").trim(), niceness };
 }
 
 test("the package formats and the symbols archive all start before the release waits for any of them", bash, (t) => {
@@ -74,6 +76,14 @@ test("the package formats and the symbols archive all start before the release w
   assert.equal(run.launched, "4");
   assert.equal(run.stdout.trim(), "built package deb appimage srcpkg symbols rpm flatpak");
   assert.equal(run.stderr, "");
+});
+
+test("the Flatpak, the longest package build, gets processors before the other formats", bash, (t) => {
+  const run = pack(t);
+  assert.equal(run.status, 0, run.stderr);
+  const niceness = run.niceness();
+  assert.equal(niceness.flatpak, getPriority());
+  for (const name of ["formats", "symbols", "rpm"]) assert.ok(niceness[name] > niceness.flatpak, `${name} runs at ${niceness[name]}, the Flatpak at ${niceness.flatpak}`);
 });
 
 for (const [name, message] of [["symbols", /symbols broke[\s\S]*packing the app library's symbols into symbols failed/], ["formats", /formats broke[\s\S]*packaging package deb appimage failed/]])

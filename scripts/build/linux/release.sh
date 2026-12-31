@@ -45,12 +45,13 @@ die() { echo "release.sh: $*" >&2; exit 1; }
 warn() { echo "warning: $*" >&2; }
 
 bg_pids=()
+bg_nice=0
 srcpkg=""
 stage_dir=""
 start_bg() {
   local log="$1"
   shift
-  python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" >"$log" 2>&1 &
+  python3 -I -c 'import os, sys; os.setsid(); os.nice(int(sys.argv[1])); os.execvp(sys.argv[2], sys.argv[2:])' "$bg_nice" "$@" >"$log" 2>&1 &
   bg_pid=$!
   bg_pids+=("$bg_pid")
 }
@@ -313,6 +314,7 @@ builds_lane() {
 }
 formats=()
 built_names=()
+bg_nice=10
 if builds_lane tar; then
   formats+=(--destination "$out/$package_name")
   built_names+=("$package_name")
@@ -358,6 +360,7 @@ elif builds_lane rpm; then
   start_bg "$out/rpm-build.log" timeout -k 1m 10m "${pack[@]}" --rpm "$out/$rpm_name"
   rpm_pid="$bg_pid"
 fi
+bg_nice=0
 flatpak_built=1
 flatpak_pid=""
 if [ "$flatpak_mode" = --external-flatpak ]; then
