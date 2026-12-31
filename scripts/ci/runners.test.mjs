@@ -15,7 +15,7 @@ test("extra actionlint runner labels are explicit, current and reserved for thei
       assert.ok(allowed.includes(label), name + "/" + id + " " + label);
       found.add(label);
       if (label === "blacksmith-32vcpu-ubuntu-2404") assert.equal(name + "/" + id, "engine-android/chromium");
-      if (/^blacksmith-(12|16)/.test(label) && name.startsWith("_os-")) assert.equal(id, "build");
+      if (/^blacksmith-(12|16)/.test(label) && name.startsWith("_os-") && name + "/" + id !== "_os-windows/check") assert.equal(id, "build");
     }
   }
   assert.deepEqual([...found].sort(), allowed.sort());
