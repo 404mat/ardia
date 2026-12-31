@@ -653,10 +653,12 @@
     {
       "id": "phone-page:wallet-pass",
       "source": "page",
-      "guard": "A download is offered to Wallet on iPhone only when its type or extension says it is a pass. The reader rejects symbolic links, nonregular files, files over 32 MiB and incomplete reads. PassKit verifies the pass before the person adds or dismisses it in the system sheet.",
+      "guard": "A finished download is offered to Wallet on iPhone only when its type or extension identifies a pass or a pass bundle. Opening a saved pass uses the same private-session queue. The reader rejects symbolic links, nonregular files, files over 32 MiB, incomplete reads and bundles that aren't a complete ZIP archive. PassKit reads the archive and verifies the passes before the person adds or dismisses it in the system sheet.",
       "detected": false,
       "checks": [
         "apps/ios/ArdiaUI/Tests/ArdiaWebTests/WalletPassTests.swift#a finished download is offered to Wallet only when it is a pass",
+        "apps/ios/ArdiaUI/Tests/ArdiaLibraryTests/LibraryStoreTests.swift#opening a saved pass offers Wallet and respects private downloads",
+        "apps/ios/ArdiaUI/Tests/ArdiaWebTests/WalletPassTests.swift#a bundle that is not a complete archive with files is refused",
         "apps/ios/ArdiaUI/Tests/ArdiaWebTests/WalletPassTests.swift#only complete regular files up to 32 MiB are read"
       ]
     },

@@ -408,6 +408,8 @@ Security (every external input is untrusted)
 - `ardiaMedia` and the password scripts run in isolated content worlds. Password fill is main frame only, https
   only, origin checked, fills on tap, and is off in private tabs.
 - Download names lose control, bidi and path characters and are length capped. https to http redirects are refused.
+- A `.pkpasses` bundle opens in Wallet on iOS 27 and later (#20104). PassKit's archive initializers start there; its older
+  one takes unpacked passes, so iOS 26 would need our own ZIP reader for page data. There a bundle opens in Quick Look.
 - Ids come from the system random source. Secrets are zeroized in Rust and never logged. The log bridge passes only
   static codes.
 - Copy Link from a private tab writes a local-only pasteboard item that expires after two minutes.
