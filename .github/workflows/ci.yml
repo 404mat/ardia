@@ -18,12 +18,12 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci' || github.event.label.name == 'land') && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci' || (github.event.label.name == 'land' && github.event.pull_request.draft)) && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   gate:
-    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci' || github.event.label.name == 'land'
+    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci' || (github.event.label.name == 'land' && github.event.pull_request.draft)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -188,12 +188,6 @@ jobs:
           overwrite: true
           compression-level: 0
           retention-days: 3
-      - name: Rust formatting, Clippy and library smoke tests
-        if: github.event_name == 'push'
-        run: &rust-lint |
-          GPUI_CHECKS_HERE=1 scripts/check.sh fmt
-          cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
-          scripts/ci/core-smoke.sh
       - uses: ./.github/actions/rust-cache-save
         if: github.event_name == 'push'
         with:
@@ -275,7 +269,7 @@ jobs:
 
   rust-lint:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.rust == 'true' && github.event_name == 'pull_request'
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.rust == 'true'
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
@@ -283,14 +277,26 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-env
+        id: rust
         with:
-          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-lint
+          fallback_cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
           lock_hash: ${{ hashFiles('Cargo.lock') }}
           components: clippy rustfmt
       - name: Linux packages
         run: scripts/ci/linux-dev-packages.sh --runtime "$RUNNER_TEMP/apt"
       - name: Rust formatting, Clippy and library smoke tests
-        run: *rust-lint
+        run: |
+          GPUI_CHECKS_HERE=1 scripts/check.sh fmt
+          cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
+          scripts/ci/core-smoke.sh
+      - uses: ./.github/actions/rust-cache-save
+        if: github.event_name == 'push'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
 
   macos:
     needs: gate
@@ -384,7 +390,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - runner: macos-26
+            suite: unit
+          - runner: macos-26
+            suite: live
+          - runner: macos-26
+            suite: parity
+          - runner: ubuntu-24.04
+            suite: unit
+          - runner: ubuntu-24.04
+            suite: live
+          - runner: ubuntu-24.04-arm
+            suite: all
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     steps:
@@ -392,6 +410,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cli
+        with:
+          suite: ${{ matrix.suite }}
 
   deny:
     needs: gate

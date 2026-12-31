@@ -107,12 +107,22 @@ test("CI splits the root and Linux Rust tests over runners without leaving any o
     for (const { "continue-on-error": ignored } of [job, ...job.steps]) assert.equal(ignored, undefined);
   }
 
-  const onPush = step(build, "cargo clippy");
-  const onPull = step(lint, "cargo clippy");
-  assert.equal(onPush.run, onPull.run);
-  assert.equal(onPush.if, "github.event_name == 'push'");
-  assert.equal(lint.if, build.if + " && github.event_name == 'pull_request'");
-  for (const command of ["GPUI_CHECKS_HERE=1 scripts/check.sh fmt", "scripts/ci/core-smoke.sh"]) assert.ok(onPull.run.split("\n").includes(command), command);
+  const linting = step(lint, "cargo clippy");
+  assert.equal(linting.if, undefined);
+  assert.equal(lint.if, build.if, "pull requests and pushes both lint beside the build");
+  assert.equal(lint.needs, "gate");
+  for (const command of ["GPUI_CHECKS_HERE=1 scripts/check.sh fmt", "cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings", "scripts/ci/core-smoke.sh"]) {
+    assert.ok(linting.run.split("\n").includes(command), command);
+    assert.equal(step(build, command), undefined, "the test shards wait for the build job, so it never lints");
+  }
+  const cache = (job) => job.steps.find(({ uses }) => uses === "./.github/actions/rust-env").with;
+  assert.equal(cache(lint).cache_prefix, cache(build).cache_prefix + "-lint", "each job saves its own cache");
+  assert.equal(cache(lint).fallback_cache_prefix, cache(build).cache_prefix);
+  for (const job of [build, lint]) {
+    const save = job.steps.at(-1);
+    assert.equal(save.uses, "./.github/actions/rust-cache-save");
+    assert.equal(save.if, "github.event_name == 'push'");
+  }
 });
 
 test("Linux and Windows build versioned release hosts and consume the prepared blocker", () => {
@@ -329,7 +339,7 @@ test("desktop CI lints first-party crates without vendored GPUI, Linux runs the 
   const clippyScope = "--locked --workspace --exclude 'gpui*'";
   for (const [name, steps] of [
     ["linux", readYaml("../actions/checks/action.yml").runs.steps],
-    ["linux pull requests", ci.jobs["rust-lint"].steps],
+    ["linux CI", ci.jobs["rust-lint"].steps],
     ["macos", workflows["_os-macos"].jobs.build.steps],
     ["windows", workflows["_os-windows"].jobs.build.steps],
   ]) {
@@ -401,7 +411,7 @@ test("CLI packaging validates every platform and never publishes a dry run", () 
   assert.equal(cli.on.workflow_dispatch.inputs.dry_run.default, true);
   assert.deepEqual(
     [cli.jobs["build-macos"]["runs-on"], ...cli.jobs.build.strategy.matrix.include.map(({ runner }) => runner)],
-    ci.jobs.cli.strategy.matrix.runner,
+    [...new Set(ci.jobs.cli.strategy.matrix.include.map(({ runner }) => runner))],
   );
   assert.equal(cli.jobs["sign-macos"]["runs-on"], "macos-26");
   assert.equal(cli.jobs["package-macos"]["runs-on"], "macos-26");
