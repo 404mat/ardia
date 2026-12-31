@@ -10,21 +10,30 @@ and `GPUI lint (macOS)` waited up to 30 minutes for a five-minute run. Compare q
 time alone, before moving a job to GitHub.
 
 Still on GitHub on purpose: every vouch gate and the manual merge check (untrusted code starts no paid job, and the landing
-rules pin their machine), `checks.yml`'s repository tests (`signed-carryover.test.mjs` starts a script that changes
-keychains and refuses any machine but GitHub's, and `crash-report-test.test.mjs` needs a network namespace with only
-loopback, which Blacksmith doesn't give; `root-tests` sets `ARDIA_REQUIRE_CRASH_FIXTURES=1`, so a missing one fails), signing and notarizing, native Windows Arm64 verification, and the release and packaging jobs in
-`release.yml`, `linux.yml` and `windows.yml`.
+rules pin their machine), signing and notarizing, native Windows Arm64 verification, and the release's packaging, signing
+and test jobs in `_os-macos.yml`, `_os-linux.yml` and `_os-windows.yml`, except the Intel launch check.
+
+`root-tests` in `ci.yml` moved to Blacksmith (#20117), because its ten GitHub jobs queued for up to 464 seconds and held up
+the gates. `crash-report-test.test.mjs` needs a network namespace with only loopback, and Blacksmith's kernel adds `tunl0`,
+`gre0`, `sit0` and other fallback tunnel devices to every new one. The job sets `net.core.fb_tunnels_only_for_init_net=2`
+before the tests, which leaves only loopback. It keeps `ARDIA_REQUIRE_CRASH_FIXTURES=1`, so a missing namespace fails the
+job instead of skipping the test.
+
+`ci.yml` replaced `gpui.yml`, `linux.yml`, `windows.yml`, `rust.yml`, `checks.yml`, `conventions.yml`, `macos-scripts.yml`,
+`linux-engine-fixtures.yml` and `mobile-core.yml` on 2026-12-29. Its `gate` job picks the lanes with `scripts/ci/plan.mjs`, and
+the desktop and phone lanes are the reusable `_os-macos.yml`, `_os-linux.yml`, `_os-windows.yml` and `_mobile.yml`. The two
+runner tables list the jobs that run today. Where the text around them names a workflow or job that no longer exists, it
+records why a choice was made and what it measured then.
 
 GitHub's five Macs are left to these jobs:
 - `agent-check.yml` runs that ask for `--runner macos-26` or `--runner macos-15`. Only these need that macOS version, so
   they wait for a free Mac.
-- `release.yml` `sign-package`, `intel-sign-package`, `appcast-deltas`, `intel-appcast-deltas`, `macos-smoke`, `macos-smoke-rn` and
-  `gpui-update-smoke`, which hold signing keys or the team's certificate. `invariants` reads the app's windows through
-  Accessibility, which macOS withholds on Blacksmith's Macs because their screen is locked (#16308). `macos-tests (signed)`
-  runs `signed-carryover.test.mjs`, which changes keychains and skips itself anywhere but on GitHub's machines.
+- `_os-macos.yml` `sign`, which holds the signing keys, and a release's `test (arm64)`, whose invariants read the app's windows
+  through Accessibility. macOS withholds that on Blacksmith's Macs because their screen is locked (#16308).
+- `release.yml` `perf-gate`, and `release-plugins.yml` `build-macos`, `sign-macos` and `package-macos`.
 - `release-mobile.yml` `release` and `upload`, and `engine-pgo.yml` `train` for Mac engines.
-- `macos-scripts.yml` `test`, a few minutes on a pull request that changes a Mac-only script test or a script it names
-  (#10104). A free Linux job decides first, so other pull requests take no Mac.
+- `_os-macos.yml` `test` on a pull request that changes a Mac-only script test or a script it names (#10104). The free
+  Linux `gate` decides first, so other pull requests take no Mac.
 - `_os-macos.yml` `test` on a pull request that changes keyboard or activation code in Ardia's Mac windows (#18152). Its tests
   ask macOS which window has the keyboard. Blacksmith's Macs have a locked screen, so no window has it there. The gate looks
   at the changed lines first, so other changes to those files take no Mac. `build` compiles `question_keeps_keyboard` and
@@ -46,13 +55,14 @@ re-run a workflow by hand, look at `scripts/dev/agent/ci-lane show`. The switch 
 
 | Label | Machine | Used for |
 | - | - | - |
-| `ubuntu-24.04-arm` | Native arm64 | `scripts/dev/agent/run --runner ubuntu-24.04-arm`; otherwise reserved for lightweight native ARM64 checks |
-| `ubuntu-24.04` | 4 vCPU, 16 GB | the Land gate, vouch, CLA, stale, the PR shepherd, caches, every `gate`, `changes`, `plan`, `identity`, `coverage`, `tables` and verdict job, `checks.yml`, conventions, the site and telemetry deploys, symbolication, the engine bots, `gpui.yml`'s `GPUI Linux shards` check and Linux `engine-smoke`, the `linux.yml` and `windows.yml` GPUI jobs of a pull request that skips the package build, the Windows source pack, the release's `preflight`, `checks`, `checks-macos`, `linux-sign`, `linux-rpm-sign`, `windows-sign`, `publish` and `aur`, the iPhone release's App Store Connect jobs |
+| `ubuntu-24.04` | 4 vCPU, 16 GB | `ci.yml` `gate`, `rust-verify` and `deny`, every `pr-gate.yml` job (the Land gate, vouch, CLA, stale), `maintenance.yml` `shepherd`, `prune`, `name-frames`, `advisories` and `merged`, the short jobs of the engine workflows and `verify-formal.yml`, `deploy.yml` `changes` and `telemetry`, the `deploy` job of the site and the bot, `_os-macos.yml` `ubo-seed`, `_os-linux.yml` `package (x64)`, `sign` and a release's `test (x64)`, `_os-windows.yml` `sign`, `release.yml` `publish`, `release-plugins.yml` `validate`, `build` (x64) and `publish`, every `release-mobile.yml` job but `release` and `upload`, `scripts/dev/agent/run --runner ubuntu-24.04` |
+| `ubuntu-24.04-arm` | Native arm64 | `_os-linux.yml` `package (arm64)` and a release's `test (arm64)`, `release-plugins.yml` `build` (arm64), `engine-pgo.yml` `train` for Linux arm64, `scripts/dev/agent/run --runner ubuntu-24.04-arm` |
 | `xcode-27` | Apple silicon | `release-mobile.yml` `release` archives, signs and exports the iPhone app with the same Xcode pin as `_mobile.yml` (#19426) |
-| `macos-26` | M1, 3 vCPU, 7 GB | `release.yml` `sign-package` and `intel-sign-package` (signing, notarization, packaging and symbols), `appcast-deltas` and `intel-appcast-deltas` (Sparkle deltas and feed generation), `invariants`, `macos-smoke`, `macos-smoke-rn` and `gpui-update-smoke`, `release-mobile.yml` `upload` (App Store Connect TestFlight `.ipa` upload via `xcrun altool`), `macos-tests (signed)`, `macos-scripts.yml` `test`, `scripts/dev/agent/run --runner macos-26` on CI |
+| `macos-26` | M1, 3 vCPU, 7 GB | `_os-macos.yml` `sign` (signing, notarization, packaging and the appcast) and `test (arm64)` (a release's launch, Sparkle and invariant checks; on a pull request only the Mac script and keyboard tests its change needs), `release.yml` `perf-gate`, `release-plugins.yml` `build-macos`, `sign-macos` and `package-macos`, `release-mobile.yml` `upload` (App Store Connect TestFlight `.ipa` upload via `xcrun altool`), `engine-pgo.yml` `train` for Mac engines, `maintenance.yml` `warm-appkit-cache` and `update-cua-driver`, `scripts/dev/agent/run --runner macos-26` on CI |
 | `macos-15` | M1, 3 vCPU, 7 GB | only `scripts/dev/agent/run --runner macos-15`, by hand, to try something on the oldest macOS GitHub still has (Ardia supports 14 and later); no Cargo cache |
-| `windows-latest` | 4 vCPU, 16 GB | `windows.yml` `gpui-x64`, `gpui-x64-smoke`, `gpui-x64-update` and `gpui-x64-installer` (packaging, smoke and installer checks of full runs and releases), `gpui.yml` Windows `engine-smoke`, `core-rs (windows-latest)`, `scripts/dev/agent/run --runner windows-latest` (commands that need the desktop, such as `film-flow`) |
-| `windows-11-arm` | 4 vCPU, 16 GB | the native Windows Arm64 installer verification (`windows.yml` `gpui-arm64`, `gpui-arm64-update` and `gpui-arm64-installer`, packaging the binaries `gpui-arm64-build` cross-compiled), `scripts/dev/agent/run --runner windows-arm` |
+| `windows-latest` | 4 vCPU, 16 GB | `_os-windows.yml` `signpath` (x64), `engine.yml` `win-shell`, `engine-pgo.yml` `train` for Windows x64, `maintenance.yml` `film`, `scripts/dev/agent/run --runner windows-latest` (commands that need the desktop, such as `film-flow`) |
+| `windows-2025` | 4 vCPU, 16 GB | `_os-windows.yml` `package` and a release's `test (x64)` shards, `release-plugins.yml` `build-windows` (x64) |
+| `windows-11-arm` | 4 vCPU, 16 GB | `_os-windows.yml` `test (arm64)` (the native check of the binaries `build (arm64)` cross-compiled) and `signpath` (arm64), `release-plugins.yml` `build-windows` (arm64), `engine-pgo.yml` `train` for Windows arm64, `scripts/dev/agent/run --runner windows-arm` |
 
 Linux jobs pin `ubuntu-24.04`, the release Blacksmith's `ubuntu-2404` image mirrors. `ubuntu-latest` is Ubuntu
 26.04 now, whose system binaries link libraries the Linux packaging tests don't map (`libselinux.so.1`,
@@ -79,18 +89,17 @@ runners with fewer than 6 cores `test-runner.py` builds the test binaries before
 
 | Label | Jobs |
 | - | - |
-| `blacksmith-32vcpu-ubuntu-2404` | `engine-android.yml` `chromium` (full Android Chromium build), `engine-ci.yml` `pr-tree` and `main-tree`, `engine-pgo.yml` `build` (Linux and Windows x64 cross-builds need the Chromium sticky disk), `engine-seed-tree.yml` `chunk`, `engine-series-base.yml` `pack-linux` |
-| `blacksmith-16vcpu-ubuntu-2404` | `mobile-core.yml` `android` (with an empty Cargo cache it ended after 450 s on 4 vCPUs, 301 s on 8 and 216 s on 16, #16357; its sticky disk holds Cargo and Gradle, #18497), `gpui.yml` `linux` (build-only with sticky disk + `CARGO_INCREMENTAL=1`, fanning shards to `blacksmith-4vcpu-ubuntu-2404`; costs the same as 8 vCPU only while it stays under 60 s), `linux.yml` `gpui-x64` (x64) for releases only (`inputs.version != ''`), `android-release.yml` `release` |
-| `blacksmith-16vcpu-ubuntu-2404-arm` | `linux.yml` `gpui-arm64` whenever it builds the packages (on arm64/engine/packaging `main` pushes, releases, `full-ci`, and `prebuilt-engines-linux-arm64.tsv` changes) |
-| `blacksmith-8vcpu-ubuntu-2404` | `_os-linux.yml` `test (x64)` and `ci.yml` `cli` on pull requests, `scripts/dev/agent/run --ci` (the default runner) and `--runner ubuntu`, `linux.yml` `gpui-x64` (all unversioned x64 `ci-package` builds with sticky disk, including full CI), `deploy.yml` `docs` and `dashboard`, `deploy-site.yml` `build` |
-| `blacksmith-8vcpu-ubuntu-2404-arm` | `_os-linux.yml` `test (arm64)` and `ci.yml` `cli` on pull requests, `linux.yml` `gpui-verify-arm64` (X11 and Wayland smokes, one runner each) |
-| `blacksmith-4vcpu-ubuntu-2404` | `linux.yml` `gpui-verify` (X11 and Wayland smokes, one runner each) and `gpui-install` (one runner per deb, RPM and Flatpak suite), which start with the build and wait for it, `gpui.yml` `linux-test` shards, `linux-engine-fixtures.yml` `checks`, `kani.yml` `prove`, `rust.yml`'s Linux test jobs, `mobile-core.yml` `rust` and `android-engine`, `gpui.yml` `lint` and `windows-lint` (sticky disks + `CARGO_INCREMENTAL=1`, finishing well ahead of the GPUI critical path at half the 8-vCPU rate) |
-| `blacksmith-2vcpu-ubuntu-2404` | `engine-ci.yml` `keepalive` (Mon/Thu sticky-disk mount without repo checkout) |
-| `blacksmith-8vcpu-windows-2025` | `_os-windows.yml` `test (x64)` on pull requests, `scripts/dev/agent/run --runner windows` (the same commands took 17 to 50 minutes on four-core `windows-latest`) |
-| `blacksmith-16vcpu-windows-2025` | `gpui.yml` `windows-build` (compiles the Windows GPUI tests and runs them in place, GUI harnesses included), `windows.yml` `gpui-x64-build` (a run without installers also assembles and smoke tests the app here; full runs and releases do that on free `windows-latest`), and `windows.yml` `gpui-arm64-build` (cross-compiles `aarch64-pc-windows-msvc` before `gpui-arm64` runs native verification on `windows-11-arm`) |
-| `blacksmith-12vcpu-macos-27` | `gpui.yml` `macos` (runs on every ready pull request that touches macOS-native/shared UI/GPUI/workspace code so it stays well under 4 minutes), `engine-ci.yml` `pr-mac` and `main-mac` (incremental engine builds, kept off the contended 6-vCPU Mac pool, #16256; `main-mac` overlaps `publish.sh` with `mac_tree.sh pack`), `mobile-core.yml` `xcframework` (Simulator-only `mobile-ci` + Debug Xcode CAS), `engine-pgo.yml` `build` (macOS and Windows arm64 need the Apple Silicon engine builder for the instrumented Chromium compile), `engine-seed-mac.yml` `chunk`, `engine-series-base.yml` `pack-mac`, `release.yml` `build` and `intel-build` (compile and hand off unsigned archives with dSYMs) |
-| `blacksmith-6vcpu-macos-26` | `ci.yml` `cli` on macOS |
-| `blacksmith-6vcpu-macos-27` | `_os-macos.yml` `test (x64)` (Rosetta 2 Intel release launch check: on free `macos-26` the `x86_64` app hangs past 180 s with an empty `app.out.log` and an orphaned `Ardia` process, #10622, #19937), plus legacy `scripts/dev/agent/run --runner macos`, `gpui.yml` `macos-lint`, `rust.yml` `core-macos`, `perf-gate.yml` `test`, `mobile-core.yml` `ui` (`swift test` on its own machine, because behind the simulator tests and app build it pushed iPhone pull requests past 5 minutes; it still ends before `xcframework`, #16333), `gpui.yml` `bundle` (PR/tag DMG only; skipped on `main` pushes), `release.yml` `macos-tests` (sync and four root suites when preflight needs fresh coverage; no secrets) |
+| `blacksmith-32vcpu-ubuntu-2404` | `engine-android.yml` `chromium` (full Android Chromium build) |
+| `blacksmith-16vcpu-ubuntu-2404` | `ci.yml` `rust-build` (compiles and packs the workspace tests, runs the doctests) and `rust-lint` (formatting, Clippy and `core-smoke.sh`), which run side by side on pull requests and on `main` when the planner's `rust` output is true (#20092), `_os-linux.yml` `build (x64)`, `_mobile.yml` `android` (with an empty Cargo cache it ended after 450 s on 4 vCPUs, 301 s on 8 and 216 s on 16, #16357), `release.yml` `generalized-tests`, `engine.yml` `pr-tree`, `main-tree` and `pack-linux`, `engine-seed.yml` `tree-1` to `tree-3`, `engine-pgo.yml` `build` for Linux and Windows x64 |
+| `blacksmith-16vcpu-ubuntu-2404-arm` | `_os-linux.yml` `build (arm64)`: releases, `main`, `full-ci` and pull requests whose paths name arm64 |
+| `blacksmith-8vcpu-ubuntu-2404` | `ci.yml` `checks` (parallel lanes, 112 to 123 s on `main` against 291 to 324 s one by one on 4 vCPUs, #20093), `root-tests` (four shards, #20117) and the Linux x64 `cli` jobs (`unit` and `live`), `_os-linux.yml` `fixtures` (the engine fixtures, beside the build, #20078) and `test (x64)` in CI, `scripts/dev/agent/run --ci` (the default runner) and `--runner ubuntu` |
+| `blacksmith-8vcpu-ubuntu-2404-arm` | `_os-linux.yml` `test (arm64)` in CI and the Linux arm64 `cli` job in `ci.yml` (`all`) |
+| `blacksmith-4vcpu-ubuntu-2404` | `ci.yml` `rust-tests` (eight shards) and `web`, `deploy.yml` `docs` and `dashboard`, the `build` job of the site and the bot, `verify-formal.yml` `prove` and `trust-gate`, `engine.yml` `keepalive` (sticky-disk mount without repo checkout), and the scheduled runs of `maintenance.yml` `compare` and `expiry` |
+| `blacksmith-8vcpu-windows-2025` | `_os-windows.yml` `test (x64)` in CI (assembles the built app and smoke tests it) |
+| `blacksmith-16vcpu-windows-2025` | `_os-windows.yml` `build` (x64, and arm64 cross-compiled) and `check`, which runs the x64 Clippy, native tests, signature checks and engine input test beside the build, in CI only (#20091), `scripts/dev/agent/run --runner windows` |
+| `blacksmith-12vcpu-macos-27` | `_os-macos.yml` `build` (Clippy and native tests in CI, the unsigned archives of a release), `_mobile.yml` `ios`, `engine.yml` `pr-mac` and `main-mac` (kept off the contended 6-vCPU Mac pool, #16256) and `pack-mac`, `engine-seed.yml` `mac-1` to `mac-4`, `engine-pgo.yml` `build` for macOS and Windows arm64 (they need the Apple Silicon engine builder), `scripts/dev/agent/run --runner macos` |
+| `blacksmith-6vcpu-macos-26` | the three macOS `cli` jobs in `ci.yml` (`unit`, `live` and `parity`) |
+| `blacksmith-6vcpu-macos-27` | `_os-macos.yml` `test (x64)` (Rosetta 2 Intel release launch check: on free `macos-26` the `x86_64` app hangs past 180 s with an empty `app.out.log` and an orphaned `Ardia` process, #10622, #19937) |
 
 Keep arm64 deltas parallel with smoke and invariant checks. Serial `BinaryDelta` on `macos-26` previously
 delayed both by 18–30 minutes (#11803). Update smoke and publication still require the verified feed.
@@ -172,7 +181,7 @@ runner change (#8419 moved `checks` and the Linux and Windows feed signing, and 
 ## The check
 
 `scripts/ci/runners.test.mjs` checks the Blacksmith labels in every workflow against `.github/actionlint.yaml`.
-`BLACKSMITH_ALLOWED` pins the runner expressions for the CLI and the Linux and Windows CI tests, including the
+`BLACKSMITH_ALLOWED` pins the runner expressions for `root-tests`, the CLI and the Linux and Windows CI tests, including the
 GitHub release and Windows Arm64 branches. Update both lists and the testing guide when changing these routes.
 Keep vouch gates on `ubuntu-24.04` and record why a paid runner is needed in the commit.
 
@@ -194,7 +203,10 @@ execution environment.
   The disk's own Gradle home is trimmed only above 6 GiB. Gradle and Kotlin daemons must end before the disk is unmounted.
 - Give Xcode's `COMPILATION_CACHE_LIMIT_SIZE` a unit, such as `3G`. A bare number is bytes, so `512` kept clearing the
   cache while the app and the simulator tests in `mobile-core.yml` were reading it (#17241).
-- `core-rs` keeps its Cargo registry and `target` in the Actions cache, keyed by the toolchain and lockfiles.
+- A job that runs beside a build saves its own Cargo cache and falls back to the build's when it has none: `rust-lint` uses
+  `workspace-Linux-X64-lint` (#20092) and Windows `check` uses `workspace-Windows-X64-x64-check`, saved at most once an hour (#20091).
+  Before a save on `main`, a Windows CI `build` drops the debug artifacts and `check` drops the release ones, so neither
+  cache carries the other job's files.
 - The GPUI jobs keep their Cargo registry and `target` through `.github/actions/rust-env` and `rust-cache-save`, keyed
   `<prefix>-rust-<toolchain>-{main-<lockfiles hash>-<UTC window or source tree> | pr-<N>-<lockfiles hash>}`.
   Pull requests first restore the newest matching `main-<lock>-*` cache. The unsaved `-latest` key forces a prefix
