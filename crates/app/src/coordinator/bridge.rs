@@ -33,10 +33,10 @@ impl Default for Applied {
 }
 
 impl Applied {
-    pub fn for_fresh_page(zoom: f64, kept: Applied) -> Self {
+    pub fn for_fresh_page(zoom: f64, asleep: bool) -> Self {
         Self {
             zoom,
-            asleep: kept.asleep,
+            asleep,
             ..Self::default()
         }
     }
@@ -180,6 +180,13 @@ impl TabRuntime {
 }
 
 impl Bridge {
+    pub(crate) fn clear_applied_sleep(&mut self, tab: &TabId) -> bool {
+        self.tab_runtime
+            .get_mut(tab)
+            .and_then(|runtime| runtime.engine.applied.as_mut())
+            .is_some_and(|applied| std::mem::take(&mut applied.asleep))
+    }
+
     pub(crate) fn runtime(&self, tab: &TabId) -> &TabRuntime {
         static EMPTY: std::sync::LazyLock<TabRuntime> =
             std::sync::LazyLock::new(TabRuntime::default);

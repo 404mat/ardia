@@ -2821,7 +2821,10 @@ NSDictionary<NSString *, ProfileOp> *ProfileOps() {
         return [engine sleepIdleProfile:profile hostedTabs:TabsNamed(List(a, @"tabs"))];
       },
       @"unloadIdleProfile" : ^id(ArdiaCoreEngine *engine, ArdiaCoreProfile *profile, NSDictionary *) {
-        return [engine unloadIdleProfile:profile] ?: @"";
+        const uint64_t ident = ProfileIdent(profile);
+        NSString *status = [engine unloadIdleProfile:profile] ?: @"";
+        if ([@[ @"released", @"pending" ] containsObject:status]) [Profiles() drop:ident];
+        return status;
       },
     };
 #undef PROFILE_VOID
