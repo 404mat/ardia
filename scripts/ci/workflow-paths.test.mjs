@@ -352,7 +352,7 @@ test("desktop CI lints first-party crates without vendored GPUI, Linux runs the 
   for (const [name, steps] of [
     ["linux", readYaml("../actions/checks/action.yml").runs.steps],
     ["linux CI", ci.jobs["rust-lint"].steps],
-    ["macos", workflows["_os-macos"].jobs.build.steps],
+    ["macos", ["clippy", "build"].flatMap((id) => workflows["_os-macos"].jobs[id].steps)],
     ["windows", ["clippy", "check"].flatMap((id) => workflows["_os-windows"].jobs[id].steps)],
   ]) {
     const commands = steps.flatMap((step) => step.run?.split("\n") ?? []);

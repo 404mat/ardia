@@ -140,9 +140,6 @@ jobs:
           ARDIA_GOLDENS_OUT: ${{ runner.temp }}/ui-goldens
           GPUI_TESTS_DEADLINE: 2400
         run: |-
-          node --test engine/tests/invisible-window-pin.test.mjs
-          cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
-          cargo test --locked -p gpui_platform --no-run
           crates=$(cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; print(",".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"])))')
           python3 -I scripts/ci/test-runner.py macos "$RUNNER_TEMP/macos.json" --crates "$crates" --unify-crates "$crates" --focused-only --visual
       - name: Upload UI golden diffs on failure
@@ -187,6 +184,50 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  clippy:
+    if: inputs.mode == 'ci'
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-clippy
+          fallback_cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          cache_window_hours: "1"
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+          metal: 'true'
+          target: aarch64-apple-darwin
+      - name: Invisible window pin
+        timeout-minutes: 10
+        run: node --test engine/tests/invisible-window-pin.test.mjs
+      - name: Clippy
+        timeout-minutes: 30
+        run: cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
+      - name: Build the platform tests
+        timeout-minutes: 30
+        run: cargo test --locked -p gpui_platform --no-run
+      - name: Keep only the artifacts this job reuses
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust.outputs.save == 'true'
+        run: |-
+          rm -rf target/release target/release-macos
+          find target/debug/deps -maxdepth 1 -type f ! -name '*.*' ! -name 'gpui_platform-*' -delete
       - uses: ./.github/actions/rust-cache-save
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:

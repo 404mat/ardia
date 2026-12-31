@@ -3221,17 +3221,18 @@ class RunnerTest(unittest.TestCase):
             workflow = (github / "workflows" / f"_os-{platform}.yml").read_text()
             for job in re.split(r"^  (?=[\w-]+:\n)", workflow.split("\njobs:\n", 1)[1], flags=re.MULTILINE):
                 for step in re.split(r"^      - ", job, flags=re.MULTILINE)[1:]:
-                    if not re.search(r"cargo test |test-runner\.py windows |scripts/ci/desktop.sh keyboard", step):
+                    if not re.search(r"cargo test |test-runner\.py (?:macos|windows) |scripts/ci/desktop.sh keyboard", step):
                         continue
                     limit = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE).group(1))
                     deadline = int(re.search(r"^        timeout-minutes: (\d+)$", step, re.MULTILINE).group(1))
                     self.assertGreater(deadline * 60, gpui.HARNESS_TIMEOUT)
                     self.assertLessEqual(deadline, limit - 5)
-                    if "test-runner.py windows " in step:
-                        budget = int(re.search(r'^          GPUI_TESTS_DEADLINE: "(\d+)"$', step, re.MULTILINE).group(1))
+                    if f"test-runner.py {platform} " in step:
+                        budget = int(re.search(r'^          GPUI_TESTS_DEADLINE: "?(\d+)"?$', step, re.MULTILINE).group(1))
                         self.assertLessEqual(budget, (deadline - 5) * 60)
                     checked.add((platform, step.splitlines()[0]))
         self.assertEqual(checked, {("windows", "name: Native tests"), ("macos", "name: Native tests"),
+                                   ("macos", "name: Build the platform tests"),
                                    ("macos", "name: Build the AppKit keyboard tests for an unlocked Mac"),
                                    ("macos", "name: AppKit keyboard and activation regressions")})
         checks = (github / "actions/checks/action.yml").read_text()
