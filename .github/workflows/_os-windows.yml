@@ -233,8 +233,11 @@ jobs:
   package:
     needs: build
     if: inputs.mode == 'release' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
-    runs-on: windows-2025
+    runs-on: blacksmith-16vcpu-windows-2025
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -259,8 +262,11 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |-
-          scripts/build/windows/fetch-engine.ps1 -Cpu x64 -Out engine-x64
-          scripts/build/windows/fetch-engine.ps1 -Cpu arm64 -Out engine-arm64
+          $fetch = [ordered]@{}
+          foreach ($cpu in "x64","arm64") {
+            $fetch[$cpu] = { scripts/build/windows/fetch-engine.ps1 -Cpu $cpu -Out "engine-$cpu" }
+          }
+          scripts/build/windows/side-by-side.ps1 -ByCpu $fetch
       - uses: ./.github/actions/ubo-seed
         with:
           chrome: ${{ github.workspace }}/engine-x64/chrome.exe
@@ -269,12 +275,18 @@ jobs:
         env:
           UBO: ${{ steps.ubo.outputs.ext_dir }}
         run: |-
-          $build = (Get-Content version.env | ConvertFrom-StringData).ARDIA_BUILD
+          $package = [ordered]@{}
           foreach ($cpu in "x64","arm64") {
-            & (scripts/ci/windows-script.ps1 assemble) -Engine "engine-$cpu" -AppDll "$cpu/ardia_app_host.dll" -UpdateVerify "$cpu/ardia-update-verify.exe" -UboDir $env:UBO -Shippable -Version $env:VERSION -Build $build -Out "app-$cpu"
-            scripts/build/windows/make-installer.ps1 -Source "app-$cpu" -Out "installer-$cpu" -Cpu $cpu -Version $env:VERSION
-            scripts/build/windows/release-files.ps1 -Installer "installer-$cpu" -Identity "app-$cpu/Ardia.build.json" -Cpu $cpu -AppDll "$cpu/ardia_app_host.dll" -AppPdb "$cpu/ardia_app_host.pdb" -VerifierExe "$cpu/ardia-update-verify.exe" -VerifierPdb "$cpu/ardia_update_verify.pdb" -Out windows
+            $package[$cpu] = {
+              $build = (Get-Content version.env | ConvertFrom-StringData).ARDIA_BUILD
+              & (scripts/ci/windows-script.ps1 assemble) -Engine "engine-$cpu" -AppDll "$cpu/ardia_app_host.dll" -UpdateVerify "$cpu/ardia-update-verify.exe" -UboDir $env:UBO -Shippable -Version $env:VERSION -Build $build -Out "app-$cpu"
+              scripts/build/windows/make-installer.ps1 -Source "app-$cpu" -Out "installer-$cpu" -Cpu $cpu -Version $env:VERSION
+              scripts/build/windows/release-files.ps1 -Installer "installer-$cpu" -Identity "app-$cpu/Ardia.build.json" -Cpu $cpu -AppDll "$cpu/ardia_app_host.dll" -AppPdb "$cpu/ardia_app_host.pdb" -VerifierExe "$cpu/ardia-update-verify.exe" -VerifierPdb "$cpu/ardia_update_verify.pdb" -Out "release-$cpu"
+            }
           }
+          scripts/build/windows/side-by-side.ps1 -ByCpu $package
+          New-Item -ItemType Directory -Path windows | Out-Null
+          foreach ($cpu in "x64","arm64") { Copy-Item -Path "release-$cpu/*" -Destination windows -Force }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unsigned-windows-packages
