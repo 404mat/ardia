@@ -1989,6 +1989,20 @@
       "detected": false
     },
     {
+      "id": "android-file-upload:chosen-files",
+      "source": "phone-other-app",
+      "guard": "A page's file input on Android hands over only what the person picked in Android's file list or took with the camera app Ardia started. PickedFiles.answer keeps content:// addresses only, drops every address of Ardia's own providers except the one file made for this very upload, and needs a read grant for the rest; WebViewPageClients then runs UploadCheck again before the page gets anything. The camera writes to a random name in Ardia's private cache through an unexported provider, an empty or unused file is deleted, and an input that takes one file gets one",
+      "checks": [
+        "mobile/shared/android/src/main/java/com/ardia/browsing/FileCapture.kt#fun answer",
+        "mobile/shared/android/src/main/java/com/ardia/browsing/FileCapture.kt#object UploadChoice",
+        "mobile/shared/android/src/main/java/com/ardia/browser/DownloadRules.kt#object UploadCheck",
+        "apps/android/app/src/main/kotlin/com/ardia/android/browse/FileUploads.kt#PickedFiles.answer(host, chosen, capture)",
+        "mobile/shared/android/src/test/java/com/ardia/browsing/PickedFileRuleTest.kt#fileUrisAndOtherSchemesAreRefusedEvenWhenTheyPointAtOurData",
+        "mobile/shared/android/src/test/java/com/ardia/browsing/FileChooserPlanTest.kt#onlyFilesTheSiteAllowsAreHandedOver"
+      ],
+      "detected": false
+    },
+    {
       "id": "android-media-card:artwork",
       "source": "page",
       "guard": "Android's system media card shows artwork whose address a page sets. PageMediaMessage.artwork keeps only plain https addresses, and the card carries none for an Incognito tab. PageMediaSessionService gives media3 its own BitmapLoader (PageMediaArtwork), so media3 never opens a connection: the bytes come from HttpFaviconFetcher in its HTTPS-only mode, so no redirect can move the request to plain HTTP, and it checks every redirect hop and DNS answer against ResearchAddressPolicy and stops at 1 MiB, and FaviconPixels.decode scales them to 512 px",
