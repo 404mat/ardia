@@ -1,10 +1,18 @@
 use std::hash::{Hash, Hasher};
 
-use gpui::{App, Bounds, Pixels, Point, SceneSnapshot, SlidingLayer, Window, point, px};
+use gpui::{
+    AnyElement, App, Bounds, EntityId, IntoElement, Pixels, Point, SceneSnapshot, SlidingLayer,
+    Styled, Window, canvas, point, px,
+};
 use state::ProfileId;
 use theme::layout::sidebar;
 
 use super::with_pager;
+use crate::window::chrome::Chrome;
+
+crate::window::forget::window_state! {
+    static WATCHED: std::collections::HashMap<String, ()>;
+}
 
 fn key(window: &str, profile: &ProfileId) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -54,4 +62,51 @@ pub(crate) fn follow(id: &str, order: &[ProfileId], width: f32, window: &mut Win
     for slot in crate::sidebar::visible_slots(position, order.len()) {
         window.move_sliding_layer(&layer(id, &order[slot], slot, width));
     }
+}
+
+pub(crate) fn play_whole_settle(id: &str, order: &[ProfileId], window: &Window) -> bool {
+    let (position, target, library) = with_pager(id, |pager| {
+        let library = pager.settles_beside_library();
+        (
+            pager.swipe.last_position(),
+            pager.swipe.settling_to(),
+            library,
+        )
+    });
+    let slots = crate::sidebar::visible_slots(position, order.len());
+    !library
+        && target.is_some_and(|target| position.floor() <= target && target <= position.ceil())
+        && !slots.is_empty()
+        && slots
+            .iter()
+            .all(|slot| window.plays_sliding_layer(key(id, &order[*slot])))
+}
+
+pub(crate) fn until_landed(c: &Chrome) -> AnyElement {
+    let id = c.window.id.as_str().to_owned();
+    let order = c.state.profile_order.clone();
+    canvas(
+        move |_, window, _| {
+            if WATCHED.with_borrow_mut(|watched| watched.insert(id.clone(), ()).is_none()) {
+                watch(id, order, window.current_view(), window);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_0()
+    .into_any_element()
+}
+
+fn watch(id: String, order: std::sync::Arc<Vec<ProfileId>>, pane: EntityId, window: &Window) {
+    window.on_next_frame(move |window, cx| {
+        let now = crate::sidebar::motion_clock::now();
+        if super::swiping(&id, now) && play_whole_settle(&id, &order, window) {
+            with_pager(&id, |pager| pager.last_slide_frame = Some(now));
+            watch(id, order, pane, window);
+        } else {
+            WATCHED.with_borrow_mut(|watched| watched.remove(&id));
+            cx.notify(pane);
+        }
+    });
 }

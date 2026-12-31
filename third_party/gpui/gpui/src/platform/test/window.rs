@@ -655,8 +655,8 @@ impl TestWindow {
         self.0.lock().layers_shown.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn withhold_layer_drawables(&self) {
+    #[allow(missing_docs)]
+    pub fn withhold_layer_drawables(&self) {
         self.0.lock().withholds_layer_drawables = true;
     }
 

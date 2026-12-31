@@ -108,6 +108,12 @@ impl Window {
         self.platform_window.supports_layer_motion()
     }
 
+    pub fn plays_sliding_layer(&self, key: u64) -> bool {
+        let motion = self.sliding_layers.get(&key).map(|(_, motion)| motion);
+        matches!(motion, Some(LayerMotion::Animating(_)))
+            && self.platform_window.moves_layer(key, None)
+    }
+
     pub fn move_sliding_layer(&mut self, layer: &SlidingLayer) -> bool {
         if let Some((_, motion)) = self.sliding_layers.get_mut(&layer.key) {
             *motion = layer.motion.clone();

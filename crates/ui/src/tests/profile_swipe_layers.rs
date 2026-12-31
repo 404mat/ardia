@@ -7,6 +7,8 @@ use state::settings::SettingsPatch;
 use super::support::{Browser, MacGlass, SteppedClock, swipe_event};
 use crate::sidebar::{motion_clock, pager};
 
+const FRAMES_RECORDING_AFTER_A_SWITCH: usize = 2;
+
 fn two_pages_of_tiles(cx: &mut TestAppContext, layers: bool) -> Browser {
     let browser = Browser::open(cx);
     browser.visual(cx).composite_mac_glass(true);
@@ -162,4 +164,98 @@ fn a_window_without_layer_motion_still_slides_its_pages(cx: &mut TestAppContext)
         before,
         "the tiles are painted where they are"
     );
+}
+
+#[gpui::test]
+fn a_settle_played_by_the_compositor_redraws_only_the_dots(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let tick = Duration::from_micros(8_333);
+    for layers in [true, false] {
+        let browser = two_pages_of_tiles(cx, layers);
+        swipe(&browser, cx, 0.0, ScrollPhase::Began);
+        for _ in 0..6 {
+            swipe(&browser, cx, -50.0, ScrollPhase::Changed);
+        }
+        swipe(&browser, cx, 0.0, ScrollPhase::Ended);
+        browser.redraw(cx);
+        let id = browser.window.as_str();
+        let counts = |cx: &mut TestAppContext| {
+            browser.update(cx, |view, _, cx| view.pane_render_counts(cx)[0])
+        };
+        let (mut panes, mut dots, mut frames) = (Vec::new(), 0, 0);
+        let mut last = counts(cx);
+        for _ in 0..16 {
+            motion_clock::advance(tick);
+            cx.executor().advance_clock(tick);
+            cx.simulate_display_frame(browser.handle.into());
+            cx.run_until_parked();
+            let now = counts(cx);
+            if pager::shown_position(id).is_some_and(|at| (at - 1.0).abs() > 0.001) {
+                frames += 1;
+                panes.push(now.0 - last.0);
+                dots += now.1 - last.1;
+            }
+            last = now;
+        }
+        assert!(frames >= 8, "{frames} frames of settling");
+        if layers {
+            let steady = &panes[FRAMES_RECORDING_AFTER_A_SWITCH..];
+            assert!(
+                steady.iter().all(|&drawn| drawn == 0),
+                "sidebar redraws per frame: {panes:?}"
+            );
+            assert!(dots >= frames - 1, "{dots} dot redraws in {frames} frames");
+        } else {
+            let drawn = panes.iter().filter(|&&drawn| drawn > 0).count() as u64;
+            assert!(drawn >= frames - 1, "sidebar redraws per frame: {panes:?}");
+        }
+        for _ in 0..40 {
+            motion_clock::advance(tick);
+            cx.executor().advance_clock(tick);
+            cx.simulate_display_frame(browser.handle.into());
+            cx.run_until_parked();
+        }
+        assert!(!pager::active(id), "the slide ends by itself");
+        assert_eq!(position(&browser), 1.0);
+        assert!(
+            slides(&browser, cx).is_empty(),
+            "and leaves no layer behind"
+        );
+    }
+}
+
+fn frame(browser: &Browser, cx: &mut TestAppContext) -> u64 {
+    let tick = Duration::from_micros(8_333);
+    let drawn = |cx: &mut TestAppContext| {
+        browser.update(cx, |view, _, cx| view.pane_render_counts(cx)[0].0)
+    };
+    let before = drawn(cx);
+    motion_clock::advance(tick);
+    cx.executor().advance_clock(tick);
+    cx.simulate_display_frame(browser.handle.into());
+    cx.run_until_parked();
+    drawn(cx) - before
+}
+
+#[gpui::test]
+fn a_layer_withdrawn_during_a_settle_gives_the_slide_back_to_the_sidebar(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = two_pages_of_tiles(cx, true);
+    swipe(&browser, cx, 0.0, ScrollPhase::Began);
+    for _ in 0..6 {
+        swipe(&browser, cx, -50.0, ScrollPhase::Changed);
+    }
+    swipe(&browser, cx, 0.0, ScrollPhase::Ended);
+    let id = browser.window.as_str();
+    let played: Vec<u64> = (0..5).map(|_| frame(&browser, cx)).collect();
+    assert_eq!(played[FRAMES_RECORDING_AFTER_A_SWITCH..], [0, 0, 0]);
+    browser.visual(cx).withhold_layer_drawables();
+    let resumed: Vec<u64> = (0..8).map(|_| frame(&browser, cx)).collect();
+    assert!(pager::settling(id), "the slide outlasts these frames");
+    assert!(resumed[3..].iter().all(|&drawn| drawn > 0), "{resumed:?}");
+    for _ in 0..40 {
+        frame(&browser, cx);
+    }
+    assert!(!pager::active(id));
+    assert!(slides(&browser, cx).is_empty());
 }

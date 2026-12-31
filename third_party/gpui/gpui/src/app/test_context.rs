@@ -1045,6 +1045,11 @@ impl VisualTestContext {
     }
 
     #[allow(missing_docs)]
+    pub fn withhold_layer_drawables(&mut self) {
+        self.cx.test_window(self.window).withhold_layer_drawables();
+    }
+
+    #[allow(missing_docs)]
     pub fn set_supports_layer_motion(&mut self, supports: bool) {
         self.cx
             .test_window(self.window)
