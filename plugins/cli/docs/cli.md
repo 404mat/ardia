@@ -3796,9 +3796,9 @@ commands in `browse/commands/act.ts` and `batch.ts`) follows the Python act side
   shortcut also carries its command (ardia#2812 row 20): Meta with c, x and v (`copy`, `cut`, `paste`), Meta and Alt
   with the arrows (line and word movement, with `AndModifySelection` under Shift), and with Backspace and Delete (line
   and word deletion); Linux and Windows send only Python's three.
-- `click --touch` (new) taps only when the page itself reports touch (`navigator.maxTouchPoints` above 0 and
-  `ontouchstart` present, so whichever client turned emulation on); otherwise it is a mouse click and the answer says
-  so (ardia#2812 row 1). No other command sends a touch event.
+- `click --touch` taps when the page reports `navigator.maxTouchPoints` above 0. This works immediately after
+  `set device 'iphone 14'`, even if the loaded document lacks `window.ontouchstart`. Otherwise the CLI sends a
+  mouse click and says so (ardia#2812 row 1). No other command sends a touch event.
 - A click, hover, tap or drag first makes one page call in the element's frame (`PREPARE_ACTION` in `browse/act/pointer.ts`):
   whether it is still in the page and disabled, the frame's size, whether it sits outside its frame's view or a
   clipping scroller (then it is scrolled to the middle, instantly), whether it or an ancestor is animating, and the
