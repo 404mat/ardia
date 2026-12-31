@@ -4,7 +4,7 @@ description: "Every ardia command and subcommand with its usage line and every a
 date: "2026-12-31"
 ---
 
-This reference covers Command Line 0.12.2. Run `ardia --version` to check your installed version.
+This reference covers Command Line 0.12.3. Run `ardia --version` to check your installed version.
 
 On Linux, the default config folder is `~/.config/ardia`. Command Line 0.12.1 and older use `~/.config/ardia/config` instead. See [Config and themes](../config.md#the-config-folder).
 
@@ -1174,6 +1174,9 @@ ardia mcp status [--client CLIENT] [--json]
 | `--timeout T` | How long its commands wait by default, such as `30s`. A plain number is milliseconds |
 | `--idle-timeout T` | Forget `browser_repl`'s variables after this long without a call, such as `30m`. A plain number is milliseconds. Without it, they have no time limit |
 | `--socket PATH` | Use a daemon that's already running |
+| `--command PATH` | With `install`, the `ardia` to save in each client's config |
+
+On Windows, `install` saves the full path of `ardia.exe`, because a client given just `ardia` can run an `ardia.exe` from the project you opened. Command Line 0.12.2 saved just `ardia`: `status` marks those entries with ✗, and running `ardia mcp install` again fixes them.
 
 ## ardia notes
 

@@ -57,7 +57,7 @@ Once the command is linked, choose **Copy Prompt** on its Settings page and past
 
 > Use Ardia to read the title of example.com in a temporary tab, then close it.
 
-Expect **Example Domain**. To try the same read-only task from a terminal with Command Line 0.12.2:
+Expect **Example Domain**. To try the same read-only task from a terminal with Command Line 0.12.3:
 
 ```bash
 ardia browse script --close -e "return await withTab('https://example.com', p => p.title())"

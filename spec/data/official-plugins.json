@@ -7,52 +7,52 @@
       "title": "Command Line",
       "blurb": "Drive Ardia from your terminal or an agent.",
       "icon": "terminal.fill",
-      "version": "0.12.2",
-      "release": "https://github.com/ardia-browser/ardia/releases/download/cli-v0.12.2",
+      "version": "0.12.3",
+      "release": "https://github.com/ardia-browser/ardia/releases/download/cli-v0.12.3",
       "artifacts": {
         "macos-arm64": {
-          "file": "cli-plugin-0.12.2-macos-arm64.tar.gz",
-          "sha256": "1f9af5fb7548e45fc082b69756dde9b14b1332284efea46abe2b4cbfea04826e"
+          "file": "cli-plugin-0.12.3-macos-arm64.tar.gz",
+          "sha256": "f469cbd7279e6cdb00e2087c6b8eac52787cbc85739be7274c8321d3d0a55d7f"
         },
         "linux-x64": {
-          "file": "cli-plugin-0.12.2-linux-x64.tar.gz",
-          "sha256": "a10b5d866e204eb8954545b853508dcb14f882b517e39db894b27162b890dadf"
+          "file": "cli-plugin-0.12.3-linux-x64.tar.gz",
+          "sha256": "6a0e096a7f83ec4186e836e85e62a70491689d73d81e036ad85a2b86c91948d3"
         },
         "linux-x64-standalone": {
-          "file": "ardia-cli-0.12.2-linux-x64.tar.gz",
-          "sha256": "3021dd3b6b8cb38f3c734b67d8b51a40c485ec13e59e41b716728d2530763db4"
+          "file": "ardia-cli-0.12.3-linux-x64.tar.gz",
+          "sha256": "a5b58a3abbcc654b53774b8fb9b4f12765aec7ef67ad4739ba9ba4373920ec87"
         },
         "installer": {
           "file": "install.sh",
           "sha256": "e266aa03621f97aa19eb573d102aa122f3e63d9f2796f7500d8eee0c91fde5e5"
         },
         "linux-arm64": {
-          "file": "cli-plugin-0.12.2-linux-arm64.tar.gz",
-          "sha256": "83b8788a98bd56a7af465d1157db20cafcd8fa7d9050a1e9f6acb467aa1c7637"
+          "file": "cli-plugin-0.12.3-linux-arm64.tar.gz",
+          "sha256": "e5fbcaf8b5240b0dca3a4e86e6c299983670c90441fdfc8b3d68aad420370afc"
         },
         "linux-arm64-standalone": {
-          "file": "ardia-cli-0.12.2-linux-arm64.tar.gz",
-          "sha256": "49d92086f990627c3541365621b47dcab53e2f422c9c97999702f77ba51b285e"
+          "file": "ardia-cli-0.12.3-linux-arm64.tar.gz",
+          "sha256": "e045d5c2a1c012a35086d49792488b5fb5c3816225f4a1c1c9901fa6312495c0"
         },
         "macos-arm64-standalone": {
-          "file": "ardia-cli-0.12.2-macos-arm64.tar.gz",
-          "sha256": "92289428755f64a93de40d5319b3b256f875101246123e44b0e0f2bc1d021096"
+          "file": "ardia-cli-0.12.3-macos-arm64.tar.gz",
+          "sha256": "e989e77614629e3582e5ea58546c2c1bd8ac4e7bf65ddfa1dbac8813e53aab82"
         },
         "windows-x64": {
-          "file": "cli-plugin-0.12.2-windows-x64.tar.gz",
-          "sha256": "d19e27011cbf6bd9997b3e3d601eddf7574f832b4c7b5b24510add4303c7d4bf"
+          "file": "cli-plugin-0.12.3-windows-x64.tar.gz",
+          "sha256": "68a4f29e985dd3d413c58106dd38a9e0064720b12bc133a7530cc2c571f71c13"
         },
         "windows-arm64": {
-          "file": "cli-plugin-0.12.2-windows-arm64.tar.gz",
-          "sha256": "34e0f826cdc943baf84f881c884425b348ec1e291d498ca8022b69367c388277"
+          "file": "cli-plugin-0.12.3-windows-arm64.tar.gz",
+          "sha256": "9d940b64f1aa2f35a16e7c1ce57e6b4454393c39ef67a160baa5de4ffc74419a"
         },
         "windows-x64-standalone": {
-          "file": "ardia-cli-0.12.2-windows-x64.tar.gz",
-          "sha256": "383946409d7ed9ba2c9f302b3e3a665b704451f7b87a7a1bcd98cc1e4709be31"
+          "file": "ardia-cli-0.12.3-windows-x64.tar.gz",
+          "sha256": "6702594d4fc64b49562252e16df5de82842382399327df7c11e6ad8e7b1a77d1"
         },
         "windows-arm64-standalone": {
-          "file": "ardia-cli-0.12.2-windows-arm64.tar.gz",
-          "sha256": "8940ba481fca1f6efe3f050ccf5c4b712691b603d1fa5776dea2f434dad67a9c"
+          "file": "ardia-cli-0.12.3-windows-arm64.tar.gz",
+          "sha256": "592b29edb78f2f7a03ab7c1db950bf0c89e912bacec3dbf3e16b05468c609582"
         }
       },
       "preselected": true,
