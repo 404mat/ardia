@@ -265,6 +265,7 @@ std::atomic<bool> gHostInstalled{false};
 bool gRunning = false;
 bool gStarted = false;
 int32_t (*gProfileAcquired)(const char *user_data_dir) = nullptr;
+void (*gPrepareForExit)(void (*ready)(void)) = nullptr;
 void (*gWillShutDown)(bool session_ending) = nullptr;
 void (*gShutdownWillBegin)(bool session_ending) = nullptr;
 NSString *gPageScript = nil;
@@ -1442,6 +1443,16 @@ bool Listening() {
   int32_t (*acquired)(const char *) = gProfileAcquired;
   gProfileAcquired = nullptr;
   return acquired ? acquired(userDataDir.fileSystemRepresentation) : 0;
+}
+
+- (void)enginePrepareForExit:(void (*)(void))ready {
+  auto prepare = gPrepareForExit;
+  gPrepareForExit = nullptr;
+  if (prepare) {
+    prepare(ready);
+  } else {
+    ready();
+  }
 }
 
 - (void)engineShutdownWillBegin:(BOOL)sessionEnding {
@@ -3202,6 +3213,10 @@ extern "C" bool ardia_bridge_supports_native_display_picker(void) {
 
 extern "C" void ardia_bridge_set_profile_acquired(int32_t (*acquired)(const char *user_data_dir)) {
   gProfileAcquired = acquired;
+}
+
+extern "C" void ardia_bridge_set_prepare_for_exit(void (*prepare)(void (*ready)(void))) {
+  gPrepareForExit = prepare;
 }
 
 extern "C" void ardia_bridge_set_shutdown_will_begin(void (*shutdown_will_begin)(bool session_ending)) {
