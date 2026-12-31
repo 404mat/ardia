@@ -18,7 +18,7 @@ test("all workflow dependencies, local calls and pinned external actions resolve
     if (name === "agent-check") {
       assert.doesNotMatch(text, /^\s*#|\b(?:packages|apps\/(?:browser|iphone|cli)|\.agents\/skills)\//im, name);
     } else {
-      assert.doesNotMatch(text.replaceAll("--exclude 'gpui*'", ""), /^\s*#|\b(?:packages|apps\/(?:browser|iphone|cli)|\.agents\/skills|crates\/ardia-[\w-]+)\/|\bgpui\b/im, name);
+      assert.doesNotMatch(text.replaceAll("--exclude 'gpui*'", "").replaceAll("--gpui-windows-checks", ""), /^\s*#|\b(?:packages|apps\/(?:browser|iphone|cli)|\.agents\/skills|crates\/ardia-[\w-]+)\/|\bgpui\b/im, name);
     }
     for (const [id, job] of Object.entries(jobs)) {
       for (const need of normalize(job.needs)) assert.ok(jobs[need] && need !== id, name + "/" + id);
@@ -239,6 +239,22 @@ test("a single workspace lock determines the Cargo cache on each runner", () => 
   assert.equal(rust.env.ARDIA_REQUIRE_IMPORT_CROSSCHECK, "rust");
 });
 
+test("each Windows build saves its own Cargo cache without compressing it twice", () => {
+  const { steps } = workflows["_os-windows"].jobs.build;
+  const restore = steps.find((step) => step.uses === "./.github/actions/rust-env");
+  assert.ok(restore.with.cache_prefix.endsWith("-${{ matrix.cpu }}"), "x64 and arm64 share a runner type, so one key would keep only the first save");
+  const saves = steps.findIndex((step) => step.uses === "./.github/actions/rust-cache-save");
+  const wrapper = steps[saves - 1];
+  assert.equal(wrapper.if, steps[saves].if + " && steps.rust.outputs.save == 'true'");
+  assert.ok(wrapper.run.includes('echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"'));
+  assert.ok(existsSync(path(".github/actions/rust-cache-save/windows/zstd")));
+  assert.ok(wrapper.run.includes("if [[ -d target/debug/incremental ]]; then python -I scripts/ci/test-runner.py stage-windows-incremental debug; fi"), "a release builds no tests, so it must keep the restored state");
+  const tests = steps.find((step) => step.name === "Native tests");
+  assert.equal(tests.env.CARGO_INCREMENTAL, "1");
+  assert.ok(tests.run.indexOf("mv target/windows-incremental target/debug/incremental") < tests.run.indexOf("test-runner.py windows"));
+  assert.ok(tests.run.includes("mv target/windows-incremental target/debug/incremental"));
+});
+
 test("macOS CI warms a separate Cargo cache on main after both AppKit checks pass", () => {
   const { build, test: { steps } } = workflows["_os-macos"].jobs;
   const rustEnv = (step) => step.uses === "./.github/actions/rust-env";
@@ -265,7 +281,7 @@ test("macOS CI warms a separate Cargo cache on main after both AppKit checks pas
   assert.equal(dailySave.if, "github.ref == 'refs/heads/main' && !inputs.dry_run");
 });
 
-test("desktop CI lints first-party crates without vendored GPUI, and Linux runs the portable tests macOS leaves out", () => {
+test("desktop CI lints first-party crates without vendored GPUI, Linux runs the portable tests, and macOS and Windows run their native ones", () => {
   const clippyScope = "--locked --workspace --exclude 'gpui*'";
   for (const [name, steps] of [
     ["linux", readYaml("../actions/checks/action.yml").runs.steps],
@@ -288,7 +304,19 @@ test("desktop CI lints first-party crates without vendored GPUI, and Linux runs 
       assert.ok(commands.some((command) => command.endsWith("cargo test --locked -p ui --lib --test integration --test scale")), name);
       assert.ok(commands.some((command) => command.includes("FONTCONFIG_FILE=") && command.endsWith("cargo test --locked -p ui --test shots")), name);
     } else {
-      assert.ok(commands.some((command) => command.endsWith("cargo test --locked --workspace")), name);
+      assert.ok(!commands.some((command) => command.includes("cargo test")), "Linux already runs the portable tests (#20068)");
+      const [scope, tests] = ["Select Windows test crates", "Native tests"].map((name) => steps.find((step) => step.name === name));
+      for (const step of [scope, tests]) assert.equal(step.if, "inputs.mode == 'ci' && matrix.cpu == 'x64'");
+      assert.equal(scope.run, "python -I scripts/ci/plan.py --full");
+      assert.equal(tests.env.CRATES, "${{ steps." + scope.id + ".outputs.windows_test_crates_csv }}");
+      assert.equal(tests.env.UNIFY_CRATES, "${{ steps." + scope.id + ".outputs.windows_unify_crates_csv }}");
+      assert.deepEqual(tests.run.split("\n").slice(-2), [
+        'python -I scripts/ci/test-runner.py windows "$REPORT" --in-place --harnesses focused --gpui-windows-checks --crates "$CRATES" --unify-crates "$UNIFY_CRATES"',
+        'python -I scripts/ci/test-runner.py verify-windows "$REPORT"',
+      ]);
+      const app = steps.find((step) => step.name === "Build Windows application");
+      assert.equal(app.if, undefined);
+      assert.ok(app.run.includes('cargo build --locked --release -p app-host --target "$TARGET"'));
     }
   }
 });
