@@ -1186,7 +1186,7 @@ function vouchGateJob(job) {
   return (job.steps || []).some((step) => String((step.with && step.with.script) || "").includes("vouch.gate("));
 }
 
-function simulateRun(doc, { fork, action, vars, gateRun, labels = [] }) {
+function simulateRun(doc, { fork, action, vars, gateRun, labels = [], changes }) {
   const pullRequest = {
     number: 4242,
     changed_files: 12,
@@ -1196,7 +1196,7 @@ function simulateRun(doc, { fork, action, vars, gateRun, labels = [] }) {
     labels: labels.map((name) => ({ name })),
   };
   const event = { action, pull_request: pullRequest, repository: { full_name: REPOSITORY, default_branch: "main" } };
-  if (action === "edited") event.changes = vars.baseChanged ? { base: { ref: { from: "release" } } } : { title: { from: "old" } };
+  if (action === "edited") event.changes = changes ?? (vars.baseChanged ? { base: { ref: { from: "release" } } } : { title: { from: "old" } });
   const github = { event_name: "pull_request", event, repository: REPOSITORY, ref: "refs/pull/4242/merge", head_ref: "patch-1", base_ref: "main", actor: pullRequest.user.login };
   const jobs = doc.jobs || {};
   const results = new Map();
@@ -1252,6 +1252,24 @@ test("an unvouched author's fork pull request runs no job in any pull_request wo
         const building = [[], ["land"]].flatMap((labels) => simulateRun(doc, { fork: true, action, vars, gateRun: false, labels })).filter((id) => !decisionJob(doc.jobs[id]));
         assert.deepEqual(building, [], `${file} runs ${building.join(", ")} for an unvouched fork pull request (${action}, vars ${JSON.stringify(vars.values)})`);
       }
+    }
+  }
+});
+
+test("Engine CI starts no jobs for title or body edits, even on an approved fork with builds enabled", () => {
+  const { doc } = pullRequestWorkflows().find(({ file }) => file === "engine.yml");
+  for (const fork of [false, true]) {
+    for (const enabled of ["false", "true"]) {
+      const vars = { values: { ENGINE_CI_ENABLED: enabled, ENGINE_MAIN_PUBLISH: "true" } };
+      const edit = (changes) => simulateRun(doc, { fork, action: "edited", vars, gateRun: true, changes });
+      const title = { from: "old title" };
+      const body = { from: "old body" };
+      for (const changes of [{ title }, { body }, { title, body }]) {
+        assert.deepEqual(edit(changes), [], JSON.stringify({ fork, enabled, changes }));
+      }
+      const retargeted = edit({ body, base: { ref: { from: "release" } } });
+      assert.ok(retargeted.includes("checks"));
+      assert.equal(retargeted.includes("plan"), enabled === "true");
     }
   }
 });

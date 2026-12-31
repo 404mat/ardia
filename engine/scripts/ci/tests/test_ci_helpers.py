@@ -1778,9 +1778,7 @@ esac
 
     def test_main_packages_only_windows_and_forwards_recovered_rows(self):
         import plan
-        import paths_check
         path = CI.parents[2] / ".github/workflows/engine.yml"
-        self.assertFalse(paths_check.covered("engine/windows/prebuilt.json", paths_check.workflow_patterns(path)))
         workflow = path.read_text()
         self.assertIn("  tables:\n    needs:\n      - plan\n      - main-tree\n      - main-mac\n", workflow)
         for job, platforms in (("main-tree", plan.TREE_PLATFORMS), ("main-mac", plan.MAC_RUNNER_PLATFORMS)):
@@ -1935,6 +1933,22 @@ echo "overlay=fb-overlay"
 
     def test_the_path_filter_covers_every_key_input(self):
         run(CI / "paths_check.py")
+
+    def test_engine_ci_ignores_prebuilt_outputs(self):
+        import paths_check
+        import plan
+        patterns = paths_check.workflow_patterns(CI.parents[2] / ".github/workflows/engine.yml")
+        for output in [*plan.TABLES.values(), "engine/prebuilt/new/table.tsv", "engine/windows/prebuilt.json"]:
+            with self.subTest(output=output):
+                self.assertFalse(paths_check.covered(output, patterns))
+
+    def test_the_path_filter_cannot_exclude_a_key_input_inside_a_watched_tree(self):
+        source = "engine/core/src/ardia/core/public/ArdiaCore.h"
+        workflow = (CI.parents[2] / ".github/workflows/engine.yml").read_text()
+        broken = write(self.tmp / "engine.yml", workflow.replace('"engine/**"', f'"engine/**"\n      - "!{source}"'))
+        result = run(CI / "paths_check.py", "--workflow", broken, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(source, result.stderr)
 
     def test_the_windows_sync_watches_patch_targets(self):
         out = run(CI / "sync_tree_win.py", "--src", "/nonexistent", "--build-root", "/nonexistent", "--dry-run").stdout.split()

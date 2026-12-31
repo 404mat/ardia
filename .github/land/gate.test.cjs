@@ -2759,6 +2759,60 @@ test("a PR with more than 100 review threads paginates remaining pages before de
   assert.equal(writes(countChanged)[0].params.status, "in_progress");
 });
 
+test("an empty Engine CI cancellation displaced by a skipped edit preserves the successful PR run", () => {
+  const opened = { id: 143448390497, app: "github-actions", workflow: "Engine CI", event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SUCCESS" };
+  const cancelled = { ...opened, id: 143448406802, conclusion: "CANCELLED" };
+  const skipped = { ...opened, id: 143448415590, conclusion: "SKIPPED" };
+  const checks = (suite) => run(suite.workflow, "checks", { suiteId: suite.id, event: suite.event, conclusion: suite.conclusion });
+  const contexts = [...green(), checks(opened), checks(skipped)];
+  for (const suites of [
+    [opened, cancelled, skipped], [opened, skipped, cancelled], [cancelled, opened, skipped],
+    [cancelled, skipped, opened], [skipped, opened, cancelled], [skipped, cancelled, opened],
+    [opened, cancelled, { ...cancelled, id: cancelled.id + 1 }, skipped],
+  ]) {
+    assert.deepEqual(evalGate({ contexts, suites }), { state: "success", reasons: [] });
+  }
+
+  const blocked = (suites, jobs = contexts) => assert.equal(evalGate({ contexts: jobs, suites }).state, "failure", JSON.stringify(suites));
+  blocked([cancelled, skipped], [...green(), checks(skipped)]);
+  blocked([opened, cancelled], [...green(), checks(opened)]);
+  blocked([opened, cancelled, skipped], [...green(), checks(skipped)]);
+  blocked([opened, cancelled, skipped], [...green(), { ...checks(opened), conclusion: "SKIPPED" }, checks(skipped)]);
+  blocked([opened, cancelled, skipped], [...contexts, checks(cancelled)]);
+  blocked([opened, cancelled, { ...cancelled, id: cancelled.id + 1 }, skipped], [...contexts, { ...checks(cancelled), conclusion: "SUCCESS" }]);
+  blocked([opened, cancelled, skipped], [...contexts, { ...checks(skipped), name: "series", conclusion: "FAILURE" }]);
+  blocked([opened, cancelled, { ...skipped, event: "push" }]);
+  blocked([opened, cancelled, { ...skipped, workflow: "CI" }]);
+  blocked([opened, { ...cancelled, id: skipped.id + 1 }, skipped]);
+  blocked([opened, { ...cancelled, id: cancelled.id - 1, conclusion: "STARTUP_FAILURE" }, cancelled, skipped]);
+  for (const missing of [{ complete: false }, { suitesComplete: false }]) {
+    assert.notEqual(evalGate({ contexts, suites: [opened, cancelled, skipped], ...missing }).state, "success");
+  }
+  for (const conclusion of ["STARTUP_FAILURE", "FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STALE"]) {
+    blocked([opened, { ...cancelled, conclusion }, skipped]);
+  }
+  for (const [workflow, event] of [["Vouch", "pull_request_target"], ["CI", "pull_request"], ["Engine CI", "workflow_dispatch"]]) {
+    const suites = [opened, cancelled, skipped].map((suite) => ({ ...suite, workflow, event }));
+    blocked(suites, [...green(), checks(suites[0]), checks(suites[2])]);
+  }
+});
+
+test("a draft Engine CI run that skipped planning cannot cover a cancelled ready-for-review run", () => {
+  const draft = { id: 10, app: "github-actions", workflow: "Engine CI", event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SUCCESS" };
+  const ready = { ...draft, id: 20, conclusion: "CANCELLED" };
+  const edit = { ...draft, id: 30, conclusion: "SKIPPED" };
+  const job = (name, conclusion, suiteId = draft.id) => run(draft.workflow, name, { suiteId, conclusion });
+  const verdict = (gate, plan) => evalGate({
+    suites: [draft, ready, edit],
+    contexts: [...green(), job("checks", "SUCCESS"), job("gate", gate), ...plan, job("checks", "SKIPPED", edit.id)],
+  });
+  for (const plan of [[job("plan", "SKIPPED")], [], [job("plan", "SUCCESS", 5)]]) {
+    assert.match(verdict("SUCCESS", plan).reasons.join("\n"), /Engine CI \(no jobs ran\)/);
+  }
+  assert.equal(verdict("SUCCESS", [job("plan", "SUCCESS")]).state, "success");
+  assert.equal(verdict("SKIPPED", [job("plan", "SKIPPED")]).state, "success");
+});
+
 test("an all-skipped labeled run never hides an earlier failed, running, or draft suite of the same pull_request workflow", () => {
   const skippedSuite = (id, workflow) => ({ id, app: "github-actions", workflow, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SKIPPED" });
   const skippedJobs = (suiteId, workflow) => [

@@ -331,6 +331,15 @@ function skippedSuites(contexts, suites = []) {
   );
 }
 
+function displacedEngineEdit(suite, previous, contexts, suites, skipped) {
+  if (suite.workflow !== "Engine CI" || suite.event !== "pull_request" || suite.status !== "COMPLETED" || suite.conclusion !== "CANCELLED") return false;
+  if (previous?.status !== "COMPLETED" || previous.conclusion !== "SUCCESS") return false;
+  if (contexts.some((job) => job?.suiteId === suite.id)) return false;
+  if (!suites.some((later) => later.id > suite.id && skipped.has(later.id) && runKey(later) === runKey(suite))) return false;
+  const passed = (name) => contexts.some((job) => job?.suiteId === previous.id && job.name === name && job.status === "COMPLETED" && job.conclusion === "SUCCESS");
+  return passed("checks") && (!passed("gate") || passed("plan"));
+}
+
 function withoutIgnoredSkips(contexts, suites = []) {
   const skipped = skippedSuites(contexts, suites);
   if (!skipped.size) return contexts;
@@ -1270,9 +1279,10 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   }
   const actionSuites = allActionSuites.filter((suite) => !skipped.has(suite.id) || !activeSuiteKeys.has(runKey(suite)));
   const newestSuites = new Map();
-  for (const suite of actionSuites) {
-    const key = `${suite.workflow}\u0000${suite.event}`;
-    if (!newestSuites.has(key) || suite.id > newestSuites.get(key).id) newestSuites.set(key, suite);
+  for (const suite of actionSuites.sort((a, b) => a.id - b.id)) {
+    const key = runKey(suite);
+    if (complete && suitesComplete && displacedEngineEdit(suite, newestSuites.get(key), contexts, allActionSuites, skipped)) continue;
+    newestSuites.set(key, suite);
   }
   const unfinished = [...newestSuites.values()].filter((suite) => suite.status !== "COMPLETED");
   for (const suite of newestSuites.values()) {

@@ -52,15 +52,11 @@ def main():
         out = subprocess.run([str(ROOT / "engine/engine-key.sh"), "--platform", platform, "--paths"],
                              capture_output=True, text=True, check=True, cwd=ROOT).stdout
         specs = out.splitlines()
-        if platform == "win":
-            pin = "engine/windows/prebuilt.json"
-            if not covered(pin, patterns) and f":(exclude){pin}" not in specs:
-                missing.add(pin)
-        for spec in specs:
-            if not spec or spec.startswith(":("):
-                continue
-            if not covered(spec, patterns):
-                missing.add(spec)
+        files = subprocess.run(["git", "ls-files", "-z", "--", *specs], capture_output=True,
+                               check=True, cwd=ROOT).stdout.decode("utf-8", "surrogateescape")
+        inputs = {spec for spec in specs if spec and not spec.startswith(":(")}
+        inputs.update(files.split("\0")[:-1])
+        missing.update(path for path in inputs if not covered(path, patterns))
     if missing:
         sys.exit("paths_check: Engine CI's path filter misses engine-key inputs:\n  " + "\n  ".join(sorted(missing)))
     print(f"paths_check: {len(patterns)} patterns cover every engine-key input")

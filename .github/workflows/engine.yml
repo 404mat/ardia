@@ -12,6 +12,7 @@ on:
       - ready_for_review
     paths: &engine
       - "engine/**"
+      - "!engine/prebuilt/**"
       - "!engine/windows/prebuilt.json"
       - "crates/engine*/**"
       - "crates/app/assets/offline-game/**"
@@ -1156,5 +1157,5 @@ jobs:
           git diff engine/scripts/series-bases.tsv
 
 concurrency:
-  group: engine-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: engine-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base) && github.ref || github.run_id }}
   cancel-in-progress: false
