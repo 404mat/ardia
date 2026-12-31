@@ -837,7 +837,7 @@ python3 scripts/build/linux/package.py \
   `~/.cache/ardia-appimage`. It carries no setuid helper and needs user namespaces. Where they're restricted
   (Ubuntu 24.04 and later) it refuses to start. Its `share/polkit-1/actions/dev.ardia.linux.policy` contains only
   the reauthentication action. The AppImage never installs it. On polkit 126 or later an administrator can
-  [install it under `/etc`](../../../apps/docs/docs/linux.mdx#use-polkit-for-appimage-password-prompts) when
+  [install it under `/etc`](../../../apps/docs/docs/linux.md#use-polkit-for-appimage-password-prompts) when
   the login-password fallback is unavailable.
 
 That makes a dev package. A release adds `--version <version>` and `--cli <ardia-cli-<version>-linux-x64.tar.gz>`, the

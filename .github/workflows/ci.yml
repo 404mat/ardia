@@ -190,23 +190,27 @@ jobs:
       - env:
           APP: ${{ matrix.app }}
         run: |-
-          cd "apps/$APP"
-          if [[ -f package-lock.json ]]; then
-            npm ci
-            npm run --if-present check
-            npm run --if-present typecheck
-            npm run --if-present test
-            npm run --if-present build
+          if [[ -f "apps/$APP/bloody.json" ]]; then
+            "infra/$APP/deploy.sh" build
           else
-            install_args=(--frozen-lockfile)
-            if [[ ! -f pnpm-workspace.yaml ]]; then
-              install_args+=(--ignore-workspace)
+            cd "apps/$APP"
+            if [[ -f package-lock.json ]]; then
+              npm ci
+              npm run --if-present check
+              npm run --if-present typecheck
+              npm run --if-present test
+              npm run --if-present build
+            else
+              install_args=(--frozen-lockfile)
+              if [[ ! -f pnpm-workspace.yaml ]]; then
+                install_args+=(--ignore-workspace)
+              fi
+              pnpm install "${install_args[@]}"
+              pnpm --if-present check
+              pnpm --if-present typecheck
+              pnpm --if-present test
+              pnpm --if-present build
             fi
-            pnpm install "${install_args[@]}"
-            pnpm --if-present check
-            pnpm --if-present typecheck
-            pnpm --if-present test
-            pnpm --if-present build
           fi
 
   cli:

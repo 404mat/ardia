@@ -99,7 +99,7 @@ test("guide links resolve to published Ardia docs sources", () => {
     if (docsHref === undefined) continue;
     assert.ok(docsHref.startsWith(prefix), slug);
     const path = docsHref.slice(prefix.length).split("#")[0];
-    assert.ok(existsSync(new URL(`${path}.mdx`, docs)) || existsSync(new URL(`${path}/index.mdx`, docs)), slug);
+    assert.ok(existsSync(new URL(`${path}.md`, docs)) || existsSync(new URL(`${path}/index.md`, docs)), slug);
   }
 });
 
