@@ -46,6 +46,15 @@ data class SystemSnapshot(
 
     val hasMacTabs: Boolean get() = macTabs.any { it.tabs.isNotEmpty() }
 
+    fun keepingIcons(previous: SystemSnapshot, isSaved: (String) -> Boolean): SystemSnapshot {
+        val earlier = previous.macTabs.flatMap { it.tabs }.associate { it.url to it.favicon }
+        fun icon(tab: SystemTab): String? {
+            val name = tab.favicon ?: return null
+            return if (isSaved(name)) name else earlier[tab.url]?.takeIf(isSaved) ?: name
+        }
+        return copy(macTabs = macTabs.map { group -> group.copy(tabs = group.tabs.map { it.copy(favicon = icon(it)) }) })
+    }
+
     fun toJson(): String = JSONObject().apply {
         put("version", version)
         put("isSyncEnabled", isSyncEnabled)

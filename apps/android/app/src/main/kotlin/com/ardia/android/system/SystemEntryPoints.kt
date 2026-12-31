@@ -2,18 +2,23 @@ package com.ardia.android.system
 
 import android.content.Context
 import android.content.res.Configuration
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.ardia.android.core.CoreStore
 import com.ardia.android.sync.AndroidSync
 import com.ardia.android.sync.PendingSends
 import com.ardia.mobile.SettingKey
 import com.ardia.mobile.SettingValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 object SystemEntryPoints {
@@ -23,6 +28,10 @@ object SystemEntryPoints {
         val app = context.applicationContext
         lastNight = app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         val exporter = SystemSnapshotExporter(app, SystemStore.shared(app))
+        val returns = MutableStateFlow(0)
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) = returns.update { it + 1 }
+        })
         scope.launch {
             sync.loaded.first { it }
             combine(
@@ -34,6 +43,7 @@ object SystemEntryPoints {
             }
                 .filterNotNull()
                 .distinctUntilChanged()
+                .combine(returns) { snapshot, _ -> snapshot }
                 .collectLatest(exporter::export)
         }
         scope.launch { PendingSends.keepResuming(app, sync) }

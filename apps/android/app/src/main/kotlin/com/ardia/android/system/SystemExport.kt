@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import com.ardia.android.sync.SyncState
 import com.ardia.browser.BrowserUrl
+import com.ardia.design.FaviconAnswer
 import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
 import com.ardia.design.ProfileLook
@@ -68,10 +69,19 @@ object SystemSnapshots {
     }
 }
 
-class SystemSnapshotExporter(private val context: Context, private val store: SystemStore) {
+class SystemSnapshotExporter(
+    private val store: SystemStore,
+    private val refreshMacTabs: suspend () -> Unit,
+    private val refreshSearch: suspend () -> Unit,
+    private val fetchIcon: suspend (String) -> FaviconAnswer = { FaviconFetcher.png(it, FAVICON_SIDE) },
+) {
+    constructor(context: Context, store: SystemStore) : this(store, { ArdiaWidgets.refreshMacTabs(context) }, { ArdiaWidgets.refreshSearch(context) })
+
     private var last: SystemSnapshot? = null
     private var publishedLook: ProfileLook? = null
-    private val failedSources = HashSet<String>()
+    private var widgetIsBehind = true
+    private val sourcesWithoutIcon = HashSet<String>()
+    private val attempts = HashMap<String, Int>()
 
     suspend fun export(snapshot: SystemSnapshot) {
         val previous = last ?: withContext(Dispatchers.IO) { store.loadSnapshot() }
@@ -79,35 +89,48 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
             last = previous
             publishedLook = previous.look
         }
-        val changed = snapshot != previous
-        if (!changed && snapshot.look == publishedLook) return
-        if (changed) {
-            val saved = withContext(Dispatchers.IO) { store.save(snapshot) }
-            if (!saved) return
-            last = snapshot
-            ArdiaWidgets.refreshMacTabs(context)
-        }
+        if (!publish(snapshot, previous)) return
         if (snapshot.look != publishedLook) {
-            ArdiaWidgets.refreshSearch(context)
+            refreshSearch()
             publishedLook = snapshot.look
         }
-        if (changed && fetchFavicons(snapshot) > 0) ArdiaWidgets.refreshMacTabs(context)
+        fetchFavicons(snapshot)
+        publish(snapshot, checkNotNull(last))
     }
 
-    private suspend fun fetchFavicons(snapshot: SystemSnapshot): Int = withContext(Dispatchers.IO) {
+    private suspend fun publish(snapshot: SystemSnapshot, previous: SystemSnapshot): Boolean {
+        val saved = withContext(Dispatchers.IO) { save(snapshot.keepingIcons(previous, store::hasFavicon), previous) }
+        if (saved && widgetIsBehind) {
+            refreshMacTabs()
+            widgetIsBehind = false
+        }
+        return saved
+    }
+
+    private fun save(shown: SystemSnapshot, previous: SystemSnapshot): Boolean {
+        if (shown == previous) return true
+        if (!store.save(shown)) return false
+        last = shown
+        widgetIsBehind = true
+        return true
+    }
+
+    private suspend fun fetchFavicons(snapshot: SystemSnapshot) = withContext(Dispatchers.IO) {
         val sources = LinkedHashMap<String, String>()
         for (tab in snapshot.macTabs.flatMap { it.tabs }) {
             val source = sharedAppIcon(tab.url) ?: tab.host ?: continue
             val name = tab.favicon ?: continue
-            if (store.hasFavicon(name) || source in failedSources || source in sources) continue
+            if (store.hasFavicon(name) || source in sourcesWithoutIcon || source in sources) continue
             sources[source] = name
         }
-        var saved = 0
-        for ((source, name) in sources.entries.take(FAVICON_BUDGET)) {
-            val png = FaviconFetcher.png(source, FAVICON_SIDE)
-            if (png != null && store.saveFavicon(png, name)) saved++ else failedSources.add(source)
+        for ((source, name) in sources.entries.sortedBy { attempts[it.key] ?: 0 }.take(FAVICON_BUDGET)) {
+            attempts.merge(source, 1, Int::plus)
+            when (val answer = fetchIcon(source)) {
+                is FaviconAnswer.Found -> if (store.saveFavicon(answer.bytes, name)) widgetIsBehind = true
+                FaviconAnswer.Gone -> sourcesWithoutIcon.add(source)
+                FaviconAnswer.Unreachable -> Unit
+            }
         }
-        saved
     }
 
     companion object {
@@ -119,14 +142,21 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
 object FaviconFetcher {
     private val fetcher = HttpFaviconFetcher()
 
-    suspend fun png(source: String, side: Int): ByteArray? {
+    suspend fun png(source: String, side: Int): FaviconAnswer = firstIcon(source, fetcher::answer) { bytes ->
+        FaviconPixels.decode(bytes, side)?.let { render(it, side) }
+    }
+
+    internal suspend fun firstIcon(source: String, answer: suspend (String) -> FaviconAnswer, picture: (ByteArray) -> ByteArray?): FaviconAnswer {
         val addresses = if ("://" in source) listOf(source) else listOf("https://$source/apple-touch-icon.png", "https://$source/favicon.ico")
+        var failure: FaviconAnswer = FaviconAnswer.Gone
         for (address in addresses) {
-            val bytes = fetcher.fetch(address) ?: continue
-            val bitmap = FaviconPixels.decode(bytes, side) ?: continue
-            return render(bitmap, side)
+            when (val found = answer(address)) {
+                is FaviconAnswer.Found -> picture(found.bytes)?.let { return FaviconAnswer.Found(it) }
+                FaviconAnswer.Gone -> Unit
+                FaviconAnswer.Unreachable -> failure = FaviconAnswer.Unreachable
+            }
         }
-        return null
+        return failure
     }
 
     private fun render(bitmap: Bitmap, side: Int): ByteArray {
