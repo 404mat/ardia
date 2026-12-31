@@ -2346,6 +2346,19 @@
       "detected": false
     },
     {
+      "id": "other-app-focus:linux-x11",
+      "source": "other-app",
+      "guard": "Only a normal window that advertised WM_TAKE_FOCUS under Openbox accepts a 32-bit WM_PROTOCOLS focus offer addressed to that window. The X server applies the supplied timestamp. An unmapped window, a failed focus query or focus already inside the window leaves the keyboard where it is.",
+      "checks": [
+        "third_party/gpui/gpui_linux/src/fast/x11_focus.rs#fn openbox",
+        "third_party/gpui/gpui_linux/src/fast/x11_focus.rs#only_a_mapped_window_without_the_keys_accepts_a_focus_offer",
+        "third_party/gpui/gpui_linux/src/linux/x11/client.rs#atom == atoms.WM_TAKE_FOCUS",
+        "third_party/gpui/gpui_linux/src/linux/x11/native_views.rs#fn take_focus",
+        "third_party/gpui/gpui_platform/tests/attached_linux.rs#openbox_refocusing_a_window_never_blurs_its_page"
+      ],
+      "detected": false
+    },
+    {
       "id": "other-app-input-method:linux-x11",
       "source": "other-app",
       "guard": "Text an X11 input method sends over XIM: XimConnection rewrites only a GetProperty reply that holds an XIM_COMMIT with text or an XIM_PREEDIT_DRAW, and only the text in it. Every length in the message is checked against the bytes that came, so a message that is cut short, doesn't parse, or would outgrow its 16-bit text length is passed on unchanged. The text only gets escape sequences that name the character set it already had, and is never run or opened: it goes to the focused field like typed text",

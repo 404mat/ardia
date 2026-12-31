@@ -1722,6 +1722,16 @@ impl X11NativeViews {
         }
     }
 
+    pub(crate) fn take_focus(&self, time: xproto::Timestamp) {
+        if crate::fast::x11_focus::needs_focus(
+            self.window,
+            self.window_mapped.get(),
+            &self.input_focus_ancestors(),
+        ) {
+            self.move_focus(self.window, time);
+        }
+    }
+
     pub(crate) fn move_keys_off_window(&self, time: xproto::Timestamp) {
         let leaves_keys = self.leaves_keys_to_pointer.get() && self.focused.get().is_none();
         if leaves_keys || !self.has_views() {
