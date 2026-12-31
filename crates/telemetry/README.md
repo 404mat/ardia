@@ -18,6 +18,10 @@ The schema describes names. It grants no permission to capture data. Keep existi
 
 Use literal map lookups in SQL. The checker recognizes `properties`, `LogAttributes`, the shared stats placeholder, map helpers and JSON extraction. Simple event filters narrow the allowed keys. Mixed or unscoped statements use the union of declared keys. Unresolved dynamic lookups fail. When changing emitter construction or SQL syntax, update the corresponding extractor and add a negative fixture. For example, the main frame time is `perf_gpui.frame_main_frame_p95_ms`. The first `frame` names the family and the second names its metric.
 
+## Memory samples
+
+`perf_memory` goes out 10 minutes after launch and then hourly, as Settings' What's Sent says. Release comparisons read its quantiles, so a different schedule would shift them with no change in the app. macOS files IOSurface memory under `ledger_purgeable_nonvolatile`, and `ledger_tag_graphics_footprint` alone reads 0 for it, so `browser_graphics_mb` adds both (#20130).
+
 ## Local flight recorder
 
 The desktop control socket's `profile` result includes `flight` and, when a stall is available, `before_stall`. Every locally recorded stall wakes the reporter, including stalls below the upload threshold and those beyond the upload cap. The reporter retains the latest observed stall's tail so subsequent frames can reuse the ring. The iPhone and Android Rust core exposes `recent_flight_events()` for actions, navigation and memory trim signals. These are in-memory diagnostics. No new fields are uploaded, written to disk or recovered from a previous process.

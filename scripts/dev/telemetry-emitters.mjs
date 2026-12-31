@@ -108,7 +108,7 @@ export function emittedKeys(read) {
     [required(events, /capture_for\("(perf_launch)"/)]: launchFields,
     [wire(report, "PERF_EVENT")]: [...gpui(profile, report), ...literals(body(events, "interface_style"))],
     [required(memory, /capture_for\("(perf_memory)"/)]: [
-      ...literals(body(memory, "memory_fields"), body(memory, "memory_event_props"), work, body(app("telemetry_events/process_cpu"), "process_cpu_fields")),
+      ...literals(body(memory, "memory_fields"), body(memory, "memory_event_props"), body(memory, "tab_fields"), body(app("telemetry_events/process_tree"), "process_fields"), work, body(app("telemetry_events/process_cpu"), "process_cpu_fields")),
       ...strings(required(body(memory, "take_hangs"), /for field in \[([^\]]+)\]/)),
     ],
     [wire(report, "OMNIBOX_EVENT")]: [...literals(body(report, "omnibox_event")), ...array(suggest, "SUGGEST_FIELDS"), ...literals(body(suggest, "take_search_suggests"))],

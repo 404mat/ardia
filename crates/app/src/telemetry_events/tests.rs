@@ -1,7 +1,9 @@
 use super::engine::close_hang;
-use super::memory::{memory_event_props, take_hangs};
+use super::memory::{memory_event_props, tab_fields, take_hangs};
 use super::*;
 use ::telemetry::{ClientSession, PreviousSession};
+use state::model::{PageKind, TabPin};
+use state::tabs::Tab;
 
 #[test]
 fn launch_waits_only_for_marks_or_one_deadline_and_hidden_settles_immediately() {
@@ -352,6 +354,9 @@ fn memory_uses_the_largest_footprint_per_pid_and_keeps_unidentified_tasks_separa
     let props = memory_fields(&tasks).expect("memory");
     assert_eq!(props["total_mb"], 25);
     assert_eq!(props["renderer_processes"], 2);
+    assert_eq!(props["renderer_mb"], 10);
+    assert_eq!(props["renderer_max_mb"], 8);
+    assert_eq!(props["network_mb"], Value::Null);
     assert_eq!(props["gpu_mb"], 5);
     assert_eq!(props["browser_mb"], 6);
     assert_eq!(tasks.len(), 6);
@@ -371,10 +376,63 @@ fn perf_memory_carries_the_seconds_the_stop_button_breathed_since_the_last_one()
     let breathing = ui::content::stop_breathing::Breathing::began();
     std::thread::sleep(Duration::from_millis(1_600));
     drop(breathing);
-    let props = memory_event_props(&tasks, 1, on.as_ref()).expect("memory");
+    let props = memory_event_props(&tasks, Map::new(), on.as_ref()).expect("memory");
     assert_eq!(props["stop_breathing_s"], 2);
-    let props = memory_event_props(&tasks, 1, on.as_ref()).expect("memory");
+    let props = memory_event_props(&tasks, Map::new(), on.as_ref()).expect("memory");
     assert_eq!(props["stop_breathing_s"], 0);
+}
+
+#[test]
+fn a_memory_sample_is_numbers_and_fixed_words_whatever_the_pages_are_called() {
+    let _client = crate::telemetry::test_client::start(true);
+    let on = ::telemetry::consent_now();
+    let secret = "https://bank.example/Users/me/Network Service";
+    let row = |kind: &str, id: i64, title: &str| json!({"type": kind, "title": title, "memory": 9.0 * 1_048_576.0, "cpu": 1.0, "pid": id, "id": id});
+    let tasks = tasks_of(&json!([
+        row("browser", 1, secret),
+        row("renderer", 2, secret),
+        row("utility", 3, "Utility: Network Service"),
+        row("utility", 4, secret.trim_end_matches("Network Service")),
+        row(secret, 5, secret),
+    ]));
+    let mut state = BrowserState::default();
+    for (id, page, pinned) in [
+        ("a", PageKind::Loaded, true),
+        ("b", PageKind::Asleep, true),
+        ("c", PageKind::Asleep, false),
+        ("d", PageKind::Idle, false),
+    ] {
+        let mut tab = Tab::new(id.into(), "w".into(), "p".into(), secret, 0);
+        tab.title = secret.into();
+        tab.page.kind = page;
+        tab.pin = pinned.then_some(TabPin::Row);
+        Arc::make_mut(&mut state.tabs).insert(id.into(), Arc::new(tab));
+    }
+    let mut facts = tab_fields(&state);
+    facts.extend(super::process_tree::sample(now_ms(), on.as_ref()));
+    let props = memory_event_props(&tasks, facts, on.as_ref()).expect("memory");
+    assert_eq!(props["network_mb"], 9);
+    assert_eq!(props["renderer_mb"], 9);
+    let counted = ["tabs", "awake_tabs", "sleeping_tabs", "pinned_tabs"].map(|f| &props[f]);
+    assert_eq!(counted, [4, 1, 2, 2]);
+    let known = ::telemetry::schema::port_fields();
+    for (field, value) in &props {
+        let closed = value
+            .as_str()
+            .is_none_or(|v| ["glass", "classic"].contains(&v));
+        assert!(
+            closed && !value.is_object() && !value.is_array(),
+            "{field}: {value}"
+        );
+        assert!(
+            known.events["perf_memory"].fields.contains(field)
+                || known
+                    .port_only
+                    .contains_key(&format!("perf_memory.{field}"))
+                || field.contains("_cpu_now_"),
+            "{field} has no description"
+        );
+    }
 }
 
 #[test]
@@ -631,7 +689,14 @@ fn hardware_props_omits_videotoolbox_decode_probes() {
 }
 
 const ADAPTER_FED_FIELDS: [(&str, &[&str]); 4] = [
-    ("perf_memory", &["browser_cpu_pct", "browser_wakeups_per_s"]),
+    (
+        "perf_memory",
+        &[
+            "browser_cpu_pct",
+            "browser_wakeups_per_s",
+            "browser_graphics_mb",
+        ],
+    ),
     (
         "perf_launch",
         &[
@@ -697,8 +762,10 @@ fn adapter_fed_props() -> BTreeMap<&'static str, Map<String, Value>> {
         ("thermal".to_owned(), json!(platform::thermal_state())),
         ("memory_pressure".to_owned(), json!(memory_pressure())),
     ]);
+    let mut memory = work_fields(work_share(first, second));
+    memory.extend(super::process_tree::sample(now, None));
     BTreeMap::from([
-        ("perf_memory", work_fields(work_share(first, second))),
+        ("perf_memory", memory),
         ("perf_launch", launch),
         ("app_launched", hardware_props()),
         ("perf_freeze", freeze),

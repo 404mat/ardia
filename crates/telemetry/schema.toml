@@ -284,9 +284,14 @@ SafeEnum = [
 ]
 
 [perf_memory]
+SafeEnum = [
+  "interface", "memory_saver",
+]
 SafeCount = [
-  "browser_cpu_now_pct", "browser_cpu_pct", "browser_mb", "browser_wakeups_per_s", "gpu_cpu_now_pct",
-  "gpu_mb", "helper_cpu_now_pct", "renderer_cpu_now_max_pct", "renderer_cpu_now_pct", "renderer_processes",
+  "awake_tabs", "browser_cpu_now_pct", "browser_cpu_pct", "browser_graphics_mb", "browser_mb",
+  "browser_wakeups_per_s", "gpu_cpu_now_pct", "gpu_mb", "gpu_wakeups_per_s", "helper_cpu_now_pct", "network_mb",
+  "pinned_tabs", "renderer_cpu_now_max_pct", "renderer_cpu_now_pct", "renderer_max_mb", "renderer_mb",
+  "renderer_processes", "sleeping_tabs", "webkit_mb", "windows",
   "renderer_unresponsive", "renderer_unresponsive_30s_2m", "renderer_unresponsive_5_30s",
   "renderer_unresponsive_exited", "renderer_unresponsive_over_2m", "renderer_unresponsive_under_5s",
   "stop_breathing_s", "tabs", "total_mb", "uptime_hours",

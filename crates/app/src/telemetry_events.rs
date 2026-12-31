@@ -19,6 +19,7 @@ mod launch;
 mod memory;
 pub(crate) mod platform;
 mod process_cpu;
+mod process_tree;
 mod process_work;
 mod suggest;
 
@@ -46,6 +47,7 @@ const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 const FIRST_MEMORY_SAMPLE: Duration = Duration::from_secs(10 * 60);
+const MEMORY_SAMPLE_EVERY: Duration = telemetry::HOUR;
 const LAUNCH_SETTLE: Duration = Duration::from_secs(3);
 const LAUNCH_LIMIT: Duration =
     Duration::from_millis(crate::launch_journey::LAUNCH_GIVE_UP_MS as u64);
@@ -555,7 +557,7 @@ pub fn start(coordinator: &Arc<AppCoordinator>, unclean: bool) {
     client.every(telemetry::HOUR, Some(telemetry::HOUR), move || {
         scope.run(report_native_crashes)
     });
-    client.every(FIRST_MEMORY_SAMPLE, Some(telemetry::HOUR), move || {
+    client.every(FIRST_MEMORY_SAMPLE, Some(MEMORY_SAMPLE_EVERY), move || {
         scope.run(sample_memory)
     });
 }

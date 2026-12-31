@@ -72,6 +72,7 @@
     "crates/app/src/telemetry/mod.rs": ["seen_of", "show_watch_notice"],
     "crates/app/src/telemetry_events.rs": ["coordinator_context", "try_send_launch"],
     "crates/app/src/telemetry_events/engine.rs": ["page_process_gone_props", "tab_visible"],
+    "crates/app/src/telemetry_events/memory.rs": ["tab_fields"],
     "crates/app/src/translate/mod.rs": ["set_never_translate"],
     "crates/app/src/undo_reopen/mod.rs": ["front_window_edits_text", "history_key_acts_on_tabs", "redo_or_close_reopened_tab", "undo_or_reopen_closed_tab"],
     "crates/app/src/updater/menu_check.rs": ["answer"],
