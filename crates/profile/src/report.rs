@@ -10,10 +10,12 @@ use crate::record::{
     self, FRAMES, Hang, INPUT_STATS, INPUTS, LATENCY_BAND_NAMES, LONGEST_STALL_US, SLOTS, SPANS,
     STALL_NAMES, STALLS, now_ns,
 };
+use crate::spans::ThreadWork;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Totals {
     pub spans: Vec<Snapshot>,
+    pub span_threads: Vec<ThreadWork>,
     pub frames: Vec<Vec<Snapshot>>,
     pub frame_counts: Vec<[u64; 3]>,
     pub fps: [record::WindowFps; FrameSlot::COUNT],
@@ -40,9 +42,11 @@ impl InputTotals {
 }
 
 pub fn totals() -> Totals {
+    let (spans, span_threads) = SPANS.iter().map(|s| s.read()).unzip();
     Totals {
         fps: record::fps_totals(),
-        spans: SPANS.iter().map(|h| h.snapshot()).collect(),
+        spans,
+        span_threads,
         frames: FRAMES
             .iter()
             .map(|slot| slot.iter().map(|h| h.snapshot()).collect())
@@ -93,7 +97,14 @@ pub fn snapshot_json(mode: &str, started: Option<Instant>) -> Value {
     let now = totals();
     let mut spans = Map::new();
     for span in Span::ALL {
-        spans.insert(span.name().into(), stats_json(&now.spans[*span as usize]));
+        let index = *span as usize;
+        let (all, work) = (&now.spans[index], &now.span_threads[index]);
+        let mut entry = stats_json(all);
+        entry["thread"] = span.thread_label(all.count, work).into();
+        entry["main_count"] = work.main_count.into();
+        entry["main_max_ms"] = ms(work.main_max_us).into();
+        entry["main_total_ms"] = ms(work.main_sum_us).into();
+        spans.insert(span.name().into(), entry);
     }
     let mut frames = Map::new();
     for slot in FrameSlot::ALL {
@@ -257,7 +268,13 @@ pub fn summary_text(previous: Option<&Totals>, now: &Totals, slowest: usize) -> 
     if !spans.is_empty() {
         out.push_str("\n  slowest spans (by p99):");
         for (span, snapshot) in spans.iter().take(slowest) {
-            let _ = write!(out, "\n    {:<28} {}", span.name(), line(snapshot));
+            let _ = write!(
+                out,
+                "\n    {:<28} {:<10} {}",
+                span.name(),
+                span.thread_label(snapshot.count, &now.span_threads[*span as usize]),
+                line(snapshot)
+            );
         }
     }
     let stalls: u64 = now

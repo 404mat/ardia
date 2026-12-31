@@ -56,11 +56,10 @@ pub(crate) fn has_culprit() -> bool {
 pub(crate) fn reset_for_tests() {
     cadence::reset();
     TEST_CLOCK_NS.store(0, Relaxed);
-    for histogram in SPANS
-        .iter()
-        .chain(FRAMES.iter().flatten())
-        .chain(INPUTS.iter().flatten())
-    {
+    for span in &SPANS {
+        span.reset();
+    }
+    for histogram in FRAMES.iter().flatten().chain(INPUTS.iter().flatten()) {
         histogram.reset();
     }
     for stats in &SLOTS {

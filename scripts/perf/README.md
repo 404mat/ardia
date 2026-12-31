@@ -856,8 +856,8 @@ What it measures:
 
 Locally:
 - `ARDIA_PROFILE=1` logs a summary every 10 s (target `ardia::profile`): frames per window with p50/p90/p99 of each
-  phase, input to present per window and input kind, the 10 slowest spans by p99, stalls with what was running, and
-  the slowest actions.
+  phase, input to present per window and input kind, the 10 slowest spans by p99 with the thread each has
+  run on since launch, stalls with what was running, and the slowest actions.
 - `ARDIA_PROFILE=trace` also keeps the last 16,384 spans, frames (with their draw phases and hand-off), input-to-present
   samples and stalls in a ring (640 KB) and writes them every
   5 s and at quit to `<data>/profile-<unix seconds>.json`, a Chrome trace: open it in Perfetto (ui.perfetto.dev) or
@@ -866,6 +866,11 @@ Locally:
   main thread hangs (it is answered on the socket's thread):
 
       printf '%s\n' '{"id":1,"method":"profile"}' | nc -U <data>/ArdiaControl.sock | jq '.result.spans["window.first_frame.settings"]'
+
+  A span's `count`, percentiles, `max_ms` and `total_ms` cover every thread, so a slow span is not a main-thread stall
+  by itself. `thread` says where its samples ran: `main`, `background`, `mixed`, `wait` (how long something took to
+  arrive, such as `engine.reply`; nothing was busy for that time) or `none` (no samples). `main_count`, `main_max_ms`
+  and `main_total_ms` cover only work on the main thread. Stalls are under `main_thread` and `hangs`.
 
 In the field (sharing on only): `perf_gpui` once an hour with each span's and frame phase's count and p50/p95/p99/max
 in ms for that hour, `input_<window>_<scroll|momentum|magnify>_count`, `_late` and the five band counts

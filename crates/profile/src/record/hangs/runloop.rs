@@ -7,8 +7,8 @@ use crate::freeze;
 use crate::names::{FrameMetric, FrameSlot, Span};
 use crate::record::{
     CULPRIT, CULPRIT_US, Culprit, Deciding, INPUT_WAIT_NS, LABELS, LAST_ACTION, LAST_DONE,
-    LAST_INPUT_NS, PERIOD_STARTED_NS, SLEPT_BEFORE_LAST_DONE_NS, SPANS, began_in_period,
-    current_period, current_span,
+    LAST_INPUT_NS, PERIOD_STARTED_NS, SLEPT_BEFORE_LAST_DONE_NS, began_in_period, current_period,
+    current_span, keep,
 };
 
 use super::{
@@ -102,7 +102,7 @@ pub(crate) fn main_busy_ended(at_ns: u64) {
     if let Some(_deciding) = Deciding::begin()
         && began_in_period(since, period)
     {
-        SPANS[Span::MainBusy as usize].record_us(us);
+        keep(Span::MainBusy, std::time::Duration::from_micros(us));
     }
     if us >= STALL_FLOOR_US {
         LONGEST_PAUSE_US.fetch_max(us, Relaxed);

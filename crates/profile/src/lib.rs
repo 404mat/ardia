@@ -6,6 +6,7 @@ mod parity;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
 mod platform;
 pub mod report;
+mod spans;
 use platform::{freeze, raw_lock, record, runloop};
 pub mod strict;
 mod stuck_note;
@@ -38,6 +39,7 @@ pub use record::{
     set_action_in_flight, span, static_bytes, window_frame_counts, window_frame_mark,
     window_frames_since, window_opening,
 };
+pub use spans::ThreadWork;
 
 pub const ENV: &str = "ARDIA_PROFILE";
 
@@ -836,6 +838,63 @@ pub(crate) mod tests {
         .join()
         .unwrap();
         assert_eq!(recent_hangs().len(), 1);
+    }
+
+    #[test]
+    fn every_span_says_whether_it_held_the_main_thread() {
+        let _guard = setup();
+        mark_main_thread();
+        span(S::OmniboxQuery).end_after(ms(30));
+        span(S::FaviconDecode).end_after(ms(4));
+        record_since(S::EngineReply, Instant::now());
+        keystroke_began();
+        keystroke_handled(Some("workspace::NewTab"));
+        busy(5, || ());
+        window_opening(FS::Settings).opened(9);
+        frame(FS::Settings, 9, Instant::now(), [1, 1, 1]);
+        std::thread::spawn(|| {
+            span(S::SessionSave).end_after(ms(570));
+            span(S::FaviconDecode).end_after(ms(90));
+            record_latency_since(S::SettingsQuery, Instant::now());
+        })
+        .join()
+        .unwrap();
+
+        let snap = snapshot_json();
+        for (name, thread, main_count, main_max_ms, main_total_ms) in [
+            ("omnibox.query", "main", 1, 30.0, 30.0),
+            ("session.save", "background", 0, 0.0, 0.0),
+            ("favicon.decode", "mixed", 1, 4.0, 4.0),
+            ("engine.reply", "wait", 0, 0.0, 0.0),
+            ("settings.query", "wait", 0, 0.0, 0.0),
+            ("window.first_frame.settings", "wait", 0, 0.0, 0.0),
+            ("main.busy", "main", 1, 5.0, 5.0),
+            ("sync.cycle", "none", 0, 0.0, 0.0),
+        ] {
+            let row = &snap["spans"][name];
+            assert_eq!(row["thread"], thread, "{name}");
+            assert_eq!(row["main_count"], main_count, "{name}");
+            assert_eq!(row["main_max_ms"], main_max_ms, "{name}");
+            assert_eq!(row["main_total_ms"], main_total_ms, "{name}");
+        }
+        assert_eq!(snap["spans"]["action.key"]["thread"], "main");
+        assert_eq!(snap["spans"]["window.open.settings"]["thread"], "main");
+        assert_eq!(snap["spans"]["session.save"]["max_ms"], 570.0);
+        assert_eq!(snap["spans"]["favicon.decode"]["count"], 2);
+        assert_eq!(snap["main_thread"]["stalls"]["500ms_1s"], 0);
+
+        let before = report::totals();
+        let text = report::summary_text(None, &before, S::COUNT);
+        let labelled = |text: &str, name: &str, thread: &str| {
+            text.lines()
+                .any(|line| line.split_whitespace().take(2).eq([name, thread]))
+        };
+        assert!(labelled(&text, "session.save", "background"), "{text}");
+        assert!(labelled(&text, "omnibox.query", "main"), "{text}");
+        span(S::FaviconDecode).end_after(ms(2));
+        let text = report::summary_text(Some(&before), &report::totals(), S::COUNT);
+        assert!(labelled(&text, "favicon.decode", "mixed"), "{text}");
+        assert!(!text.contains("session.save"), "{text}");
     }
 
     #[test]
