@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ended } from "../lib/ended.mjs";
 import { STUCK } from "../lib/stuck.mjs";
 import { readYaml } from "./workflows.mjs";
 
@@ -234,12 +235,7 @@ test("every exit code survives until it is read, however early its lane ended", 
   assert.deepEqual([...summary.matchAll(/^\| lane-\d+ \| \d+ \| (\d+) \|$/gm)].map(([, code]) => Number(code)), codes);
 });
 
-const gone = (pid) => {
-  assert.ok(pid > 1);
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-};
-
-test("a hung lane is stopped with its children, and its log and every other failed lane's are shown", (t) => {
+test("a hung lane is stopped with its children, and its log and every other failed lane's are shown", async (t) => {
   const { status, stdout, summary, child } = runLanes(t, {
     hung: 'echo hung here\nsleep 900 &\necho $! >"$RUNNER_TEMP/child"\nwait',
     bad: "echo bad here\nexit 3",
@@ -249,16 +245,16 @@ test("a hung lane is stopped with its children, and its log and every other fail
   assert.match(stdout, /::group::FAIL hung \(exit 124, \d+s\)\nhung here\n(?:.*\n)*?hung was stopped after 2s\n::endgroup::\n/);
   assert.match(stdout, /::group::FAIL bad \(exit 3, \d+s\)\nbad here\n::endgroup::\nok {4}\d+s {2}after\n/);
   assert.match(summary, /\| hung \| \d+ \| 124 \|\n\| bad \| \d+ \| 3 \|\n\| after \| \d+ \| 0 \|/);
-  gone(child);
+  assert.ok(await ended(child), `the lane's process ${child} still runs`);
 });
 
 const AFTER_READY = 'sleep() { until [ -s "$RUNNER_TEMP/child" ]; do [ -d "$RUNNER_TEMP" ] || exit 1; command sleep 0.05; done; SECONDS=$((SECONDS + 1000)); }\n';
 
-test("a lane that ignores the request to stop is killed", (t) => {
+test("a lane that ignores the request to stop is killed", async (t) => {
   const { status, stdout, child } = runLanes(t, { stubborn: 'trap "" TERM\necho $$ >"$RUNNER_TEMP/child"\nwhile true; do read -r _ < /dev/zero; done' }, 2, { prelude: AFTER_READY });
   assert.equal(status, 1);
   assert.match(stdout, /::group::FAIL stubborn \(exit 124, /);
-  gone(child);
+  assert.ok(await ended(child), `the lane's process ${child} still runs`);
 });
 
 test("the processor cap is never lifted: with no free slot the step fails and still reports", (t) => {
