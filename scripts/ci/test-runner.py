@@ -1006,6 +1006,24 @@ def require_incremental(build):
         raise ValueError(f"{build} left no incremental state to cache; set CARGO_INCREMENTAL=1, because Cargo ignores per-package overrides on CI")
 
 
+def prune_test_programs(profile, keep=()):
+    outputs = [path for path in profile.glob("build/*/*/out") if path.is_dir() and not path.is_symlink()]
+    if not outputs:
+        raise ValueError(f"no build/<package>/<hash>/out folders in {profile}; Cargo's layout changed or nothing was built")
+    removed = size = 0
+    for folder in outputs:
+        unit = folder.parent
+        if unit.parent.name in keep or os.path.lexists(unit / "run"):
+            continue
+        for path in sticky_children(folder):
+            match = HASHED_EXECUTABLE.fullmatch(path.name)
+            if match and match[2] == unit.name and path.is_file() and not path.is_symlink():
+                size += path.stat().st_size
+                removed += 1
+                path.unlink()
+    print(f"==> pruned {removed} test programs ({size / 2**20:.1f} MiB) in {profile}", flush=True)
+
+
 def prune_incremental_sessions(unit):
     before = unit.stat()
     sessions, locks = {}, {}
@@ -4889,6 +4907,7 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("prune-lint")
+    subparsers.add_parser("prune-test-programs").add_argument("--keep", action="append", default=[])
     subparsers.add_parser("stage-macos-incremental")
     subparsers.add_parser("stage-windows-incremental").add_argument("profile")
     sticky_cmd = subparsers.add_parser("prune-sticky")
@@ -4986,6 +5005,8 @@ def dispatch(args):
         prune_stale_artifacts(set(), cutoff=time.time() - 86400)
         require_incremental("Clippy")
         stage_incremental("clippy-incremental", CLIPPY_INCREMENTAL_UNITS)
+    elif args.command == "prune-test-programs":
+        prune_test_programs(target_root() / "debug", args.keep)
     elif args.command == "stage-macos-incremental":
         require_incremental("The macOS test build")
         staged = stage_incremental("macos-incremental", MACOS_INCREMENTAL_UNITS)

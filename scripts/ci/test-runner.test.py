@@ -8100,6 +8100,35 @@ class WindowsArchiveTest(unittest.TestCase):
             _, untouched_rebuilt = build("untouched")
             self.assertEqual(untouched_rebuilt, [])
 
+    def test_clippy_cache_drops_test_programs_and_keeps_what_cargo_checks(self):
+        digests = [f"{number:016x}" for number in range(1, 6)]
+        test, windows, platform, script, ran = digests
+        dropped = [
+            self.put(f"target/debug/build/app-core/{test}/out/app_core-{test}"),
+            self.put(f"target/debug/build/app-core/{windows}/out/app_core-{windows}.exe"),
+        ]
+        kept = [
+            self.put(f"target/debug/build/app-core/{test}/out/libapp_core-{test}.rmeta"),
+            self.put(f"target/debug/build/app-core/{test}/fingerprint/test-lib-app_core"),
+            self.put(f"target/debug/build/app-core/{test}/fingerprint/dep-test-lib-app_core"),
+            self.put(f"target/debug/build/app-core/{script}/out/build_script_build"),
+            self.put(f"target/debug/build/app-core/{script}/out/tool-{test}"),
+            self.put(f"target/debug/build/app-core/{ran}/run/stdout"),
+            self.put(f"target/debug/build/app-core/{ran}/out/generated"),
+            self.put(f"target/debug/build/app-core/{ran}/out/tool-{ran}"),
+            self.put(f"target/debug/build/gpui_platform/{platform}/out/attached_macos-{platform}"),
+        ]
+        command = [sys.executable, "-I", str(gpui.REPO / "scripts/ci/test-runner.py"), "prune-test-programs", "--keep", "gpui_platform"]
+        env = {**os.environ, "CARGO_TARGET_DIR": str(self.target.parent)}
+        subprocess.run(command, env=env, check=True)
+        self.assertEqual([path for path in dropped if path.exists()], [])
+        self.assertEqual([path for path in kept if not path.exists()], [])
+        shutil.rmtree(self.target / "build")
+        self.put(f"target/debug/deps/app_core-{test}")
+        moved = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertNotEqual(moved.returncode, 0)
+        self.assertIn("layout changed", moved.stdout + moved.stderr)
+
     def test_lint_cache_prunes_superseded_units_and_keeps_live_dependencies(self):
         for crate, count in (
             ("app", 3), ("ui", 2), ("integration", 3), ("macos_harnesses", 2),

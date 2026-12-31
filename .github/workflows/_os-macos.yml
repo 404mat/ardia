@@ -227,7 +227,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust.outputs.save == 'true'
         run: |-
           rm -rf target/release target/release-macos
-          find target/debug/deps -maxdepth 1 -type f ! -name '*.*' ! -name 'gpui_platform-*' -delete
+          python3 -I scripts/ci/test-runner.py prune-test-programs --keep gpui_platform
       - uses: ./.github/actions/rust-cache-save
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:

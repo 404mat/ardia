@@ -97,8 +97,8 @@ runners with fewer than 6 cores `test-runner.py` builds the test binaries before
 | `blacksmith-8vcpu-ubuntu-2404-arm` | `_os-linux.yml` `package (arm64)` in a release (#20181) and `test (arm64)` in CI, and the Linux arm64 `cli` job in `ci.yml` (`all`) |
 | `blacksmith-4vcpu-ubuntu-2404` | `ci.yml` `rust-tests` (eight shards) and `web`, `deploy.yml` `docs` and `dashboard`, the `build` job of the site and the bot, `verify-formal.yml` `prove` and `trust-gate`, `engine.yml` `keepalive` (sticky-disk mount without repo checkout), and the scheduled runs of `maintenance.yml` `compare` and `expiry` |
 | `blacksmith-8vcpu-windows-2025` | `_os-windows.yml` `test (x64)` in CI (assembles the built app and smoke tests it) |
-| `blacksmith-16vcpu-windows-2025` | `_os-windows.yml` `build` (x64, and arm64 cross-compiled) and `check`, which runs the x64 Clippy, native tests, signature checks and engine input test beside the build, in CI only (#20091), `scripts/dev/agent/run --runner windows` |
-| `blacksmith-12vcpu-macos-27` | `_os-macos.yml` `build` (Clippy and native tests in CI, the unsigned archives of a release), `_mobile.yml` `ios`, `engine.yml` `pr-mac` and `main-mac` (kept off the contended 6-vCPU Mac pool, #16256) and `pack-mac`, `engine-seed.yml` `mac-1` to `mac-4`, `engine-pgo.yml` `build` for macOS and Windows arm64 (they need the Apple Silicon engine builder), `scripts/dev/agent/run --runner macos` |
+| `blacksmith-16vcpu-windows-2025` | `_os-windows.yml` `build` (x64, and arm64 cross-compiled) and, beside the build in CI only, `clippy` (x64, #20147) and `check`, which runs the x64 native tests, signature checks and engine input test (#20091), `scripts/dev/agent/run --runner windows` |
+| `blacksmith-12vcpu-macos-27` | `_os-macos.yml` `build` (native tests in CI, the unsigned archives of a release) and `clippy` (CI only, #20183), `_mobile.yml` `ios`, `engine.yml` `pr-mac` and `main-mac` (kept off the contended 6-vCPU Mac pool, #16256) and `pack-mac`, `engine-seed.yml` `mac-1` to `mac-4`, `engine-pgo.yml` `build` for macOS and Windows arm64 (they need the Apple Silicon engine builder), `scripts/dev/agent/run --runner macos` |
 | `blacksmith-6vcpu-macos-26` | the three macOS `cli` jobs in `ci.yml` (`unit`, `live` and `parity`) |
 | `blacksmith-6vcpu-macos-27` | `_os-macos.yml` `test (x64)` (Rosetta 2 Intel release launch check: on free `macos-26` the `x86_64` app hangs past 180 s with an empty `app.out.log` and an orphaned `Ardia` process, #10622, #19937) |
 
@@ -206,6 +206,9 @@ execution environment.
   cache while the app and the simulator tests in `mobile-core.yml` were reading it (#17241).
 - A job that runs beside a build saves its own Cargo cache and falls back to the build's when it has none: `rust-lint` uses
   `workspace-Linux-X64-lint` (#20092) and Windows `check` uses `workspace-Windows-X64-x64-check`, saved at most once an hour (#20091).
+  Cargo 1.100 keeps compiler output in `target/<profile>/build/<package>/<hash>/out`, with no `deps` or `.fingerprint` folder,
+  and build scripts and fingerprints there have no file extension either. Trim a cache with `test-runner.py`, never with a
+  `find` or glob in a workflow: the macOS and Windows `clippy` jobs drop test programs with `prune-test-programs`.
   Before a save on `main`, a Windows CI `build` drops the debug artifacts and `check` drops the release ones, so neither
   cache carries the other job's files.
 - The GPUI jobs keep their Cargo registry and `target` through `.github/actions/rust-env` and `rust-cache-save`, keyed

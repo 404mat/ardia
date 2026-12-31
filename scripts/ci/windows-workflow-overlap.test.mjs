@@ -46,7 +46,7 @@ test("Windows Clippy runs in its own job beside the native tests", () => {
   assert.equal(lints[0].run, LINT);
   assert.equal(lints[0].if, undefined);
   assert.equal(lints[0]["continue-on-error"], undefined);
-  assert.doesNotMatch(JSON.stringify(clippy.steps), /test-runner\.py/);
+  assert.doesNotMatch(JSON.stringify(clippy.steps), /test-runner\.py (?!prune-test-programs\\n)/);
 });
 
 test("the Windows checks run every command the serial job ran", () => {
@@ -95,6 +95,9 @@ test("each Windows Cargo cache holds only what its own job reuses", () => {
   assert.ok(pack.run.includes('echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"'));
   const trim = clippy.steps[saveIndex(clippy) - 1];
   assert.equal(trim.if, pack.if);
-  assert.equal(trim.run.split("\n")[0], "rm -rf target/release target/x86_64-pc-windows-msvc target/windows-incremental target/debug/deps/*.exe");
+  assert.deepEqual(trim.run.split("\n").slice(0, 2), [
+    "rm -rf target/release target/x86_64-pc-windows-msvc target/windows-incremental",
+    "python -I scripts/ci/test-runner.py prune-test-programs",
+  ]);
   assert.ok(trim.run.includes('echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"'));
 });

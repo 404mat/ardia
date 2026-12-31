@@ -94,8 +94,8 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   `blacksmith-8vcpu-ubuntu-2404` beside `build`, with one worker per core (#20078). It first fails if a tool is missing that a fixture would otherwise skip
   without, so add a new `skipUnless` tool to that list. `test` waits for `build` and runs the packaging script tests, plus the
   launch smoke test on x64. A release skips `fixtures`.
-- **Windows lane** (`_os-windows.yml`): `check` runs the x64 Clippy, the native tests, the Authenticode and update verifier tests and the
-  engine input test beside `build (x64)`, both on `blacksmith-16vcpu-windows-2025` (#20091). It exists only in CI. `test` waits for `build` alone and smoke tests the app.
+- **Windows lane** (`_os-windows.yml`): `clippy` (#20147) lints for x64 and `check` (#20091) runs the native tests, the Authenticode and
+  update verifier tests and the engine input test, both beside `build (x64)` on `blacksmith-16vcpu-windows-2025` and only in CI. `test` waits for `build` alone and smoke tests the app.
   On a pull request from a fork it skips the smoke test and still passes, so its green check doesn't show that the app starts.
   `scripts/ci/windows-workflow-overlap.test.mjs` fails when a check moves back into `build`.
 - **A rule `main` already fails**: when a rule in `scripts/ci/main-already-fails.json` fails on a pull request, `--run` runs
@@ -406,14 +406,14 @@ A draft skips all three lanes unless it has `land` or `full-ci`.
 
 **Files another system compiles only for its tests.** A module or item behind `#[cfg(any(windows, test))]`, or reached through a
 `#[path]` from one, also builds on the Mac, but only in the test build, where a function can lose its last caller while Linux
-still uses it (#17221). `rust-lint`, `windows / check` and `macos / build (arm64)` each run Clippy on the whole workspace with
+still uses it (#17221). `rust-lint`, `windows / clippy` and `macos / clippy` each run Clippy on the whole workspace with
 `--all-targets`, so every system lints the files it compiles, test builds included. CI no longer uses `plan.py` to narrow lint to
 the changed crates: only `windows / check` calls it, with `--full`. Name a folder `windows`, `linux` or `macos` only
 when no other system builds it: `plan.test.py` fails otherwise. `BROWSER_WINDOW_SOURCES` exempts only paths named after
 Windows. For a shared path named after Linux or macOS, change its rule in `platform_path` as well.
 
 **Tests that depend on the Mac's file system.** A Mac ignores upper and lower case in file names and reaches its temporary
-folder through a link, so a test can pass on Linux and fail there. The `macos` lane runs the native Mac tests after Clippy. In the crates of
+folder through a link, so a test can pass on Linux and fail there. The `macos` lane runs the native Mac tests in `build` and Clippy in `clippy`, side by side. In the crates of
 `MACOS_FILESYSTEM_CRATES` (`scripts/ci/plan.py`: `app`, `fs`, `import-readers`, `profile`,
 `sync`, `ui`) that includes each
 test whose own body makes a call in `FILESYSTEM_CALL` (`scripts/ci/test-runner.py`: links, `canonicalize`,
@@ -544,7 +544,7 @@ each `scale` part (`ARDIA_SCALE_PART` selects owner with 4x, auto-hiding sidebar
 in separate lanes alongside libtest and one sequential lane for the remaining foreground harnesses.
 Reserve one core per foreground lane including WebKit, with at least one libtest worker.
 Harness logs are buffered by lane, so their print order does not show when processes started.
-macOS Clippy runs before the native tests in `macos / build (arm64)`. Add a harness to a parallel lane only when it uses
+macOS Clippy has its own job, `macos / clippy`, beside the native tests. Add a harness to a parallel lane only when it uses
 its own scratch dir and port and never takes key focus. `rust-verify` and
 `windows / check` check their inventories against the passing reports. Tests already marked ignored are counted
 separately.

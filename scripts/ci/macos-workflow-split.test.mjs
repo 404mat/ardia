@@ -32,7 +32,7 @@ test("the split keeps every check and gives each one to a single job", () => {
     assert.equal(step["continue-on-error"], undefined, command);
   }
   assert.deepEqual(commands(clippy).filter((command) => CHECKS.includes(command)), CHECKS);
-  assert.doesNotMatch(JSON.stringify(clippy.steps), /test-runner\.py/);
+  assert.doesNotMatch(JSON.stringify(clippy.steps), /test-runner\.py (?!prune-test-programs )/);
 });
 
 test("the macOS build job keeps the native tests, the goldens and the AppKit handoff", () => {
@@ -74,5 +74,5 @@ test("macOS Clippy and the native tests never save the same Cargo cache", () => 
   const trim = clippy.steps[saveIndex(clippy) - 1];
   assert.equal(trim.if, SAVE + " && steps.rust.outputs.save == 'true'");
   assert.match(trim.run, /^rm -rf target\/release target\/release-macos$/m);
-  assert.match(trim.run, /^find target\/debug\/deps -maxdepth 1 -type f ! -name '\*\.\*' ! -name 'gpui_platform-\*' -delete$/m);
+  assert.match(trim.run, /^python3 -I scripts\/ci\/test-runner\.py prune-test-programs --keep gpui_platform$/m);
 });
