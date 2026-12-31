@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { testFolder } from "../../lib/test-folder.mjs";
 import { readyForGpui } from "./driver.mjs";
-import { energyRun, ownEnergyCounter, probeEnergyCounter } from "./energy-phase.mjs";
+import { energyRun, energyTiming, ownEnergyCounter, probeEnergyCounter } from "./energy-phase.mjs";
 import { GATE_ROWS, QUICK_GATE_ROWS, gateVerdict, notMeasured, unmeasuredPower, verdictTable } from "./gate-verdict.mjs";
 import { ENERGY_ROW_NAMES, summary } from "./native-summary.mjs";
 
@@ -48,7 +48,9 @@ test("the probe reads its own process through the rounds' rusage reader", async 
   assert.equal(await ownEnergyCounter(reader("")), "unknown");
 });
 
-async function runPhase(energyCounter, milliwatts) {
+const FULL_WINDOWS = { "energy-idle": "60", "energy-video": "30" };
+
+async function runPhase(energyCounter, milliwatts, options = FULL_WINDOWS) {
   const root = testFolder("energy-phase-");
   let now = 0;
   const waits = [];
@@ -82,7 +84,7 @@ async function runPhase(energyCounter, milliwatts) {
     readyForGpui: (dir) => readyForGpui(dir, BENCH_CLIENT),
     log: () => {},
     base: () => "http://127.0.0.1:1",
-    opt: { "energy-idle": "60", "energy-video": "30", "video-file": "video.mp4" },
+    opt: { "video-file": "video.mp4", ...options },
     ops: { tabIds: async () => [["v", "http://127.0.0.1:1/video?id=video"]], switchTo: async () => {} },
     usage: () => now,
     usageDelta: (from, to) => {
@@ -125,6 +127,25 @@ test("a host without an energy counter drops only the page waits and keeps every
   assert.deepEqual(live, liveRows((await runPhase("present", 100)).results));
   assert.equal(live.length, 7);
   assert.ok(live.every((r) => r.values.length === 1));
+});
+
+test("a quick round without an energy counter measures the same rows over shorter windows", async () => {
+  const quick = await runPhase("absent", NaN, { quick: true });
+  assert.deepEqual(quick.windows, [10, 10]);
+  assert.equal(quick.seconds, 35);
+  const full = await runPhase("absent", NaN, {});
+  assert.deepEqual(full.windows, [60, 30]);
+  assert.equal(full.seconds, 115);
+  assert.deepEqual(liveRows(quick.results), liveRows(full.results));
+  assert.deepEqual((await runPhase("absent", NaN, { quick: true, "energy-idle": "40", "energy-video": "20" })).windows, [40, 20]);
+});
+
+test("only a quick round whose counter is surely absent is shortened: judged power and the stable gate keep full windows", () => {
+  const full = { settleMs: 20_000, idleSecs: 60, videoSecs: 30 };
+  for (const energyCounter of ["present", "unknown", undefined]) assert.deepEqual(energyTiming({ quick: true, energyCounter }), full);
+  for (const energyCounter of ["present", "unknown", "absent"]) assert.deepEqual(energyTiming({ quick: undefined, energyCounter }), full);
+  const stable = readFileSync(new URL("./stable-gate.sh", import.meta.url), "utf8");
+  assert.doesNotMatch(stable, /--quick\b|--quick-idle|--energy-(idle|video)|GATE_STILL_SECONDS=|RUNNER_ENVIRONMENT/);
 });
 
 test("a host without an energy counter says so in both power rows; a nightly stays valid and a stable gate doesn't", async () => {

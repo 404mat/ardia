@@ -27,7 +27,8 @@
 //                             before use, and both sides' startup components must match
 //     --stored-templates      only use the templates in --template-cache, and stop when they can't be used
 //     --template-max-age <h>  a cached template older than this is made again (default 12; 0 never caches): the CRLSet
-//                             and uBO's lists move, so an old one would download them inside the runs
+//                             and uBO's lists move, so an old one would download them inside the runs. With
+//                             --quick the launch that makes one asks for the startup components after 10 s, not 60
 //     --only <a,b>            phases (default launch,session,throttle,sample):
 //                               launch     cold launches
 //                               session    one instance per run with all of: idle, memory, switch, newtab, newwindow
@@ -59,10 +60,12 @@
 //                                          ends its lap; the warm lap starts from the profile really shown (alone, with its
 //                                          own seed). --launch-settle seconds after Personal paints before the first swipe
 //                               energy     a visible window (energy-phase.mjs): power, CPU, wakeups and presented frames while
-//                                          idle (--energy-idle seconds) and with a local video (--energy-video seconds).
+//                                          idle (--energy-idle seconds, default 60) and with a local video (--energy-video
+//                                          seconds, default 30).
 //                                          A probe first reads this process's energy count while it's busy. When macOS
 //                                          counts none (a virtual machine), both power rows say so and the 30 s waits
-//                                          for the two background tabs to paint are left out; the rest is measured
+//                                          for the two background tabs to paint are left out; the rest is measured, with
+//                                          --quick after 10 s instead of 20 and over 10 s windows by default
 //                               windows    8 new windows per run, alone
 //                               throttle   hidden animating tabs' rAF and timer rates
 //                               churn      leak check: open and close 10 tabs 5 times
@@ -206,7 +209,7 @@ import { appEnv, isAlive, launchVariables, mergeLaunchEnv } from "../../lib/inst
 import { buildSeed } from "./seed.mjs";
 import { waitForUboEngine } from "./ubo-cache.mjs";
 import { launchedTree, listenerPid, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
-import { componentsMismatch, componentsState, jointProblems, templateProblems, templateSizes, uboVersionsDiffer, waitForStartupComponents, withNewCopies } from "./template-state.mjs";
+import { componentsMismatch, componentsState, jointProblems, templateLaunchArgs, templateProblems, templateSizes, uboVersionsDiffer, waitForStartupComponents, withNewCopies } from "./template-state.mjs";
 import { parseSettings, profileSeed } from "./profile-seed.mjs";
 import { COLD_PROFILE_TABS, COLD_PROFILES_PHASE, NEXT_FRAMES_EXPRESSION, coldProfileCount, SWIPE_FORWARD_DX, SWIPE_PAINT_TIMEOUT_MS, SWIPE_SETTLE_MS, coldActiveMarker, coldProfileId, coldProfileIndex, coldProfilesProblems, coldProfilesSeed, pagePainted, percentiles, runLaps, swipeLatency } from "./cold-profiles.mjs";
 import { closeSample, countWindows, swipeStats } from "./vitals/invariants.mjs";
@@ -233,8 +236,8 @@ const { values: opt } = parseArgs({
     "quick-idle": { type: "string", default: "20" },
     adhoc: { type: "boolean" },
     "video-file": { type: "string" },
-    "energy-idle": { type: "string", default: "60" },
-    "energy-video": { type: "string", default: "30" },
+    "energy-idle": { type: "string" },
+    "energy-video": { type: "string" },
     idle: { type: "string", default: "60" },
     "idle-one-tab": { type: "boolean" },
     "launch-settle": { type: "string", default: "30" },
@@ -566,7 +569,7 @@ class Instance {
     this.cdp = new Cdp(this.port);
     this.seq = 0;
     this.env = [];
-    this.traceArgs = [];
+    this.launchArgs = [];
     this.tracked = new Map();
   }
   track() {
@@ -617,7 +620,7 @@ class Instance {
     }, ...extra.map((e) => ({ [e.slice(0, e.indexOf("="))]: e.slice(e.indexOf("=") + 1) }))));
     stopping.signal.throwIfAborted();
     execFileSync("open", ["-g", "-n", "--stdout", this.appLog, "--stderr", this.appLog, ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
-      "--args", "--mute-audio", ...this.traceArgs, ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
+      "--args", "--mute-audio", ...this.launchArgs, ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
     this.discovery = this.discoverPid(main);
     live.add(this);
     await this.discovery;
@@ -827,7 +830,9 @@ async function makeTemplate(side) {
     writeFileSync(join(dir, "session.json"), JSON.stringify(gpuiSeedSession(`${base()}/static?id=seed`, {}, { secondProfileUrl: opt.quick ? `${base()}/static?id=work` : null })));
     writeGpuiAccess(dir);
   }
-  const app = await new Instance(side, dir).launch();
+  const app = new Instance(side, dir);
+  app.launchArgs = templateLaunchArgs(opt);
+  await app.launch();
   const waited = {};
   try {
     if (side.gpui) await app.pageState("id=seed", 30_000, (s) => s.fcp);
@@ -933,7 +938,7 @@ async function launchRun(side, i) {
   const traceFile = join(app.dataDir, "startup-trace.json");
   if (opt["trace-startup"]) {
     const trace = startupTrace(app.gpui, opt["trace-startup"], traceFile);
-    app.traceArgs = trace.args;
+    app.launchArgs = trace.args;
     app.env.push(...trace.env);
   }
   const sampleFile = join(side.dir, "traces", `launch-${i}.txt`);
@@ -1809,7 +1814,7 @@ async function main() {
       endSoon(code);
     });
 
-  if (only.has("energy") && +opt["energy-video"] > 0) opt["video-file"] ??= ownVideo();
+  if (only.has("energy") && +(opt["energy-video"] ?? 1) > 0) opt["video-file"] ??= ownVideo();
   server = await startServer();
   stopping.signal.throwIfAborted();
   for (const side of sides) {
@@ -1853,7 +1858,7 @@ async function main() {
   if (only.has("energy")) {
     const energyCounter = await ownEnergyCounter({ acperf, sleep });
     for (const side of sides) side.results.meta.energyCounter = energyCounter;
-    if (energyCounter === "absent") log("no hardware energy counter: both power rows are NOT MEASURED; CPU, wakeups and frames still are, without the background tabs' page waits");
+    if (energyCounter === "absent") log("no hardware energy counter: both power rows are NOT MEASURED; CPU, wakeups and frames still are, without the background tabs' page waits" + (opt.quick ? " and over shorter windows" : ""));
     const energyCtx = { Instance, freshDir, readyForGpui, acperf, sleep, log, base, opt, ops, usage, usageDelta, energyCounter };
     await interleaved(+opt.runs, (side, i) => energyRun(energyCtx, side, i));
   }

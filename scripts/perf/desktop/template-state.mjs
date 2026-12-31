@@ -17,6 +17,8 @@ const TEMPLATE_LIMITS = {
   sidesUboStoreRatio: 1.6,
 };
 
+export const templateLaunchArgs = ({ quick }) => (quick ? ["--component-updater=fast-update"] : []);
+
 const MB = 1048576;
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
