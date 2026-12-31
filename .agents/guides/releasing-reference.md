@@ -205,22 +205,22 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
 
 ## Cutting a release
 
-1. Bump `ARDIA_VERSION` (the version) and `ARDIA_BUILD` (the build number, which Sparkle compares: it must go up
-   every release) in `version.env`. Linux, Windows, the phone and the Mac app all release from that version.
+1. Bump `ARDIA_VERSION` (the version) and `ARDIA_BUILD` (the build number, which Sparkle and installed Windows apps
+   compare: it must go up every release, and never back below 15000, #20274) in `version.env`. Linux, Windows, the phone and the Mac app all release from that version.
 2. Write `apps/site/src/content/release-notes/<version>.md` from `git log v<previous>..HEAD` (`apps/site/src/content/release-notes/README.md`)
    and check it on the site: `pnpm -C apps/site build && pnpm -C apps/site preview`, then
    `http://localhost:4321/release-notes#<version>`.
 3. Update `spec/data/official-plugins-history.json` for `v<version>` as described in the release skill's bump checklist.
    Commit all three files ("Release <version>" or "Nightly <version>"), push, and dispatch the Release workflow ("CI releases"
    below), which runs the rest. Or run it here: `scripts/release/release.sh <version>` (a `-nightly.<n>`
-   version is a nightly). It starts with `scripts/release/preflight.mjs <version>` (about a second, one request for the
-   published appcast, which release.sh then builds the new feed on): it stops if the version fits no channel, the notes
+   version is a nightly). It starts with `scripts/release/preflight.mjs <version>` (about a second, one request each for the
+   published appcast, which release.sh then builds the new feed on, and the two live Windows feeds): it stops if the version fits no channel, the notes
    file is missing, empty or lacks its `date` and `headline`, `version.env` sets `ARDIA_VERSION`, `ARDIA_BUILD` or `ARDIA_MIN_MACOS` other than
    exactly once or the version isn't `<version>`, the GPUI app's `Info.plist` template doesn't take `@VERSION@` and
    `@BUILD@`, a pinned plugin's history is missing or mismatched, the feed can't be read or is empty (only `APPCAST_BASE=none`, or a 404
    with `RELEASE_FEED_MAY_BE_MISSING=1`, means there's no feed yet), the version is already in it, a stable isn't above the latest
-   stable in it (`publish.sh` would refuse it), or the build number isn't above every other build in it, stable or
-   nightly. The feed is one request with a 4-second limit and an 8 MB cap (counted in bytes as it streams, and on a feed file), parsed
+   stable in it (`publish.sh` would refuse it), the build number isn't above every other build in it, stable or
+   nightly, or it isn't above both live Windows feeds (or one can't be read or trusted; a 404 counts as no feed). Each feed gets up to three tries of 10 seconds and an 8 MB cap (counted in bytes as it streams, and on a feed file), parsed
    with Python's ElementTree (no DTD, one plain `<channel>` with its items directly in it, as `appcast.py` reads it). Every later step takes the version, build number and
    minimum macOS from the values it checked. Then it stops if git can't read the tree or a release input (`version.env`, `crates`, `third_party`, `Cargo.toml`,
    `Cargo.lock`, `rust-toolchain.toml`, `engine`, `spec/data`, `packaging/macos/dmg`, `scripts/build`, `scripts/lib`,

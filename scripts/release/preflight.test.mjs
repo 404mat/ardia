@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -85,7 +86,7 @@ function stubFetch(responses) {
     calls.push(url);
     const next = responses.length > 1 ? responses.shift() : responses[0];
     if (next instanceof Error) throw next;
-    return { ok: next.status === 200, status: next.status, text: async () => next.body ?? "" };
+    return { ok: next.status === 200, status: next.status, arrayBuffer: async () => Buffer.from(next.body ?? "") };
   };
   return { impl, calls };
 }
@@ -94,7 +95,7 @@ const FEED_URL = "https://example.invalid/appcast.xml";
 
 async function run(options) {
   const fetch = stubFetch(options.responses ?? [{ status: 200, body: LIVE }]);
-  const result = await preflight({ feed: FEED_URL, fetchImpl: fetch.impl, retryDelayMs: 0, ...options });
+  const result = await preflight({ feed: FEED_URL, windowsFeeds: "none", fetchImpl: fetch.impl, retryDelayMs: 0, ...options });
   const by = (level) => result.results.filter((r) => r.level === level).map((r) => r.message);
   return { ...result, fails: by("fail"), warns: by("warn"), notes: by("note"), passes: by("pass"), calls: fetch.calls };
 }
@@ -168,6 +169,62 @@ test("a build number at or below the feed's newest fails in every mode, a nightl
     const result = await run({ version: "1.2.3", root: fixture({ builds: [41] }), mode });
     assert.equal(result.ok, false, mode);
     assert.match(result.fails.join("\n"), /build number \(41\) must be above every build in the feed, nightly or stable \(newest: 41\)/);
+  }
+});
+
+const WINDOWS_KEY = generateKeyPairSync("ed25519");
+
+function windowsFeed(version, build) {
+  const x64 = { url: `https://github.com/ardia-browser/ardia/releases/download/v${version}/Ardia-${version}-windows-x64-setup.exe`, sha256: "c".repeat(64), bytes: 9 };
+  const manifest = Buffer.from(JSON.stringify({ version, build, x64 }));
+  return Buffer.concat([Buffer.from("ardia-windows-update 1\n"), sign(null, manifest, WINDOWS_KEY.privateKey), manifest]);
+}
+
+async function runWithWindows({ version = "1.2.3-nightly.3", build, mode = "release", stable, nightly, appcast = LIVE }) {
+  const calls = [];
+  const answers = { "appcast.xml": appcast, "windows-update-stable.feed": stable, "windows-update-nightly.feed": nightly };
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    const answer = answers[url.split("/").at(-1)];
+    return typeof answer === "number" ? new Response("", { status: answer }) : new Response(answer);
+  };
+  const windowsKey = WINDOWS_KEY.publicKey.export({ type: "spki", format: "pem" });
+  const { ok, results } = await preflight({ version, mode, root: fixture({ version, builds: [build] }), feed: FEED_URL, windowsKey, fetchImpl, retryDelayMs: 0 });
+  const said = (level) => results.filter((result) => result.level === level).map(({ message }) => message).join("\n");
+  return { ok, calls, fails: said("fail"), notes: said("note") };
+}
+
+test("a build that isn't above a live Windows feed fails in every mode, though it is above the whole appcast (#20274)", async () => {
+  const shipped = windowsFeed("1.2.2", 12919);
+  for (const mode of ["release", "dry-run", "candidate"]) {
+    const stuck = await runWithWindows({ build: 178, mode, stable: shipped, nightly: shipped });
+    assert.equal(stuck.ok, false, mode);
+    for (const name of ["stable", "nightly"]) assert.match(stuck.fails, new RegExp(`must be above the live Windows ${name} feed \\(1\\.2\\.2, build 12919\\), or installed Windows apps never update`), mode);
+  }
+  const equal = await runWithWindows({ build: 12919, stable: shipped, nightly: shipped });
+  assert.equal(equal.ok, false, "another version under the same build is never offered");
+  const higher = await runWithWindows({ build: 15001, stable: shipped, nightly: shipped });
+  assert.equal(higher.fails, "");
+  assert.deepEqual(higher.calls.slice(1).sort(), ["nightly", "stable"].map((name) => `https://github.com/ardia-browser/ardia/releases/latest/download/windows-update-${name}.feed`));
+});
+
+test("the live Windows feed may already be this release, and a missing one holds nothing back", async () => {
+  const again = await runWithWindows({ version: "1.2.3-nightly.2", build: 41, mode: "dry-run", stable: 404, nightly: windowsFeed("1.2.3-nightly.2", 41) });
+  assert.equal(again.fails, "");
+  assert.match(again.notes, /nightly feed \(1\.2\.3-nightly\.2, build 41\) is this release already/);
+  assert.match(again.notes, /no live Windows stable feed/);
+});
+
+test("a live Windows feed that can't be read or trusted stops a release and a dry run, while a candidate goes on", async () => {
+  const good = windowsFeed("1.2.2", 40);
+  const tampered = Buffer.from(good.toString("latin1").replace('"build":40', '"build":10'), "latin1");
+  for (const [nightly, why] of [[tampered, /signature doesn't verify/], [503, /answered HTTP 503/], ["<html>", /isn't a Windows update envelope/]]) {
+    for (const mode of ["release", "dry-run"]) {
+      const { ok, fails } = await runWithWindows({ build: 42, mode, stable: good, nightly });
+      assert.equal(ok, false, mode);
+      assert.match(fails, why);
+    }
+    assert.equal((await runWithWindows({ build: 42, mode: "candidate", stable: good, nightly })).ok, true);
   }
 });
 
@@ -371,7 +428,7 @@ test("an answer whose body isn't read is let go, so an open connection can't kee
       asked++;
       return new Response(new ReadableStream({ cancel: () => void letGo++ }), { status, headers });
     };
-    await preflight({ version: "1.2.3", root, feed: FEED_URL, fetchImpl, retryDelayMs: 0, ...options });
+    await preflight({ version: "1.2.3", root, feed: FEED_URL, windowsFeeds: "none", fetchImpl, retryDelayMs: 0, ...options });
     assert.deepEqual([asked, letGo], [attempts, attempts], `${status} ${JSON.stringify(headers)}`);
   }
 });
@@ -379,7 +436,7 @@ test("an answer whose body isn't read is let go, so an open connection can't kee
 test("the 8 MB cap counts UTF-8 bytes while the body streams, and applies to a feed file too", async () => {
   const root = fixture();
   const body = LIVE.replace("<title>Ardia</title>", `<title>${"é".repeat(4_500_000)}</title>`);
-  const result = await preflight({ version: "1.2.3", root, feed: FEED_URL, fetchImpl: async () => new Response(body, { status: 200 }) });
+  const result = await preflight({ version: "1.2.3", root, feed: FEED_URL, windowsFeeds: "none", fetchImpl: async () => new Response(body, { status: 200 }) });
   assert.match(result.results.filter((r) => r.level === "fail").map((r) => r.message).join("\n"), /is over 8388608 bytes/);
   const file = join(root, "big.xml");
   writeFileSync(file, body);

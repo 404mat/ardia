@@ -218,12 +218,12 @@ Before any of that, check the commit in about a second:
 scripts/release/preflight.mjs <version>    # --mode dry-run as the CI dry run checks it
 ```
 
-It reads the published appcast once and fails on everything that would stop the release later: a version that fits
+It reads the published appcast and both live Windows feeds once and fails on everything that would stop the release later: a version that fits
 no channel, missing, empty or unreadable notes, `ARDIA_VERSION`, `ARDIA_BUILD` or `ARDIA_MIN_MACOS` set more than
 once in `version.env` or a version that isn't `<version>`, a GPUI `Info.plist` template that stopped taking them from
 the build (`@VERSION@`, `@BUILD@`), a missing or mismatched plugin history entry for `v<version>`, a stable
-that isn't above the latest stable in the feed, and a build number that isn't above every build in it (stable and
-nightly share one feed). `release.sh` and the
+that isn't above the latest stable in the feed, a build number that isn't above every build in it (stable and
+nightly share one feed), and one that isn't above both live Windows feeds. `release.sh` and the
 Release workflow's `preflight` job run it first, so a stale build number fails in seconds instead of after the engine
 fetch and the build.
 
@@ -240,8 +240,8 @@ When `engine/` changed since the last published engine, wait for Engine CI (`.gi
 `engine/windows/prebuilt.json`) before cutting the release, or CI has nothing to link. (Manual local fallback
 only if building from `AC_CHROMIUM_BUILD`: `scripts/publish-engine.sh`.)
 
-`ARDIA_BUILD` in `version.env` is the build number Sparkle compares — it must go up every release, nightlies included
-(release.sh refuses one that isn't above every build in the published feed; read the current value with `grep ARDIA_BUILD version.env`). release.sh refuses to run
+`ARDIA_BUILD` in `version.env` is the build number Sparkle and installed Windows apps compare — it must go up every release, nightlies included
+(release.sh refuses one that isn't above every build in the published appcast and both live Windows feeds; read the current value with `grep ARDIA_BUILD version.env`). release.sh refuses to run
 if `ARDIA_VERSION` doesn't match, the notes file is missing, the tree has uncommitted app or engine
 changes, or `*.tsv` lacks a published engine for HEAD's engine key (`.agents/guides/releasing-reference.md` lists what it checks). It notarizes the app and the DMG with the
 `ardia` notarytool profile (an App Store Connect API key in the login keychain, set up 2026-09-26) and
@@ -549,8 +549,9 @@ one envelope, `windows-update.feed` ("ardia-windows-update 1" and a newline, the
 feed and its signature can never drift apart. `publish.sh` puts it on the latest stable release, where installed GPUI
 Windows apps read it (`releases/latest/download/windows-update-<channel>.feed`, `crates/app/src/windows_updates.rs`):
 a stable attaches it as `windows-update-stable.feed` and `windows-update-nightly.feed` (keeping the live nightly feed
-instead when its build is newer), a nightly uploads it over `windows-update-nightly.feed` unless the live one's build
-is already at or past it. A stable without Windows files carries both live feeds over, so `latest` never loses them.
+instead when its build is newer), a nightly uploads it over `windows-update-nightly.feed` unless the live one already
+offers that nightly. A build that isn't above the live feed of its own channel stops the publish before anything
+uploads, since installed apps would never take it (#20274). A stable without Windows files carries both live feeds over, so `latest` never loses them.
 A live feed that is listed but won't download, or that `scripts/release/windows-feed-check.mjs` refuses (not signed by
 the pinned key, a manifest installed apps would refuse, or a nightly on the stable feed), stops the publish, and after
 publishing `publish.sh` downloads each feed it put up and fails when the live bytes differ. Report whether both feeds moved.
