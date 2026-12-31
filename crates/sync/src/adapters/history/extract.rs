@@ -14,6 +14,9 @@ use super::{
     record_id,
 };
 use crate::adapters::AdapterMemory;
+use crate::adapters::source_token::{
+    history_extract_slot, history_source_slot, history_unions_slot,
+};
 
 #[derive(Default)]
 struct HistoryExtractAnchor {
@@ -37,10 +40,6 @@ struct AnchorState {
 #[derive(Clone, Default)]
 pub(super) struct Unions(HashMap<String, (String, Vec<i64>)>);
 
-fn unions_slot(profile: &ProfileId) -> String {
-    format!("history_unions:{}", profile.as_str())
-}
-
 impl Unions {
     fn holds(&self, key: &str, stamp: &str, visits: &[i64]) -> bool {
         self.0
@@ -56,7 +55,7 @@ pub(super) fn note_accepted<'a>(
     entries: impl Iterator<Item = &'a HistoryEntry>,
 ) {
     let mut guard = memory.lock();
-    let unions = Arc::make_mut(guard.slot::<Arc<Unions>>(&unions_slot(profile)));
+    let unions = Arc::make_mut(guard.slot::<Arc<Unions>>(&history_unions_slot(profile)));
     unions
         .0
         .retain(|key, (stamp, _)| records.record(key).is_some_and(|r| r.h == *stamp));
@@ -77,8 +76,14 @@ pub(super) fn note_accepted<'a>(
     }
 }
 
-pub(super) fn source_of(history: &Arc<History>, day: i64) -> u64 {
-    (Arc::as_ptr(history) as u64) ^ (day as u64).rotate_left(48)
+pub(super) fn source_of(
+    memory: &Mutex<AdapterMemory>,
+    profile: &ProfileId,
+    history: &Arc<History>,
+    day: i64,
+) -> u64 {
+    let key = history_source_slot(profile);
+    memory.lock().source_token(&key, history, day)
 }
 
 fn entry_value(
@@ -289,14 +294,14 @@ pub(super) fn extract_for_adapter(
     now: i64,
     cx: &ExtractContext,
 ) -> Extraction {
-    let slot_key = format!("history_extract:{}", profile.as_str());
+    let slot_key = history_extract_slot(profile);
     let state = cx.state();
     let can_anchor = state.joined
         && (state.applying.is_none() || cx.single_apply.is_some())
         && state.rebase.is_none()
         && !cx.has_overrides();
     let day = now / 86_400_000;
-    let source = source_of(&history, day);
+    let source = source_of(memory, profile, &history, day);
     let prev = if can_anchor {
         memory
             .lock()
@@ -308,7 +313,7 @@ pub(super) fn extract_for_adapter(
     };
     let unions = memory
         .lock()
-        .slot::<Arc<Unions>>(&unions_slot(profile))
+        .slot::<Arc<Unions>>(&history_unions_slot(profile))
         .clone();
     let mut used_incremental = false;
     let (extraction, twice_live) = prev
@@ -639,7 +644,7 @@ mod tests {
         let mut published_local = 0usize;
         let mut incremental_hits = 0usize;
         let mut full_fallbacks = 0usize;
-        let slot_key = format!("history_extract:{}", profile.as_str());
+        let slot_key = history_extract_slot(&profile);
         for &op0 in &OPS {
             for &op1 in &OPS {
                 for &op2 in &OPS {

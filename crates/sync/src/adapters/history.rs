@@ -226,7 +226,7 @@ impl Adapter for HistoryAdapter {
         let day = self.now() / 86_400_000;
         state
             .history_of(&self.profile)
-            .map(|h| extract::source_of(h, day))
+            .map(|h| extract::source_of(&self.cx.memory, &self.profile, h, day))
     }
 
     fn edited_at(&self, value: &Value) -> Option<i64> {
@@ -925,5 +925,80 @@ mod tests {
         let mut adapter = adapter(&cx, &profile);
         let ecx = ExtractContext::new(&state, 0);
         assert!(adapter.extract(&ecx).is_none());
+    }
+
+    #[test]
+    fn visits_shortly_after_applying_remote_history_still_sync() {
+        use state::sync_engine::Clock;
+        use state::sync_engine::scope::{ScopeOptions, SyncScopeArgs, sync_scope};
+
+        let now = 1_750_000_000_000;
+        let time: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(move || now);
+        let profile = ProfileId::default_profile();
+        let sync_real = |transport: &MemoryTransport,
+                         cx: &CycleContext,
+                         scope: &mut ScopeState,
+                         device: &str| {
+            let mut clock = Clock::with_clock(device, None, time.clone());
+            for record in scope.records.values() {
+                clock.observe(&record.h);
+            }
+            let adapter = HistoryAdapter::new(cx.clone(), profile.clone()).with_clock(time.clone());
+            let options = ScopeOptions {
+                persist_applying: Some(Box::new(|_| Ok(()))),
+                monotonic: || 1_000.0,
+                through_sleep: &|| 1_000,
+                ..ScopeOptions::default()
+            };
+            sync_scope(SyncScopeArgs {
+                scope: "p:x",
+                state: scope,
+                transport,
+                adapters: &mut [Box::new(InTodaysNames(adapter))],
+                clock: &mut clock,
+                device,
+                now: &*time,
+                options,
+            })
+            .expect("the cycle runs");
+        };
+        for count in 1..=4 {
+            let transport = MemoryTransport::default();
+            let (a, _) = fake::context(
+                state_with(vec![entry("https://from-a.example/", "A", &[now - 100])]),
+                "AAAA",
+            );
+            let (b, _) = fake::context(state_with(vec![]), "BBBB");
+            let mut sa = joined();
+            let mut sb = joined();
+            sync_real(&transport, &a, &mut sa, "AAAA");
+            sync_real(&transport, &b, &mut sb, "BBBB");
+            assert!(sb.applying.is_some());
+            sync_real(&transport, &b, &mut sb, "BBBB");
+            assert!(sb.applying.is_some());
+            for i in 0..count {
+                let url = format!("https://new-{count}-{i}.example/");
+                b.host.update_state(|state| {
+                    let mut next = state.clone();
+                    let engine = next.engine_profile(&profile);
+                    let mut hist = (**next.history.get(&engine).unwrap()).clone();
+                    hist.record_visit(&url, "New", None, now + i64::from(i));
+                    Arc::make_mut(&mut next.history).insert(engine, Arc::new(hist));
+                    (Some(next), ())
+                });
+            }
+            for _ in 0..3 {
+                sync_real(&transport, &b, &mut sb, "BBBB");
+                sync_real(&transport, &a, &mut sa, "AAAA");
+            }
+            let ha = a.host.state().history_of(&profile).unwrap().clone();
+            for i in 0..count {
+                let url = format!("https://new-{count}-{i}.example/");
+                assert!(
+                    ha.get(&url).is_some(),
+                    "visit {i} of {count} never reached device A"
+                );
+            }
+        }
     }
 }
