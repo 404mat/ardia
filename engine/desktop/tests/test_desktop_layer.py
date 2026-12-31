@@ -1683,6 +1683,46 @@ int main() {
 }
 """)
 
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_a_window_keeps_its_loading_timer_only_while_shown_with_another_tab_loading(self):
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        self.compile_and_run(r"""
+#include <algorithm>
+#include <cassert>
+#include <memory>
+#include <vector>
+namespace base {
+struct OnceClosure { explicit operator bool() const { return false; } void Run() {} };
+template <typename T> struct AutoReset { AutoReset(T*, T) {} ~AutoReset() {} };
+}
+namespace content { struct WebContents { bool loading; }; }
+namespace tabs { struct TabModel { content::WebContents* contents; }; }
+enum AddTabTypes { ADD_NONE };
+struct TabStripModel : std::vector<content::WebContents*> {
+  static constexpr int kNoTab = -1;
+  int count() { return size(); }
+  int GetIndexOfWebContents(content::WebContents* tab) { return std::ranges::find(*this, tab) - begin(); }
+  auto DetachTabAtForInsertion(int i) { auto tab = std::make_unique<tabs::TabModel>(at(i)); erase(begin() + i); return tab; }
+  void InsertDetachedTabAt(int, std::unique_ptr<tabs::TabModel> tab, AddTabTypes) { push_back(tab->contents); }
+};
+struct Browser { TabStripModel strip; bool shown, minimized, timer = true; TabStripModel* GetTabStripModel() { return &strip; } };
+struct BrowserWindow : Browser {
+  static BrowserWindow* FromBrowser(Browser* browser) { return static_cast<BrowserWindow*>(browser); }
+  bool IsVisible() { return shown; }
+  bool IsMinimized() { return minimized; }
+  void UpdateLoadingAnimations(bool visible) { timer = visible && std::ranges::any_of(strip, &content::WebContents::loading); }
+};
+struct DesktopHostCore { bool moving_tab_; bool MoveTab(content::WebContents*, Browser*, Browser*, base::OnceClosure); };
+""" + re.search(r'^bool DesktopHostCore::MoveTab\(.*?^}\n', core, re.M | re.S)[0] + r"""
+int main() {
+  for (int state = 0; state < 8; ++state) {
+    content::WebContents link{true}, other{bool(state & 1)};
+    BrowserWindow from{{{{&other, &link}}, bool(state & 2), bool(state & 4)}}, to{};
+    assert(DesktopHostCore().MoveTab(&link, &from, &to, {}) && from.timer == (other.loading && from.shown && !from.minimized));
+  }
+}
+""")
+
     def compile_and_run(self, program, *flags):
         compiler = os.environ.get('CXX', 'c++')
         with tempfile.TemporaryDirectory(prefix='ardia-desktop-webui-process-') as scratch:

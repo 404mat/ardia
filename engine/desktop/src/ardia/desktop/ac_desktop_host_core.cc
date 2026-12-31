@@ -21,6 +21,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
@@ -447,6 +448,9 @@ bool DesktopHostCore::MoveTab(content::WebContents* contents,
   if (!moved) {
     return false;
   }
+  BrowserWindow* window = BrowserWindow::FromBrowser(from);
+  window->UpdateLoadingAnimations(window->IsVisible() &&
+                                  !window->IsMinimized());
   TabStripModel* dest = target->GetTabStripModel();
   dest->InsertDetachedTabAt(dest->count(), std::move(moved),
                             AddTabTypes::ADD_NONE);

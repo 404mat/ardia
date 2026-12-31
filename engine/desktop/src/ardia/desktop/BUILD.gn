@@ -136,6 +136,7 @@ source_set("host") {
     "//chrome/browser/profiles:profile",
     "//chrome/browser/resource_coordinator",
     "//chrome/browser/search_engines",
+    "//chrome/browser/ui:browser_window_header",
     "//chrome/browser/ui:recently_audible_helper",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/browser_window:create_browser_window",
