@@ -7,7 +7,7 @@ import { OWNERS, register, SKIPPED } from "../commands/index.ts";
 import { canonical } from "../engine/command.ts";
 import { ACTION_NOT_FOLLOWED, actionNotFollowed } from "../engine/heal.ts";
 import { type Healed, runHealed } from "../engine/step.ts";
-import { normalizeUrl, parse } from "../commands/parse.ts";
+import { normalizeUrl, parse, UnknownFlag } from "../commands/parse.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { MUTATING } from "../daemon/names.ts";
 import { safeCode } from "../codes.ts";
@@ -312,7 +312,10 @@ async function answerCall(
   if (error !== null) {
     const prefix = heals.length > 0 ? `${heals.join("\n")}\n` : "";
     const refusal = actionNotFollowed(error) ? `\n→ not followed for you: ${ACTION_NOT_FOLLOWED}` : "";
-    return { ok: false, error: `${prefix}${error.text}${refusal}`, code: error.code ?? null };
+    const message = error instanceof UnknownFlag && (error.flagName === "--no-changes" || error.flagName === "--no-text")
+      ? `Move ${error.flagName} outside browse(). Run \`ardia browse ${error.flagName} script check.js\`.`
+      : error.text;
+    return { ok: false, error: `${prefix}${message}${refusal}`, code: error.code ?? null };
   }
   const done = result as Result;
   const outcomes = Array.isArray(done.batch) ? (done.batch as Record<string, unknown>[]) : [];

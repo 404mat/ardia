@@ -40,6 +40,7 @@ EOF
 
 - **Tabs & cleanup:** `openTab(url, { label })`, `openTabs(urls)`, `withTab(url, fn)`, `withTabs(urls, fn)`, `attachActiveTab()`, `attachTab(idOrUrl)`, `closeTab(p)`, `closeTabs({ keep })`, `keepTabs(p)`, `listTabs()`. Leave 0 unwanted tabs open (`withTab`/`withTabs`, `closeTabs({ keep })`, or `--close --keep <label>`); never navigate or close the user's active tab unless asked.
 - **Read & act on `p`:** `snapshot(p, { interactive: true })` (auto-diffs), `p.read()`, `p.form({ all: true })`, `p.query(sel, { fields })`, `p.fetch(url)`, `p.evaluate(fn)`, `p.screenshot({ annotate: true })`, `p.mouse.clickBatch(pts)`, `p.mouse.stroke(pts)`, `p.getByRole`/`getByLabel`/`getByText`/`locator` (`.click()`, `.fill()`, `.selectOption()`, `.allTexts()`, `.waitFor()`), `p.fillForm(obj)`, `read(urls)`, `readUrls(urls)`. Pass snapshot refs directly (`p.click('@e5')`).
+- **Change reports:** If your script waits for its own result, run `ardia browse --no-changes script check.js` to skip the report and the usual wait for the page to settle. To omit just the page text, use `--no-text`. Both flags go outside `browse()`.
 - **One-liners (`ardia browse`):** `ardia browse here`, `ardia browse open <url> --read`, `ardia browse read <u1> <u2>`, `ardia browse screenshot --annotate page.png`, `ardia browse close`. Run `ardia browse --help-all` for the full command catalog.
 
 ## Safety & References
