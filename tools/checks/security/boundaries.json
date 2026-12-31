@@ -1017,7 +1017,7 @@
       "source": "native",
       "guard": "Startup cleanup of saved lines the picker couldn't have written, with a deadline",
       "checks": [
-        "engine/scripts/ubo.sh#ardiaCleanHidingRules"
+        "crates/app/resources/ubo.sh#ardiaCleanHidingRules"
       ],
       "findings": [
         "A2",

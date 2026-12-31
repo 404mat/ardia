@@ -251,6 +251,12 @@ test("a pull request that changes any PowerShell script runs the check that a pr
   assert.deepEqual([...scripts, "scripts/dev/agent/new.ps1", "tools/new.psm1"].filter((file) => !picksFor(file)("tools/checks/invariants.test.mjs")), []);
 });
 
+test("every shell script picks the invariants, which look for a second copy of it", () => {
+  const scripts = execFileSync("git", ["ls-files", "-z", "--", "*.sh", ":!third_party"], { encoding: "utf8" }).split("\0").filter(Boolean);
+  assert.ok(scripts.includes("packaging/cli/install.sh") && scripts.includes("infra/site/deploy.sh"));
+  assert.deepEqual([...scripts, "new.sh"].filter((file) => !picksFor(file)("tools/checks/invariants.test.mjs")), []);
+});
+
 test("a pull request that changes anything the privacy host scan reads runs it", () => {
   const scan = readFileSync("tools/checks/privacy-endpoints.test.mjs", "utf8").match(/const SCANNED = \[([\s\S]*?)\];/)[1];
   const roots = [...scan.matchAll(/"([^"]+)"/g)].map((match) => match[1]);

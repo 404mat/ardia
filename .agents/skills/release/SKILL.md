@@ -180,16 +180,16 @@ update themselves from the network, as uBO's do everywhere):
 
 ```bash
 scripts/build/update-ubo.sh     # "uBO <x> is the latest release", or "uBO <old> -> <new> (sha256 …)"
-git add engine/scripts/ubo.sh && git commit -m "Content blocker: uBlock Origin <new>"   # only if it moved
+git add crates/app/resources/ubo.sh && git commit -m "Content blocker: uBlock Origin <new>"   # only if it moved
 scripts/build/update-ubol.sh    # WebKit pages: uBlock Origin Lite's Safari rulesets, converted to WebKit content rules
-git add engine/scripts/ubol.sh && git commit -m "WebKit content blocker: uBlock Origin Lite <new>"   # only if it moved
+git add crates/app/resources/ubol-webkit.sh && git commit -m "WebKit content blocker: uBlock Origin Lite <new>"   # only if it moved
 ```
 
 WebKit pages block with uBlock Origin Lite's rulesets (its Safari build), which, like uBOL everywhere, change only
 with a new uBOL release, so they are as fresh as the last Ardia release that moved `UBOL_VERSION`.
 
 It checks the zip against GitHub's SHA-256 digest and the manifest's version, rewrites the pin in
-`engine/scripts/ubo.sh` and installs it into `engine/vendor/ubo`. Verify after release.sh
+`crates/app/resources/ubo.sh` and installs it into `engine/vendor/ubo`. Verify after release.sh
 that the export carries it: `python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])'
 dist/<version>/export/Ardia.app/Contents/Resources/Extensions/ublock/manifest.json` prints the
 pinned `UBO_VERSION` followed by ubo.sh's patch level as a fourth part (`1.75.0.8`: uBO refreshes its cached
@@ -197,7 +197,7 @@ scriptlets when that version changes, so our patches reach existing profiles), a
 the release is odd (no digest, a version mismatch): keep the old pin and say so in the report.
 
 Profiles updating from `1.77.4b45` or later keep their compiled filter lists while `compiledMagic` is unchanged. When the
-pin moves, always raise `compiledMagic` in both `ubo.sh` copies, then run
+pin moves, always raise `compiledMagic` in `ubo.sh`, then run
 `node --test engine/tests/ubo-compiled-lists.test.mjs` and record the values it reports in that file.
 
 For a stable bump (`nightly.mjs` does it for a nightly), append a row to `plugins.<name>` in `spec/data/official-plugins-history.json`
