@@ -795,7 +795,11 @@ generation it was given and asks again when a connection is refused.
   passing, or the control connection closing revokes that token (`ac_cli_token_revoke {grant}`): the engine refuses it
   from then on, checks liveness synchronously on every CDP command and event, and closes every DevTools connection
   opened with it. A granted connection never falls back to `ArdiaControl.json`. The file still holds the server token
-  until #3928 moves it off disk, so a program that reads the file isn't held by this.
+  until #3928 moves it off disk, so a program that reads the file isn't held by this. The control connection takes one
+  of the socket's connection slots (32 on macOS and Linux) for as long as the token is wanted, so a client that is done
+  with its DevTools connection can close this one too and ask again for a fresh token when it reconnects. The
+  `ardia browse` daemon does so when it idles out its DevTools link (Command Line releases after 0.12.1);
+  earlier daemons keep the connection until they exit.
 - **Control off** answers `failed` "Control is off.", when the request arrives and again when the read comes back.
   Turning it off hangs up every program's connection and revokes the tokens those connections were given
   (`retire_control_programs` in `control_doorbell/coordinator.rs`). If the client leaves first, it's `failed` too and
