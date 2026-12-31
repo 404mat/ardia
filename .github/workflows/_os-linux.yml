@@ -207,7 +207,7 @@ jobs:
       - build
       - sign
     if: '!cancelled() && needs.build.result == ''success'' && (inputs.mode == ''ci'' || needs.sign.result == ''success'')'
-    runs-on: ${{ matrix.cpu == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.mode == 'ci' && (matrix.cpu == 'arm64' && 'blacksmith-8vcpu-ubuntu-2404-arm' || 'blacksmith-8vcpu-ubuntu-2404') || (matrix.cpu == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

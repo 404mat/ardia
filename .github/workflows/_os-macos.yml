@@ -153,6 +153,18 @@ jobs:
           path: ${{ runner.temp }}/ui-goldens
           if-no-files-found: ignore
           retention-days: 7
+      - name: Build the AppKit keyboard tests for an unlocked Mac
+        timeout-minutes: 30
+        if: inputs.mode == 'ci' && inputs.mac_keyboard
+        run: scripts/ci/desktop.sh keyboard-build "$RUNNER_TEMP/appkit-tests"
+      - if: inputs.mode == 'ci' && inputs.mac_keyboard
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: appkit-tests
+          path: ${{ runner.temp }}/appkit-tests
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
       - if: inputs.mode == 'release'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -282,28 +294,17 @@ jobs:
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: node scripts/ci/select-root-tests.mjs --run-mac
       - if: inputs.mode == 'ci' && inputs.mac_keyboard
-        uses: ./.github/actions/rust-env
-        id: rust
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-appkit
-          lock_hash: ${{ hashFiles('Cargo.lock') }}
-          metal: 'true'
-          target: ${{ matrix.cpu == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
+          name: appkit-tests
+          path: ${{ runner.temp }}/appkit-tests
       - name: AppKit keyboard and activation regressions
         timeout-minutes: 15
         if: inputs.mode == 'ci' && inputs.mac_keyboard
         env:
+          APPKIT_TEST_DIR: ${{ runner.temp }}/appkit-tests
           ARDIA_REQUIRE_KEYBOARD: '1'
-        run: |
-          scripts/ci/desktop.sh keyboard
-          cargo test --locked -p engine --test appkit_main_thread
-      - uses: ./.github/actions/rust-cache-save
-        if: inputs.mode == 'ci' && inputs.mac_keyboard && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        with:
-          key_prefix: ${{ steps.rust.outputs.key_prefix }}
-          lock: ${{ steps.rust.outputs.lock }}
-          save: ${{ steps.rust.outputs.save }}
-          main_scope: ${{ steps.rust.outputs.main_scope }}
+        run: scripts/ci/desktop.sh keyboard
       - if: inputs.mode == 'release'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:

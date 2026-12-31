@@ -3200,6 +3200,7 @@ class RunnerTest(unittest.TestCase):
                         self.assertLessEqual(budget, (deadline - 5) * 60)
                     checked.add((platform, step.splitlines()[0]))
         self.assertEqual(checked, {("windows", "name: Native tests"), ("macos", "name: Native tests"),
+                                   ("macos", "name: Build the AppKit keyboard tests for an unlocked Mac"),
                                    ("macos", "name: AppKit keyboard and activation regressions")})
         checks = (github / "actions/checks/action.yml").read_text()
         deadline = int(re.search(r"timeout --verbose -k 30s (\d+)m xvfb-run -a scripts/build/linux/keyring-session cargo test", checks).group(1))

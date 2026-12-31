@@ -12,7 +12,7 @@ time alone, before moving a job to GitHub.
 Still on GitHub on purpose: every vouch gate and the manual merge check (untrusted code starts no paid job, and the landing
 rules pin their machine), `checks.yml`'s repository tests (`signed-carryover.test.mjs` starts a script that changes
 keychains and refuses any machine but GitHub's, and `crash-report-test.test.mjs` needs a network namespace with only
-loopback, which Blacksmith doesn't give), signing and notarizing, Windows verification, and the release and packaging jobs in
+loopback, which Blacksmith doesn't give; `root-tests` sets `ARDIA_REQUIRE_CRASH_FIXTURES=1`, so a missing one fails), signing and notarizing, native Windows Arm64 verification, and the release and packaging jobs in
 `release.yml`, `linux.yml` and `windows.yml`.
 
 GitHub's five Macs are left to these jobs:
@@ -25,9 +25,11 @@ GitHub's five Macs are left to these jobs:
 - `release-mobile.yml` `release` and `upload`, and `engine-pgo.yml` `train` for Mac engines.
 - `macos-scripts.yml` `test`, a few minutes on a pull request that changes a Mac-only script test or a script it names
   (#10104). A free Linux job decides first, so other pull requests take no Mac.
-- `mac-keyboard.yml` `test`, about ten minutes on a pull request that changes keyboard or activation code in Ardia's Mac windows (#18152).
-  Its tests ask macOS which window has the keyboard. On Blacksmith's macOS 27 Macs a test app can't come to the front, so
-  no window has it there. A free Linux job looks at the changed lines first, so other changes to those files take no Mac.
+- `_os-macos.yml` `test` on a pull request that changes keyboard or activation code in Ardia's Mac windows (#18152). Its tests
+  ask macOS which window has the keyboard. Blacksmith's Macs have a locked screen, so no window has it there. The gate looks
+  at the changed lines first, so other changes to those files take no Mac. `build` compiles `question_keeps_keyboard` and
+  `appkit_main_thread` on Blacksmith and hands them over as the run's `appkit-tests` artifact, so the GitHub Mac only runs
+  them (#19579). Keep Cargo and Metal off that job.
 
 ## When a release needs the machines
 
@@ -80,13 +82,14 @@ runners with fewer than 6 cores `test-runner.py` builds the test binaries before
 | `blacksmith-32vcpu-ubuntu-2404` | `engine-android.yml` `chromium` (full Android Chromium build), `engine-ci.yml` `pr-tree` and `main-tree`, `engine-pgo.yml` `build` (Linux and Windows x64 cross-builds need the Chromium sticky disk), `engine-seed-tree.yml` `chunk`, `engine-series-base.yml` `pack-linux` |
 | `blacksmith-16vcpu-ubuntu-2404` | `mobile-core.yml` `android` (with an empty Cargo cache it ended after 450 s on 4 vCPUs, 301 s on 8 and 216 s on 16, #16357; its sticky disk holds Cargo and Gradle, #18497), `gpui.yml` `linux` (build-only with sticky disk + `CARGO_INCREMENTAL=1`, fanning shards to `blacksmith-4vcpu-ubuntu-2404`; costs the same as 8 vCPU only while it stays under 60 s), `linux.yml` `gpui-x64` (x64) for releases only (`inputs.version != ''`), `android-release.yml` `release` |
 | `blacksmith-16vcpu-ubuntu-2404-arm` | `linux.yml` `gpui-arm64` whenever it builds the packages (on arm64/engine/packaging `main` pushes, releases, `full-ci`, and `prebuilt-engines-linux-arm64.tsv` changes) |
-| `blacksmith-8vcpu-ubuntu-2404` | `scripts/dev/agent/run --ci` (the default runner) and `--runner ubuntu`, `linux.yml` `gpui-x64` (all unversioned x64 `ci-package` builds with sticky disk, including full CI), `deploy.yml` `docs` and `dashboard`, `deploy-site.yml` `build` |
-| `blacksmith-8vcpu-ubuntu-2404-arm` | `linux.yml` `gpui-verify-arm64` (X11 and Wayland smokes, one runner each) |
+| `blacksmith-8vcpu-ubuntu-2404` | `_os-linux.yml` `test (x64)` and `ci.yml` `cli` on pull requests, `scripts/dev/agent/run --ci` (the default runner) and `--runner ubuntu`, `linux.yml` `gpui-x64` (all unversioned x64 `ci-package` builds with sticky disk, including full CI), `deploy.yml` `docs` and `dashboard`, `deploy-site.yml` `build` |
+| `blacksmith-8vcpu-ubuntu-2404-arm` | `_os-linux.yml` `test (arm64)` and `ci.yml` `cli` on pull requests, `linux.yml` `gpui-verify-arm64` (X11 and Wayland smokes, one runner each) |
 | `blacksmith-4vcpu-ubuntu-2404` | `linux.yml` `gpui-verify` (X11 and Wayland smokes, one runner each) and `gpui-install` (one runner per deb, RPM and Flatpak suite), which start with the build and wait for it, `gpui.yml` `linux-test` shards, `linux-engine-fixtures.yml` `checks`, `kani.yml` `prove`, `rust.yml`'s Linux test jobs, `mobile-core.yml` `rust` and `android-engine`, `gpui.yml` `lint` and `windows-lint` (sticky disks + `CARGO_INCREMENTAL=1`, finishing well ahead of the GPUI critical path at half the 8-vCPU rate) |
 | `blacksmith-2vcpu-ubuntu-2404` | `engine-ci.yml` `keepalive` (Mon/Thu sticky-disk mount without repo checkout) |
-| `blacksmith-8vcpu-windows-2025` | `scripts/dev/agent/run --runner windows` (the same commands took 17 to 50 minutes on four-core `windows-latest`) |
+| `blacksmith-8vcpu-windows-2025` | `_os-windows.yml` `test (x64)` on pull requests, `scripts/dev/agent/run --runner windows` (the same commands took 17 to 50 minutes on four-core `windows-latest`) |
 | `blacksmith-16vcpu-windows-2025` | `gpui.yml` `windows-build` (compiles the Windows GPUI tests and runs them in place, GUI harnesses included), `windows.yml` `gpui-x64-build` (a run without installers also assembles and smoke tests the app here; full runs and releases do that on free `windows-latest`), and `windows.yml` `gpui-arm64-build` (cross-compiles `aarch64-pc-windows-msvc` before `gpui-arm64` runs native verification on `windows-11-arm`) |
 | `blacksmith-12vcpu-macos-27` | `gpui.yml` `macos` (runs on every ready pull request that touches macOS-native/shared UI/GPUI/workspace code so it stays well under 4 minutes), `engine-ci.yml` `pr-mac` and `main-mac` (incremental engine builds, kept off the contended 6-vCPU Mac pool, #16256; `main-mac` overlaps `publish.sh` with `mac_tree.sh pack`), `mobile-core.yml` `xcframework` (Simulator-only `mobile-ci` + Debug Xcode CAS), `engine-pgo.yml` `build` (macOS and Windows arm64 need the Apple Silicon engine builder for the instrumented Chromium compile), `engine-seed-mac.yml` `chunk`, `engine-series-base.yml` `pack-mac`, `release.yml` `build` and `intel-build` (compile and hand off unsigned archives with dSYMs) |
+| `blacksmith-6vcpu-macos-26` | `ci.yml` `cli` on macOS |
 | `blacksmith-6vcpu-macos-27` | `_os-macos.yml` `test (x64)` (Rosetta 2 Intel release launch check: on free `macos-26` the `x86_64` app hangs past 180 s with an empty `app.out.log` and an orphaned `Ardia` process, #10622, #19937), plus legacy `scripts/dev/agent/run --runner macos`, `gpui.yml` `macos-lint`, `rust.yml` `core-macos`, `perf-gate.yml` `test`, `mobile-core.yml` `ui` (`swift test` on its own machine, because behind the simulator tests and app build it pushed iPhone pull requests past 5 minutes; it still ends before `xcframework`, #16333), `gpui.yml` `bundle` (PR/tag DMG only; skipped on `main` pushes), `release.yml` `macos-tests` (sync and four root suites when preflight needs fresh coverage; no secrets) |
 
 Keep arm64 deltas parallel with smoke and invariant checks. Serial `BinaryDelta` on `macos-26` previously
@@ -168,12 +171,10 @@ runner change (#8419 moved `checks` and the Linux and Windows feed signing, and 
 
 ## The check
 
-`scripts/ci/runners.test.mjs` (run by `node --run test:root`) reads every workflow's jobs and fails when a job runs on
-anything but a free GitHub label, unless `BLACKSMITH_ALLOWED` names that workflow, that job and that exact Blacksmith
-label. `GITHUB_MAC_JOBS` lists the only jobs that may use GitHub's five Macs. A runner picked by an expression counts as every label it can pick; one it can't read (`${{ inputs.runner }}`, a
-matrix with no listed runner, a runner group, `self-hosted`) fails. An allowlist entry whose job is gone or has moved
-fails too, so the list only shrinks. Every job that calls `vouch.gate` (one per gated workflow, `engine-ci.yml`'s `vouch` included) must run
-on `ubuntu-24.04`, so an unvouched fork PR starts no paid job. Moving a job onto Blacksmith means adding it there with the reason in the commit.
+`scripts/ci/runners.test.mjs` checks the Blacksmith labels in every workflow against `.github/actionlint.yaml`.
+`BLACKSMITH_ALLOWED` pins the runner expressions for the CLI and the Linux and Windows CI tests, including the
+GitHub release and Windows Arm64 branches. Update both lists and the testing guide when changing these routes.
+Keep vouch gates on `ubuntu-24.04` and record why a paid runner is needed in the commit.
 
 The privileged workflows (`land.yml`, `land-tables.yml`, `vouch-*.yml`, `cla.yml`, `stale.yml`, `engine-command.yml`, `engine-store.yml`)
 run only on `ubuntu-24.04`: `.github/land/gate.test.cjs` (`REVIEWED_RUNNERS`) flags any other runner as a changed

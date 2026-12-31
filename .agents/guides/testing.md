@@ -130,14 +130,11 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   suites and checks), not on the rest of the Mac, iPhone, Android or Windows native code; `windows-engine-inputs.yml`
   starts on the engine inputs `check_inputs.py` reads; `deploy.yml` starts on `main` only for paths one of its services
   deploys from. Its `docs` and `dashboard` jobs and the site's `build` run on `blacksmith-8vcpu-ubuntu-2404`.
-- `gpui.yml` checks the GPUI workspace on Ubuntu and macOS, with native attached tests on macOS, Linux and
-  Windows. The PR and release rules are in [GPUI CI](#gpui-ci).
-- The heavy workflows (`mobile-core.yml`, `linux.yml`, `rust.yml`, `gpui.yml`, `engine-series.yml`) run their vouch
-  `gate` job only for pull requests from forks. Pushes, manual runs and branches of this repository skip it and start
-  the build at once. A newer push or pull request run cancels the one before it (`engine-series.yml` cancels only
-  superseded pull request runs: each push runs on its own). A new manual run of a topic branch cancels the previous
-  one in `linux.yml`, `kani.yml`, `linux-engine-fixtures.yml` and `perf-gate.yml`; other manual runs, and all on `main`,
-  tags or with a version, each have their own group and are never cancelled.
+- `scripts/ci/desktop.sh keyboard-build` collects `question_keeps_keyboard` and `appkit_main_thread` on the Blacksmith Mac
+  when keyboard code changed. The unlocked GitHub `macos-26` job runs both from `APPKIT_TEST_DIR` with
+  `ARDIA_REQUIRE_KEYBOARD=1`. A missing executable or failure to acquire the keyboard fails the job.
+- `ci.yml` runs the gate on `ubuntu-24.04` before starting any reusable OS workflow. A newer run for the
+  same pull request cancels its predecessor. Adding `land` or `full-ci` starts a new run.
 - `linux-engine-fixtures.yml` lists the `scripts/lib` files its fixtures reach and leaves out `scripts/build/linux` tests and a few
   scripts none reaches. `workflow-paths.test.mjs` follows the names from the fixtures and fails when a reached file is missing.
 - A push to main scopes `linux.yml`, `windows.yml` and `mobile-core.yml` from everything that changed since main's last

@@ -2,6 +2,19 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { jobs, readYaml, workflows } from "./workflows.mjs";
 
+const BLACKSMITH_ALLOWED = {
+  "ci/cli": "${{ matrix.runner == 'macos-26' && 'blacksmith-6vcpu-macos-26' || matrix.runner == 'ubuntu-24.04-arm' && 'blacksmith-8vcpu-ubuntu-2404-arm' || 'blacksmith-8vcpu-ubuntu-2404' }}",
+  "_os-linux/test": "${{ inputs.mode == 'ci' && (matrix.cpu == 'arm64' && 'blacksmith-8vcpu-ubuntu-2404-arm' || 'blacksmith-8vcpu-ubuntu-2404') || (matrix.cpu == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}",
+  "_os-windows/test": "${{ matrix.cpu == 'arm64' && 'windows-11-arm' || inputs.mode == 'ci' && 'blacksmith-8vcpu-windows-2025' || 'windows-2025' }}",
+};
+
+test("long PR checks use Blacksmith while releases and native Windows ARM64 stay on GitHub", () => {
+  for (const [path, runner] of Object.entries(BLACKSMITH_ALLOWED)) {
+    const [workflow, id] = path.split("/");
+    assert.equal(workflows[workflow].jobs[id]["runs-on"], runner, path);
+  }
+});
+
 test("extra actionlint runner labels are explicit, current and reserved for their declared jobs", () => {
   assert.equal(workflows["engine-android"].jobs.chromium["runs-on"], "blacksmith-32vcpu-ubuntu-2404");
   const allowed = readYaml("../actionlint.yaml")["self-hosted-runner"].labels;

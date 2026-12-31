@@ -491,7 +491,7 @@ jobs:
       - build
       - sign
     if: '!cancelled() && needs.build.result == ''success'' && (inputs.mode == ''ci'' || needs.sign.result == ''success'')'
-    runs-on: ${{ matrix.cpu == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
+    runs-on: ${{ matrix.cpu == 'arm64' && 'windows-11-arm' || inputs.mode == 'ci' && 'blacksmith-8vcpu-windows-2025' || 'windows-2025' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
