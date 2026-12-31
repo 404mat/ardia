@@ -264,11 +264,12 @@ fn reopened_in_place(before: &BrowserState, action: &Action, was: &Tab, now: &Ta
     matches!(
         action,
         Action::ReopenClosed { .. } | Action::RestoreClosed { .. }
-    ) && before
-        .closed
-        .tabs
-        .iter()
-        .any(|c| c.pinned_tile && c.tab_id.as_ref() == Some(&was.id) && c.tab.url == now.url)
+    ) && before.closed.tabs.iter().any(|c| {
+        c.pinned_tile
+            && c.tab_id.as_ref() == Some(&was.id)
+            && c.tab.profile_id == now.profile_id
+            && c.tab.url == now.url
+    })
 }
 
 fn known_replacement(
@@ -313,7 +314,8 @@ fn listed_under_its_pin(after: &BrowserState, tab: &Tab) -> bool {
     closed.any(|c| {
         let listed_id = c.tab_id.as_ref().map(TabId::as_str);
         let its_tab = c.tab_id.as_ref().and_then(|id| after.tabs.get(id));
-        let opens_in_the_pin = c.pinned_tile && its_tab.is_some_and(|t| t.is_pinned());
+        let opens_in_the_pin = c.pinned_tile
+            && its_tab.is_some_and(|t| t.is_pinned() && t.profile_id == c.tab.profile_id);
         c.pin_key.as_deref().or(listed_id) == Some(tab.pin_key())
             && !opens_in_the_pin
             && c.tab.profile_id == tab.profile_id
