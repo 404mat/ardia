@@ -21,7 +21,7 @@ End-to-end checks need a built app and are run by hand. Checks written in Node s
 
 | Check | Run | Guards |
 | --- | --- | --- |
-| Release smoke test | `scripts/release/macos-smoke.sh` (the `release` skill; CI's `macos-smoke`, `macos-smoke-rn` and `gpui-update-smoke` jobs) | Every release, whole |
+| Release smoke test | `scripts/release/macos-smoke.sh` (the `release` skill) | Every release, by hand, because no workflow runs it. On Apple Silicon it checks the app's identity and that Sparkle updates the previous build from the whole zip. It doesn't install a delta (`delta-test.sh` skips outside GitHub Actions), check that the previous build's data opens, or check Intel ([steps and gaps](releasing-reference.md)). |
 | Engine patches | `python3 engine/patches/series.py check` | The patch series reproduces the Chromium tree (`spec/engine/build.md`) |
 | Native perf | `node scripts/perf/desktop/native-bench.mjs --app <Release app> --out <dir>` | Launch, idle, memory, tab and window latency; the release perf gate (`scripts/perf/README.md`) |
 | Password save offer | `node scripts/password-save-check.mjs <Ardia.app>` (Mac) | A sign-in on a real form makes the engine offer to save the login (`chromium-password-bubble-hook.patch`, #11119). Run it when that patch or its Chromium base changes |
@@ -80,9 +80,13 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   `scripts/ci/select-root-tests.test.mjs` fails when a root test names or scans a file that doesn't select it. List a root file a
   test only writes into a temporary repo in its `FIXTURE_NAMES`, and build a folder you
   only use as a fixture with a template (`${top}/${folder}/`) so it does not route.
-- `checks` and `root-tests` in `ci.yml` and the generalized tests in `release.yml` fetch full history: the Windows engine
+- `checks` and `root-tests` in `ci.yml` fetch full history: the Windows engine
   pin checks need it, and an engine key test and a `warm-main` test skip without it. Keep these checkouts unfiltered. The
   previous root suite's `blob:limit=300k` fetch could stall (#19220).
+- **`generalized-tests` in `release.yml`** runs no tests, despite its name (#20244). On `ubuntu-24.04` it picks the release commit, runs
+  the release preflight and requires a finished, successful `ci.yml` push run on `main` for exactly that commit. If `verify-formal.yml` or `engine.yml`
+  ran for it, that run must have finished without failing too. It fetches one commit, or full history when `commit` or `from_run` is set, because
+  `release-source.sh` then has to find another commit.
 - **Linux Rust tests in `ci.yml`** (#20067): `rust-build` compiles every crate `cargo metadata` lists and runs the doctests,
   `rust-tests` runs the packed tests and harnesses on 12 shards (#20153), and `rust-verify` fails unless each listed test passed
   on exactly one. Don't take the crates from `plan.py`: its Linux list leaves out `mobile`, `mobile-store` and
@@ -97,12 +101,17 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
 - **Linux lane** (`_os-linux.yml`): `fixtures` runs the whole engine fixture suite (`engine/scripts/linux-fixtures.sh`) on
   `blacksmith-8vcpu-ubuntu-2404` beside `build`, with one worker per core (#20078). It first fails if a tool is missing that a fixture would otherwise skip
   without, so add a new `skipUnless` tool to that list. `test` waits for `build` and runs the packaging script tests, plus the
-  launch smoke test on x64. A release skips `fixtures`.
+  launch smoke test on x64. A release skips `fixtures`. There `test` waits for `sign` and runs on
+  `blacksmith-8vcpu-ubuntu-2404` or its `-arm` twin (#20253): once `release-assets.sh` passes, the deb, RPM, Flatpak and AppImage checks run side by side,
+  each stopped after 30 minutes. Every log is printed, and the step exits with the first failed check's code, in that order.
+  `scripts/ci/linux-release-parallel.test.mjs` runs that step with stand-in checks.
 - **macOS lane** (`_os-macos.yml`): in CI, `build (arm64)` runs the native tests and `clippy` runs beside it, both on
   `blacksmith-12vcpu-macos-27` (#20183). `clippy` runs `engine/tests/invisible-window-pin.test.mjs`, Clippy and
   `cargo test -p gpui_platform --no-run`. When the change needs them, `scripts` runs the Mac-only root tests beside both, and
   `test` waits for `build` and runs the keyboard tests on `macos-26`. `scripts/ci/macos-workflow-split.test.mjs` fails when a
-  `clippy` command moves to another job or `scripts` waits for one.
+  `clippy` command moves to another job or `scripts` waits for one. In a release, `ux` runs `desktop.sh macos-ux`
+  (`tools/checks/ux-invariants.mjs`) on `unsigned-macos-arm64`, on `macos-26` beside `sign` and without secrets (#20290). It can
+  use the unsigned app because the check signs its own copy ad hoc anyway.
 - **Windows lane** (`_os-windows.yml`): `clippy` (#20147) lints for x64 and `check` (#20091) runs the native tests, the Authenticode and
   update verifier tests and the engine input test, both beside `build (x64)` on `blacksmith-16vcpu-windows-2025` and only in CI. `test` waits for `build` alone and smoke tests the app.
   On a pull request from a fork it skips the smoke test and still passes, so its green check doesn't show that the app starts.
@@ -158,17 +167,29 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   doesn't interrupt it, so the handler runs only when the whole sleep is over. Wait with `select` on the pipe given to
   `signal.set_wakeup_fd`, as `scripts/dev/agent/cpu-cap` does.
 - CI runs short jobs on GitHub's runners and heavy ones on Blacksmith; the [runner guide](ci-runners.md) lists which.
-  In a release, `_os-macos.yml` `sign` signs both Mac builds on `macos-26`. `test (arm64)` checks the signed ZIP there, and
+  In a release, `_os-macos.yml` `sign` signs both Mac builds on `macos-26`. `test (arm64)` checks the signed ZIP and DMG there, notarization tickets included (#20322), and
   `test (x64)` stays on `blacksmith-6vcpu-macos-27` for Rosetta 2 (#10622). `engine.yml` `pr-mac` and `main-mac` run on
   `blacksmith-12vcpu-macos-27` (`main-mac` overlaps `publish.sh`, using `AC_LOCK_ROOT=$dest/.locks`, with `mac_tree.sh pack`).
   Linux builds use 16 vCPUs for both CPUs, in CI and in releases. A release packages each CPU's deb, RPM, Flatpak, AppImage and
-  archive unsigned on `blacksmith-8vcpu-ubuntu-2404` or `blacksmith-8vcpu-ubuntu-2404-arm` (#20197), then signs and tests them on
-  GitHub's runners.
+  archive unsigned on `blacksmith-8vcpu-ubuntu-2404` (#20197) or `blacksmith-16vcpu-ubuntu-2404-arm` (#20253), signs them on GitHub's
+  `ubuntu-24.04`, which holds the keys, and tests them on Blacksmith again. Windows packages both CPUs at once on
+  `blacksmith-16vcpu-windows-2025` (#20284) and signs the update feed on `ubuntu-24.04`.
   To run `python3 -m unittest discover -s scripts/build/linux -p 'test_*.py'` on macOS, put Bash 5 and Python 3.12+
   on PATH for the container fixture's associative arrays and the tar extraction filter.
-- **`perf-gate` in `release.yml`** needs only the `macos` lane, so it can run while `linux` and `windows` are still going
-  (#20206). `publish` still needs all three platforms and `perf-gate`, unless `skip_perf` skips the gate. Promoting a dry run with
-  `from_run` runs none of the four again. `scripts/ci/release-perf-gate.test.mjs` checks what each job waits for.
+- **The release's performance comparison** runs inside `_os-macos.yml`, beside `sign`, on `unsigned-macos-arm64` (#20311). The timed
+  jobs hold no secrets: `prepare-export.sh` gives the unsigned app the published app's contents, and `codesign` signs it ad hoc
+  with the release entitlements.
+  - A nightly times round 1 and round 2 at once, each in its own `perf-round` job on `macos-26`, and `perf-verdict` judges both on
+    `ubuntu-24.04`. If the release commit's `quick-gate.sh` is older than #20311 and has no `--only-round`, round 1's job times both rounds, round 2's job
+    only leaves a marker, and `perf-verdict` judges the two rounds of round 1's job.
+  - A stable runs `stable-gate.sh` in `perf-gate-stable`, on one `macos-26`.
+  - `perf-gate` in `release.yml` times nothing. It waits for the whole `macos` lane and passes only when the lane's `perf_gate` output is
+    `pass`; promotion looks for a job of that name. A failed comparison fails the lane, so `perf-gate` then shows as skipped.
+  - `publish` needs all three platforms and `perf-gate`, unless `skip_perf` skips the comparison. Promoting a dry run with `from_run`
+    runs none of them again.
+
+  To time a failed nightly again, see [the quick gate in a release](../../scripts/perf/README.md#in-a-release).
+  `scripts/ci/release-perf-gate.test.mjs` checks what each job waits for and runs the nightly steps against both kinds of `quick-gate.sh`.
 - `deploy.yml` starts on `main` only for paths one of its services deploys from. Its `docs` and `dashboard` jobs and the site's
   `build` run on `blacksmith-4vcpu-ubuntu-2404`.
 - `scripts/ci/desktop.sh keyboard-build` collects `question_keeps_keyboard` and `appkit_main_thread` on the Blacksmith Mac
