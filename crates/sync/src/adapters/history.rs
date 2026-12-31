@@ -314,7 +314,12 @@ impl Adapter for HistoryAdapter {
             log::warn!("[sync] the engine didn't remove synced history pages");
             plan.updates.clear();
         }
-        self.install(&plan) && removed
+        let installed = self.install(&plan);
+        if installed {
+            let entries = plan.updates.values().flatten();
+            extract::note_accepted(&self.cx.memory, &self.profile, records, entries);
+        }
+        installed && removed
     }
 }
 
