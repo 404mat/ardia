@@ -105,12 +105,18 @@ fn count_of(counted: &Counted) -> Option<Unread> {
     unread_count(n, counted.more)
 }
 
-fn leading_count(chars: &[char]) -> Option<Unread> {
-    if !matches!(chars.first(), Some('(' | '[')) {
-        return None;
+fn closing(open: char) -> Option<char> {
+    match open {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        _ => None,
     }
+}
+
+fn leading_count(chars: &[char]) -> Option<Unread> {
+    let close = closing(*chars.first()?)?;
     let counted = count_at(chars, 1)?;
-    if !matches!(chars.get(counted.end), Some(')' | ']')) {
+    if chars.get(counted.end) != Some(&close) {
         return None;
     }
     chars[counted.end + 1..]
@@ -266,8 +272,8 @@ pub fn title_without_unread<'a>(title: &'a str, unread: Option<&Unread>) -> &'a 
     let trimmed = title.trim_start();
     let chars: Vec<char> = trimmed.chars().collect();
     let (said, mark_chars) = match chars.first() {
-        Some('(' | '[') => match count_at(&chars, 1) {
-            Some(counted) if matches!(chars.get(counted.end), Some(')' | ']')) => {
+        Some(&open @ ('(' | '[')) => match count_at(&chars, 1) {
+            Some(counted) if chars.get(counted.end).copied() == closing(open) => {
                 (count_of(&counted), counted.end + 1)
             }
             _ => return title,
@@ -442,6 +448,8 @@ mod tests {
         assert_eq!(unread_in_title("(0) Inbox", ""), None);
         assert_eq!(unread_in_title("(1234567) Big", ""), None);
         assert_eq!(unread_in_title("(3)", ""), None);
+        assert_eq!(unread_in_title("(3] Inbox", ""), None);
+        assert_eq!(unread_in_title("[3) Inbox", ""), None);
     }
 
     #[test]
@@ -477,6 +485,8 @@ mod tests {
         let three = Unread::Count("3".to_owned());
         assert_eq!(title_without_unread("(3) Inbox", Some(&three)), "Inbox");
         assert_eq!(title_without_unread("(4) Inbox", Some(&three)), "(4) Inbox");
+        assert_eq!(title_without_unread("[3] Inbox", Some(&three)), "Inbox");
+        assert_eq!(title_without_unread("(3] Inbox", Some(&three)), "(3] Inbox");
         assert_eq!(
             title_without_unread("• Discord", Some(&Unread::Dot)),
             "Discord"
