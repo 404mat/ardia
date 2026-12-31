@@ -111,6 +111,15 @@ Never serialize the video before the push or CI before the video: the video gate
   - Once a PR has `land`, leave it alone until it merges: a push, a description edit, a comment or a review request can restart its checks and send its merge gate to the back of the queue. Add late results after it merges. If it needs a change first, such as a conflict or a real defect, ask whoever added the label to take it off before you change anything, and to put it back when the PR is ready.
   - Auto-merge stays off: once the Land gate is green (Codex reviewed the head, conflict-free, no `hold` label), merge by hand with `gh pr merge <pr> --squash --match-head-commit <head>`. Never use `gh pr merge --auto` on a clean PR (it merges immediately, bypassing holds).
 
+## Blast Radius Check
+
+Before editing a non-trivial change, and again before merging it, check these five points. Put what you found under `## Blast radius` in the PR description, or `None` with the reason.
+1. **Callers and all 5 platforms.** Read every caller, every piece of shared state and every lock the change touches, on macOS, Linux (X11 and Wayland), Windows, iOS and Android.
+2. **Open PRs.** Search the open PRs for the same files or subsystem (`gh pr list -R ardia-browser/ardia --search "<subsystem>"`) and read the ones that overlap. Two PRs can merge without a git conflict and still break each other.
+3. **Runtime and resource side effects.** Consider startup latency, idle wakeups, 120 Hz frame pacing, RAM and VRAM, engine cache keys (a changed key means a rebuild) and the safety of user data.
+4. **Canary and rollback.** Isolate a risky change where possible, and check that reverting it leaves nothing broken, including data it has already written.
+5. **Real-hardware or live proof.** When OS, GPU, compositor or network timing is involved, verify on real hardware or in a live environment. Unit tests and synthetic benchmarks alone are not enough. If you can't run it there, say so in the PR.
+
 ## Every Bug Gets Three Questions
 
 For every bug fix, answer in the PR description (and ask reviewers the same):
