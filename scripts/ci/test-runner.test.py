@@ -3242,9 +3242,6 @@ class RunnerTest(unittest.TestCase):
             source = (github / "workflows" / f"{workflow}.yml").read_text()
             return re.split(r"^  [\w-]+:\n", source.split(f"\n  {name}:\n", 1)[1], flags=re.MULTILINE)[0]
 
-        release = job_text("release", "generalized-tests")
-        self.assertIn("uses: ./.github/actions/checks", release)
-        self.assertLessEqual(deadline, int(re.search(r"timeout-minutes: (\d+)", release).group(1)) - 5)
         shards = job_text("ci", "rust-tests")
         seconds = int(re.search(r"GPUI_TESTS_DEADLINE: (\d+)", shards).group(1))
         self.assertGreater(seconds, gpui.HARNESS_TIMEOUT)

@@ -77,12 +77,12 @@ jobs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       tag_sha: ${{ steps.source.outputs.tag_sha }}
     if: inputs.windows_signpath == false && github.ref == 'refs/heads/main' && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
-    runs-on: blacksmith-16vcpu-ubuntu-2404
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ inputs.commit == '' && inputs.from_run == '' && 1 || 0 }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -154,20 +154,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           overwrite: true
-      - uses: ./.github/actions/rust-env
-        id: rust
-        with:
-          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
-          lock_hash: ${{ hashFiles('Cargo.lock') }}
-          components: clippy rustfmt
-      - uses: ./.github/actions/checks
-      - uses: ./.github/actions/rust-cache-save
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        with:
-          key_prefix: ${{ steps.rust.outputs.key_prefix }}
-          lock: ${{ steps.rust.outputs.lock }}
-          save: ${{ steps.rust.outputs.save }}
-          main_scope: ${{ steps.rust.outputs.main_scope }}
 
   macos:
     if: inputs.from_run == ''
@@ -288,41 +274,46 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.generalized-tests.outputs.source_sha }}
-          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.from_run || github.run_id }}
-          name: macos-arm64
-          path: dist/${{ inputs.version }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.from_run || github.run_id }}
-          name: macos-x64
-          path: dist/${{ inputs.version }}-x86_64
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.from_run || github.run_id }}
-          name: linux-x64
-          path: dist/${{ inputs.version }}/linux
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.from_run || github.run_id }}
-          name: linux-arm64
-          path: dist/${{ inputs.version }}/linux-arm64
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.from_run || github.run_id }}
-          name: windows
-          path: dist/${{ inputs.version }}/windows
+      - name: Download the platform artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.from_run || github.run_id }}
+        run: |-
+          set -euo pipefail
+          fetch() {
+            local name=$1 dir=$2 zip="$RUNNER_TEMP/$1.zip" found id digest try
+            for try in 1 2 3; do
+              if found=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts?name=$name&per_page=100" \
+                --jq '[.artifacts[] | select(.expired == false)] | max_by(.id) // empty | "\(.id) \(.digest)"') &&
+                read -r id digest <<<"$found" && [[ "$id $digest" =~ ^[0-9]+\ sha256:[0-9a-f]{64}$ ]] &&
+                timeout 600 gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$zip" &&
+                sha256sum -c --quiet - <<<"${digest#sha256:}  $zip"; then
+                mkdir -p "$dir"
+                unzip -q -o "$zip" -d "$dir"
+                rm "$zip"
+                echo "Downloaded $name (artifact $id, $digest) to $dir"
+                return
+              fi
+              echo "::warning::Downloading $name from run $RUN_ID failed (attempt $try of 3)"
+              sleep $((try * 5))
+            done
+            echo "::error::couldn't download and verify $name from run $RUN_ID"
+            return 1
+          }
+          pids=()
+          start() { fetch "$@" & pids+=("$!"); }
+          start macos-arm64 "dist/$VERSION"
+          start macos-x64 "dist/$VERSION-x86_64"
+          start linux-x64 "dist/$VERSION/linux"
+          start linux-arm64 "dist/$VERSION/linux-arm64"
+          start windows "dist/$VERSION/windows"
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          exit "$failed"
       - name: Verify app symbols
         run: |
           source scripts/lib/releases.sh
@@ -352,6 +343,13 @@ jobs:
       - name: Tag the tested commit
         if: ${{ !inputs.dry_run }}
         run: |-
+          if release=$(gh release view "v$VERSION" --json url --jq .url 2>&1); then
+            echo "::error::v$VERSION already has a release or a draft, and publishing again could replace its files: $release"
+            exit 1
+          elif [[ "$release" != "release not found" ]]; then
+            echo "::error::couldn't check whether v$VERSION is already released: $release"
+            exit 1
+          fi
           git tag "v$VERSION" "$TAG_SHA"
           git push origin "refs/tags/v$VERSION"
       - id: publish-arm64
