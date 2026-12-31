@@ -353,7 +353,7 @@ test("desktop CI lints first-party crates without vendored GPUI, Linux runs the 
     ["linux", readYaml("../actions/checks/action.yml").runs.steps],
     ["linux CI", ci.jobs["rust-lint"].steps],
     ["macos", workflows["_os-macos"].jobs.build.steps],
-    ["windows", workflows["_os-windows"].jobs.check.steps],
+    ["windows", ["clippy", "check"].flatMap((id) => workflows["_os-windows"].jobs[id].steps)],
   ]) {
     const commands = steps.flatMap((step) => step.run?.split("\n") ?? []);
     assert.ok(commands.includes(`cargo clippy ${clippyScope} --no-deps --all-targets -- -D warnings`), name);

@@ -3,15 +3,15 @@ import { test } from "node:test";
 import { workflows } from "./workflows.mjs";
 
 const { jobs } = workflows["_os-windows"];
-const { build, check } = jobs;
+const { build, check, clippy } = jobs;
 const CHECKS = [
   "Test Authenticode verification",
   "Test update verifier builds",
   "Windows engine inputs",
-  "Clippy",
   "Select Windows test crates",
   "Native tests",
 ];
+const LINT = "cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings";
 const SAVE = "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'";
 const rustEnv = (job) => job.steps.find((step) => step.uses === "./.github/actions/rust-env");
 const saveIndex = (job) => job.steps.findIndex((step) => step.uses === "./.github/actions/rust-cache-save");
@@ -33,12 +33,27 @@ test("Windows CI runs its x64 checks beside the app build, not before it", () =>
   assert.doesNotMatch(JSON.stringify(build.steps), /cargo (?:clippy|test)|test-runner\.py/);
 });
 
+test("Windows Clippy runs in its own job beside the native tests", () => {
+  assert.ok(clippy, "Clippy needs its own job");
+  assert.equal(clippy.if, "inputs.mode == 'ci'");
+  assert.equal(clippy.needs, undefined);
+  assert.equal(clippy["runs-on"], "blacksmith-16vcpu-windows-2025");
+  assert.equal(clippy["continue-on-error"], undefined);
+  const owners = Object.entries(jobs).filter(([, job]) => /cargo clippy/.test(JSON.stringify(job.steps)));
+  assert.deepEqual(owners.map(([id]) => id), ["clippy"], "only the clippy job lints");
+  const lints = clippy.steps.filter((step) => step.run?.includes("cargo clippy"));
+  assert.equal(lints.length, 1);
+  assert.equal(lints[0].run, LINT);
+  assert.equal(lints[0].if, undefined);
+  assert.equal(lints[0]["continue-on-error"], undefined);
+  assert.doesNotMatch(JSON.stringify(clippy.steps), /test-runner\.py/);
+});
+
 test("the Windows checks run every command the serial job ran", () => {
   const run = (name) => check.steps.find((step) => step.name === name).run.trimEnd();
   assert.equal(run("Test Authenticode verification"), "scripts/build/windows/verify-authenticode.test.ps1");
   assert.equal(run("Test update verifier builds"), "scripts/build/windows/update-verify.test.ps1");
   assert.match(run("Windows engine inputs"), /native_hosts_test\.cc -o [\s\S]*\n& "\$env:RUNNER_TEMP\/native_hosts_test\.exe"$/);
-  assert.equal(run("Clippy"), "cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings");
   assert.match(run("Native tests"), /test-runner\.py windows "\$REPORT" [\s\S]*\n.*test-runner\.py verify-windows "\$REPORT"$/);
 });
 
@@ -50,13 +65,18 @@ test("a Windows release still builds both CPUs without waiting for the CI checks
   assert.equal(build.steps.find((step) => step.name === "Build Windows application").if, undefined);
 });
 
-test("the Windows checks and the app build never save the same Cargo cache", () => {
+test("the Windows checks, Clippy and the app build never save the same Cargo cache", () => {
   const app = rustEnv(build).with.cache_prefix.replace("${{ matrix.cpu }}", "x64");
   const checks = rustEnv(check).with;
   assert.equal(checks.cache_prefix, app + "-check");
   assert.equal(checks.fallback_cache_prefix, app, "a missing check cache starts from the app build's");
   assert.equal(checks.cache_window_hours, "1", "at most one main run an hour pays for the save");
-  for (const job of [build, check]) {
+  const lint = rustEnv(clippy).with;
+  assert.equal(lint.cache_prefix, app + "-clippy");
+  assert.equal(lint.fallback_cache_prefix, checks.cache_prefix, "a missing Clippy cache starts from the check job's");
+  assert.equal(lint.cache_window_hours, "1");
+  assert.equal(lint.components, checks.components, "both jobs share one cached toolchain");
+  for (const job of [build, check, clippy]) {
     const save = job.steps[saveIndex(job)];
     assert.equal(save.if, SAVE);
     for (const key of ["key_prefix", "lock", "save", "main_scope"]) assert.equal(save.with[key], "${{ steps.rust.outputs." + key + " }}");
@@ -73,4 +93,8 @@ test("each Windows Cargo cache holds only what its own job reuses", () => {
   assert.equal(lines[0], "rm -rf target/release target/x86_64-pc-windows-msvc");
   assert.equal(lines[1], "if [[ -d target/debug/incremental ]]; then python -I scripts/ci/test-runner.py stage-windows-incremental debug; fi");
   assert.ok(pack.run.includes('echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"'));
+  const trim = clippy.steps[saveIndex(clippy) - 1];
+  assert.equal(trim.if, pack.if);
+  assert.equal(trim.run.split("\n")[0], "rm -rf target/release target/x86_64-pc-windows-msvc target/windows-incremental target/debug/deps/*.exe");
+  assert.ok(trim.run.includes('echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"'));
 });

@@ -143,10 +143,6 @@ jobs:
           clang++ -std=c++20 -Wall -Wextra -Werror -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -I engine/windows/src engine/windows/tests/native_hosts_test.cc -o "$env:RUNNER_TEMP/native_hosts_test.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP/native_hosts_test.exe"
-      - name: Clippy
-        timeout-minutes: 30
-        shell: bash
-        run: cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
       - name: Select Windows test crates
         id: scope
         shell: bash
@@ -179,6 +175,43 @@ jobs:
         run: |-
           rm -rf target/release target/x86_64-pc-windows-msvc
           if [[ -d target/debug/incremental ]]; then python -I scripts/ci/test-runner.py stage-windows-incremental debug; fi
+          if command -v zstd.exe >/dev/null; then
+            echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"
+          fi
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  clippy:
+    if: inputs.mode == 'ci'
+    runs-on: blacksmith-16vcpu-windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-x64-clippy
+          fallback_cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-x64-check
+          cache_window_hours: "1"
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+          target: x86_64-pc-windows-msvc
+      - name: Clippy
+        timeout-minutes: 30
+        shell: bash
+        run: cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
+      - name: Keep only Clippy artifacts and pack the Cargo cache once
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust.outputs.save == 'true'
+        shell: bash
+        run: |-
+          rm -rf target/release target/x86_64-pc-windows-msvc target/windows-incremental target/debug/deps/*.exe
           if command -v zstd.exe >/dev/null; then
             echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"
           fi
