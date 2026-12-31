@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use state::actions::{Action, ActionError, NewTab, Outcome, same_address};
+use state::actions::{Action, ActionError, NewTab, Outcome, PageUpdate, same_address};
 use state::ids::{IdGen, ProfileId, TabId, WindowId};
 use state::model::{Millis, PageKind, TabPin};
 use state::persistence::session::{LoadOptions, SessionData, session_from_doc};
@@ -22,11 +22,10 @@ pub struct World {
 
 impl World {
     pub fn new() -> World {
-        World {
-            state: BrowserState::from_session(SessionData::fresh(LoadOptions::default()), T0),
-            ids: IdGen::with_launch("test"),
-            now: T0,
-        }
+        Self::from_state(BrowserState::from_session(
+            SessionData::fresh(LoadOptions::default()),
+            T0,
+        ))
     }
 
     pub fn from_state(state: BrowserState) -> World {
@@ -90,6 +89,16 @@ impl World {
         })
         .tab
         .expect("a tab")
+    }
+
+    pub fn report_url(&mut self, tab: &TabId, url: &str) {
+        self.act(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                url: Some(url.into()),
+                ..PageUpdate::default()
+            },
+        });
     }
 
     pub fn urls(&self, window: &WindowId) -> Vec<String> {

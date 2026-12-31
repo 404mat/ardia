@@ -53,7 +53,7 @@ pub fn read_versioned(dir: &DataDir, name: &str, field: &str, version: u64) -> D
     }
 }
 
-fn usable(read: DocRead) -> Option<Fields> {
+pub(crate) fn usable(read: DocRead) -> Option<Fields> {
     match read {
         DocRead::Usable { doc, .. } => Some(doc),
         _ => None,
