@@ -3210,6 +3210,31 @@ fn an_undone_clear_after_reopening_a_cleaned_copy_leaves_no_key_shared() {
 }
 
 #[test]
+fn ungrouping_keeps_a_sleeping_pin_after_closing_duplicates() {
+    use Op::*;
+    replay(&[
+        Settings(74),
+        TidyPins(0),
+        AddToGroup(0, 0),
+        Navigate(0),
+        Activate(0),
+        GroupTabs(vec![0], true),
+        Close(vec![0], false),
+        Reopen(None),
+        Commit(114, false),
+        DropIntoSplit(76, 45, 0),
+        OpenWindow(0, true),
+        CloseElsewhere(vec![0], false),
+        AddToGroup(0, 2),
+        NewTab(0, false, None, false),
+        Close(vec![218], false),
+        Reopen(None),
+        CloseDuplicates(0),
+        Ungroup(0),
+    ]);
+}
+
+#[test]
 fn moving_a_shared_tab_behind_keeps_the_destination_page() {
     use Op::*;
     replay(&[
