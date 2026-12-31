@@ -1139,6 +1139,20 @@
       "detected": false
     },
     {
+      "id": "rust-import-reader:app/src/import_run/read/mod.rs#chromium_search_engine",
+      "source": "import",
+      "count": 1,
+      "guard": "Desktop import reads up to 64 MiB from a regular Chromium Preferences file and takes the selected template from Web Data or Preferences. The reader requires a search term placeholder. Before adoption, match_engine resolves a known engine or validates a custom HTTP(S) template whose site stays fixed when the query changes.",
+      "checks": [
+        "crates/import-readers/src/chromium_search_engine.rs#pub fn read(",
+        "crates/import-readers/src/chromium_search_engine.rs#pub fn match_engine(",
+        "crates/omnibox/src/engines.rs#pub fn search_template_error(",
+        "crates/app/src/import_run/search_engine.rs#chromium_search_engine::match_engine",
+        "crates/import-readers/src/chromium_search_engine.rs#fn profile_templates_require_a_search_term_and_a_fixed_web_destination",
+        "crates/import-readers/src/chromium_search_engine.rs#fn an_engine_kept_only_in_web_data_comes_over"
+      ]
+    },
+    {
       "id": "import:chromium-bookmarks-rust",
       "source": "import",
       "guard": "Rust Chromium bookmarks parser behind import-core and libardia_import: a Bookmarks file over 64 MiB is refused before it is read, RFC JSON only with at most 200 nested containers, 64 folder levels and 250,000 nodes; titles and URLs reach the tree verbatim and scheme policy stays with import:bookmarks; the shared hostile list runs through the Rust crate",
