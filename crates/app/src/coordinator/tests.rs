@@ -2039,11 +2039,13 @@ fn pump_skips_reconcile_and_profile_info_on_scroll_and_progress_events() {
     let reconciles_before = app.reconcile_runs.load(Ordering::Relaxed);
     let view = ViewToken::from_raw(1).expect("view token");
     for i in 0..100 {
-        mock.emit(EngineEvent::PageScroll {
-            view,
-            ack: PageScrollAck::Update,
-            consumed: true,
-        });
+        for ack in [PageScrollAck::Begin, PageScrollAck::Update] {
+            mock.emit(EngineEvent::PageScroll {
+                view,
+                ack,
+                consumed: true,
+            });
+        }
         mock.emit(EngineEvent::PageOverscroll {
             view,
             allows_horizontal: true,
@@ -2069,7 +2071,7 @@ fn pump_skips_reconcile_and_profile_info_on_scroll_and_progress_events() {
         settled_page();
         extension_action("action");
         let report = app.pump();
-        assert_eq!(report.events, 9);
+        assert_eq!(report.events, 10);
     }
     assert_eq!(
         app.reconcile_runs.load(Ordering::Relaxed),
