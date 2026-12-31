@@ -2490,9 +2490,13 @@ fn has(m: &Mac, change: Change) -> bool {
 }
 
 fn page_told(m: &Mac) -> (String, String) {
+    page_told_for(m, MAIL)
+}
+
+fn page_told_for(m: &Mac, home: &str) -> (String, String) {
     let key = format!("{PIN_TAB}{}", {
         let s = m.store.snapshot();
-        s.tabs[&pinned_tab(m, MAIL)].pin_key().to_owned()
+        s.tabs[&pinned_tab(m, home)].pin_key().to_owned()
     });
     let inner = m.engine.inner.lock();
     let mut scopes = inner.scopes.values();
@@ -3510,5 +3514,150 @@ fn a_pin_that_outlives_its_folder_keeps_its_own_address() {
             }
             assert_eq!(a.store.snapshot().tabs[&tab].url, CHANGED);
         }
+    }
+}
+
+fn create_destination_folder(m: &Mac, tab: TabId) -> GroupId {
+    let tabs = vec![tab];
+    let (name, pinned) = ("Moved".into(), true);
+    let made = m
+        .store
+        .dispatch(Action::GroupTabs { tabs, name, pinned })
+        .unwrap();
+    made.group.unwrap()
+}
+
+fn move_to_new_folder(m: &Mac, tab: TabId) {
+    let group = create_destination_folder(m, tab);
+    edit(
+        m,
+        Action::MoveGroup {
+            group,
+            before: None,
+            pinned: true,
+            parent: None,
+        },
+    );
+}
+
+#[test]
+fn moving_a_pin_between_folders_keeps_the_page_from_another_computer() {
+    let mut wrong = Vec::new();
+    for existing in [false, true] {
+        for edit_kind in [None, Some(Change::Renames), Some(Change::GivesAnIcon)] {
+            let case = format!("existing {existing}, also {edit_kind:?}");
+            let (macs, _folder) = three_with_a_pin(PinPlace::Folder, false);
+            let [a, b, c] = &macs;
+            let dest = existing.then(|| {
+                let window = a.store.snapshot().tabs[&pinned_tab(a, MAIL)]
+                    .window_id
+                    .clone();
+                let group = create_destination_folder(a, open(a, &window, OTHER));
+                settle(&[a, b, c]);
+                group
+            });
+            let on_a = pinned_tab(a, MAIL);
+            show(a, &on_a, CHANGED, "Changed");
+            settle(&[a, b, c]);
+            show(b, &pinned_tab(b, MAIL), NEWS, "News");
+            settle(&[b, a, c]);
+            assert_eq!(a.store.snapshot().tabs[&on_a].url, CHANGED, "{case}");
+            assert_eq!(page_told(c), (NEWS.to_owned(), "News".to_owned()), "{case}");
+            match dest {
+                Some(group) => {
+                    let tabs = vec![on_a];
+                    edit(a, Action::DropIntoGroup { group, tabs });
+                }
+                None => move_to_new_folder(a, on_a),
+            }
+            if let Some(change) = edit_kind {
+                make(a, change);
+            }
+            settle(&[a, b, c]);
+            for m in &macs {
+                if !has(m, Change::Moves) {
+                    wrong.push(format!("{case}: {} missed the move", m.name));
+                }
+                if edit_kind.is_some_and(|change| !has(m, change)) {
+                    wrong.push(format!("{case}: {} missed {edit_kind:?}", m.name));
+                }
+                if page_told(m) != (NEWS.to_owned(), "News".to_owned()) {
+                    wrong.push(format!("{case}: {} told {:?}", m.name, page_told(m)));
+                }
+            }
+            if c.store.snapshot().tabs[&pinned_tab(c, MAIL)].url != NEWS {
+                wrong.push(format!(
+                    "{case}: c shows {}",
+                    c.store.snapshot().tabs[&pinned_tab(c, MAIL)].url
+                ));
+            }
+            assert_eq!(
+                a.store.snapshot().tabs[&pinned_tab(a, MAIL)].url,
+                CHANGED,
+                "{case}"
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "lost page: {wrong:#?}");
+}
+
+#[test]
+fn moving_a_pin_between_folders_while_also_going_on_sends_the_new_page() {
+    let (macs, _folder) = three_with_a_pin(PinPlace::Folder, false);
+    let [a, b, c] = &macs;
+    show(b, &pinned_tab(b, MAIL), NEWS, "News");
+    settle(&[b, a, c]);
+    let on_a = pinned_tab(a, MAIL);
+    show(a, &on_a, CHANGED, "Changed");
+    move_to_new_folder(a, on_a);
+    settle(&[a, b, c]);
+    for m in &macs {
+        assert!(has(m, Change::Moves), "{}", m.name);
+        assert_eq!(
+            page_told(m),
+            (CHANGED.to_owned(), "Changed".to_owned()),
+            "{}",
+            m.name
+        );
+    }
+}
+
+#[test]
+fn moving_a_pin_out_of_a_folder_still_sends_its_own_address() {
+    let (macs, _folder) = three_with_a_pin(PinPlace::Folder, false);
+    let [a, b, c] = &macs;
+    let on_a = pinned_tab(a, MAIL);
+    show(a, &on_a, CHANGED, "Changed");
+    settle(&[a, b, c]);
+    show(b, &pinned_tab(b, MAIL), NEWS, "News");
+    settle(&[b, a, c]);
+    let tabs = vec![on_a];
+    edit(a, Action::DropPinnedRows { tabs, before: None });
+    settle(&[a, b, c]);
+    for m in &macs {
+        let on_m = pinned_tab(m, MAIL);
+        assert!(m.store.snapshot().tabs[&on_m].pin.is_some(), "{}", m.name);
+        assert_eq!(page_told(m).0, MAIL, "{}", m.name);
+    }
+}
+
+#[test]
+fn moving_a_loose_pin_into_a_folder_after_its_address_changed_sends_the_open_page() {
+    let (macs, _folder) = three_with_a_pin(PinPlace::Loose, false);
+    let [a, b, c] = &macs;
+    let (tab, url) = (pinned_tab(b, MAIL), Some(NEWS.into()));
+    edit(b, Action::SetPinnedUrl { tab, url });
+    settle(&[b, a, c]);
+    let on_a = pinned_tab(a, NEWS);
+    assert_eq!(a.store.snapshot().tabs[&on_a].url, MAIL);
+    let tabs = vec![on_a];
+    let (name, pinned) = ("Moved".into(), true);
+    edit(a, Action::GroupTabs { tabs, name, pinned });
+    settle(&[a, b, c]);
+    for m in &macs {
+        let s = m.store.snapshot();
+        let tab = pinned_tab(m, NEWS);
+        assert!(pinned_group_members(&s.groups).contains(&tab), "{}", m.name);
+        assert_eq!(page_told_for(m, NEWS).0, MAIL, "{}", m.name);
     }
 }
