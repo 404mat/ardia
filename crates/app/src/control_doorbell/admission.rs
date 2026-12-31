@@ -1,6 +1,6 @@
-use std::os::unix::net::UnixStream as Stream;
 use std::sync::atomic::Ordering;
 
+use super::transport::{Stream, client, same_user_grant};
 use super::*;
 use crate::control_peer::Verdict;
 
@@ -13,7 +13,6 @@ impl AppCoordinator {
         stream: &Stream,
         stop: &AtomicBool,
     ) -> Result<Grant, Option<Refused>> {
-        use std::os::fd::AsRawFd;
         let policy = self.control_policy();
         let gate = self.control_gate();
         let instance = Grant {
@@ -21,23 +20,15 @@ impl AppCoordinator {
             ..Grant::default()
         };
         if policy.same_user_is_enough {
-            return self.register_stream(&gate, connection, instance, stream);
+            return self.register_stream(&gate, connection, same_user_grant(stream), stream);
         }
         let peers = gate.peers.lock().clone();
-        let Some((peer, token)) = peers.identify(stream.as_raw_fd()) else {
+        let Some((peer, token)) = peers.identify(client(stream)) else {
             platform::refused();
             return Err(None);
         };
-        if platform::launch_only(&policy, &peer, &token) {
-            return self.register_stream(
-                &gate,
-                connection,
-                Grant {
-                    launch_only: true,
-                    ..instance
-                },
-                stream,
-            );
+        if let Some(grant) = platform::own_launch(&policy, &peer, &token) {
+            return self.register_stream(&gate, connection, grant, stream);
         }
         let changing = gate.approvals_changing.lock();
         let now = now_seconds();
@@ -80,34 +71,13 @@ impl AppCoordinator {
             peer.name(),
             peer.signed_by()
         );
-        let (sender, admitted) = std::sync::mpsc::sync_channel(1);
-        let ring = {
-            let mut state = gate.state.lock();
-            if !self.program_control_on() {
-                telemetry::counts::count("cli_socket_admissions_after_off");
-                return Err(Some(Outcome::Off.into()));
-            }
-            let ring = state.doorbell.ring(connection, &peer, key, token, now);
-            if !matches!(ring, Ring::Refused(_)) {
-                state.senders.insert(connection, sender);
-                if let Ok(copy) = PeerHandle::capture(stream) {
-                    state.waiting_peers.insert(connection, copy);
-                }
-            }
-            ring
-        };
+        let waiting = PeerHandle::capture(stream).ok();
+        let (ring, admitted) =
+            self.ring_unless_stopped(&gate, connection, waiting, stop, (&peer, key, token))?;
         match ring {
             Ring::Refused(outcome) => return Err(Some(Refused::hearing(outcome, &peer))),
             Ring::Joined(_) => {}
-            Ring::Asked(question) => self.post(move |me| {
-                let steps = me
-                    .control_gate()
-                    .state
-                    .lock()
-                    .prompts
-                    .asked(question, now_seconds());
-                me.run_prompt_steps(steps);
-            }),
+            Ring::Asked(question) => self.post(move |me| me.show_question(question)),
         }
         loop {
             match admitted.recv_timeout(TICK) {
@@ -124,6 +94,7 @@ impl AppCoordinator {
                 let mut state = gate.state.lock();
                 state.senders.remove(&connection);
                 state.waiting_peers.remove(&connection);
+                state.live.remove(&connection);
                 state.doorbell.leave(connection);
                 drop(state);
                 self.control_check(&gate, &*peers);
@@ -131,6 +102,47 @@ impl AppCoordinator {
             }
             self.control_check(&gate, &*peers);
         }
+    }
+
+    pub(super) fn ring_unless_stopped(
+        &self,
+        gate: &ControlGate,
+        connection: u64,
+        waiting: Option<PeerHandle>,
+        stop: &AtomicBool,
+        (peer, key, token): (&ControlPeer, Option<String>, PeerToken),
+    ) -> Result<(Ring, std::sync::mpsc::Receiver<Admission>), Option<Refused>> {
+        let (sender, admitted) = std::sync::mpsc::sync_channel(1);
+        let mut state = gate.state.lock();
+        if stop.load(Ordering::Acquire) {
+            return Err(Some(Outcome::Stopped.into()));
+        }
+        if !self.program_control_on() {
+            telemetry::counts::count("cli_socket_admissions_after_off");
+            return Err(Some(Outcome::Off.into()));
+        }
+        let ring = state
+            .doorbell
+            .ring(connection, peer, key, token, now_seconds());
+        if !matches!(ring, Ring::Refused(_)) {
+            state.senders.insert(connection, sender);
+            if let Some(waiting) = waiting {
+                state.waiting_peers.insert(connection, waiting);
+            }
+        }
+        Ok((ring, admitted))
+    }
+
+    pub(super) fn show_question(&self, question: Question) {
+        let gate = self.control_gate();
+        let steps = {
+            let mut state = gate.state.lock();
+            if !state.doorbell.open_asks().contains(&question.ask) {
+                return;
+            }
+            state.prompts.asked(question, now_seconds())
+        };
+        self.run_prompt_steps(steps);
     }
 
     fn control_check(&self, gate: &ControlGate, peers: &dyn PeerSource) {

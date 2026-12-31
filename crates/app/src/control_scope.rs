@@ -30,7 +30,7 @@ mod tests {
         "control_ops/air_traffic.rs new_rule_id::COUNTER",
         "control_ops/logpoints.rs NEXT_ID",
         "control_ops/logpoints.rs RETAINED_MAP_BYTES",
-        "control_peer/linux.rs RUNNER_SCANS",
+        "control_peer/scan.rs RUNNER_SCANS",
         "control_peer/macos.rs NULL_RELEASES",
         "control_peer/tests/linux.rs a_runner_scan_that_hangs_runs_out_of_time_and_leaves_the_peer_unkeyed::SCANS",
         "control_signals.rs APP_ACTIVE",
