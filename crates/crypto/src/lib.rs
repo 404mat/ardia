@@ -88,8 +88,9 @@ pub trait Crypto {
         buffer: &mut Vec<u8>,
         start: usize,
     ) -> Result<(), CryptoError> {
-        let plain = buffer.get(start..).ok_or(CryptoError::Length)?;
+        let plain = buffer.get_mut(start..).ok_or(CryptoError::Length)?;
         let sealed = Self::aes256gcm_seal(key, nonce, aad, plain)?;
+        wipe(plain);
         buffer.truncate(start);
         buffer.extend_from_slice(&sealed);
         Ok(())
