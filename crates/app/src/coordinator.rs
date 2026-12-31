@@ -142,6 +142,28 @@ pub const PLUGIN_START_MS: &str = "plugin_start_ms";
 pub const QUITS_HELD_FOR_REJECTED_UPDATE: &str = "quits_held_for_rejected_update";
 pub const QUIT_HOLDS_FOR_UPDATES_TIMED_OUT: &str = "quit_holds_for_rejected_update_timed_out";
 
+pub(crate) struct InputCoordinator(crate::control_scope::PerScope<OnceLock<Weak<AppCoordinator>>>);
+
+impl InputCoordinator {
+    pub(crate) const fn new() -> Self {
+        Self(crate::control_scope::PerScope::new())
+    }
+
+    pub(crate) fn bind(&self, owner: Weak<AppCoordinator>) -> bool {
+        self.0.with(|slot| slot.set(owner).is_ok())
+    }
+
+    pub(crate) fn bind_monitor(&self, owner: Weak<AppCoordinator>) -> bool {
+        self.bind(owner)
+            && crate::control_scope::ControlScope::current()
+                == crate::control_scope::ControlScope::PROCESS
+    }
+
+    pub(crate) fn current(&self) -> Option<Arc<AppCoordinator>> {
+        self.0.with(|slot| slot.get().and_then(Weak::upgrade))
+    }
+}
+
 pub struct AppCoordinator {
     me: Weak<AppCoordinator>,
     pub(crate) store: Arc<BrowserStore>,
@@ -152,6 +174,7 @@ pub struct AppCoordinator {
     pub(crate) web_notifier: OnceLock<Arc<dyn crate::notifications::Notifier>>,
     pub(crate) side: MainThread<RefCell<EngineSide>>,
     pub(crate) bridge: profile::strict::Mutex<Bridge>,
+    pub(crate) swipes: Mutex<crate::page_swipe::PageSwipes>,
     pub(crate) engine_windows: crate::maps::RightIndex<WindowId, EngineWindowId>,
     pub(crate) engine_tabs: crate::maps::RightIndex<state::TabId, engine::EngineTabId>,
     pub(crate) engine_profiles: crate::maps::ProfileReader,
@@ -302,6 +325,7 @@ impl AppCoordinator {
             focused_link_frames: bridge.focused_link_frames.clone(),
             closing_engine_windows: bridge.closing_windows.clone(),
             bridge: profile::strict::Mutex::new(bridge),
+            swipes: Mutex::default(),
             linux_page_holds: Mutex::default(),
             pointer_holds: Mutex::default(),
             capture_possible: AtomicBool::new(false),

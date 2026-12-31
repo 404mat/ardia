@@ -86,7 +86,9 @@ fn main_process_work(now: i64) -> Map<String, Value> {
 }
 
 pub(super) fn take_hangs(consent: Option<&Consent>) -> Map<String, Value> {
-    let taken = HANGS.lock().taken.take(consent).unwrap_or_default();
+    let taken = HANGS
+        .with(|hangs| hangs.taken.take(consent))
+        .unwrap_or_default();
     if taken.is_empty() {
         return Map::new();
     }
@@ -112,10 +114,16 @@ pub fn sample_memory() {
     let Some(coordinator) = coordinator() else {
         return;
     };
-    coordinator.post(move |coordinator| list_tasks(coordinator, consent, true));
+    let scope = crate::control_scope::ControlScope::current();
+    coordinator.post(move |coordinator| list_tasks(coordinator, consent, true, scope));
 }
 
-fn list_tasks(coordinator: &AppCoordinator, consent: Option<Consent>, warm_up: bool) {
+fn list_tasks(
+    coordinator: &AppCoordinator,
+    consent: Option<Consent>,
+    warm_up: bool,
+    scope: crate::control_scope::ControlScope,
+) {
     let Some(engine) = coordinator.engine() else {
         return;
     };
@@ -130,12 +138,13 @@ fn list_tasks(coordinator: &AppCoordinator, consent: Option<Consent>, warm_up: b
         if warm_up {
             crate::counted::schedule_under("memory-sample", Duration::from_secs(2), move || {
                 if let Some(coordinator) = me.upgrade() {
-                    coordinator.post(move |coordinator| list_tasks(coordinator, consent, false));
+                    coordinator
+                        .post(move |coordinator| list_tasks(coordinator, consent, false, scope));
                 }
             });
             return;
         }
-        send_memory(&tasks, tabs, consent.as_ref());
+        scope.run(|| send_memory(&tasks, tabs, consent.as_ref()));
     });
 }
 

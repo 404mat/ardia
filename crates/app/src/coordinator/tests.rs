@@ -18,7 +18,7 @@ use ui::{HostCommand, UiHost};
 use super::closing::same_tabs;
 use super::{AppCoordinator, ClosingPages, CoordinatorConfig, ShellEffect, action_name};
 
-fn unstarted_app(launch: &str) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+pub(crate) fn unstarted_app(launch: &str) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
     unstarted_app_with(launch, CoordinatorConfig::default())
 }
 
@@ -3059,5 +3059,28 @@ fn a_link_from_another_app_opens_little_ardia_where_it_was_clicked() {
         let little = opened.iter().find(|id| !before.contains(id)).unwrap();
         assert_eq!(link_pointer(little), expected, "{event:?}");
         crate::little_handoff::forget_opening(little);
+    }
+}
+
+#[test]
+fn control_scopes_keep_input_routes_separate_without_registering_native_monitors() {
+    let _outer = crate::control_scope::ControlScope::isolated();
+    let (app, _) = unstarted_app("input-outer");
+    let (peer, _) = unstarted_app("input-inner");
+    for route in [
+        &crate::mouse_gestures::COORDINATOR,
+        &crate::mouse_shortcuts::COORDINATOR,
+        &crate::page_swipe::COORDINATOR,
+        &crate::scroll_zoom::COORDINATOR,
+    ] {
+        assert!(!route.bind_monitor(app.weak()));
+        assert!(!route.bind(peer.weak()));
+        {
+            let _inner = crate::control_scope::ControlScope::isolated();
+            assert!(route.current().is_none());
+            assert!(!route.bind_monitor(peer.weak()));
+            assert!(Arc::ptr_eq(&route.current().unwrap(), &peer));
+        }
+        assert!(Arc::ptr_eq(&route.current().unwrap(), &app));
     }
 }
