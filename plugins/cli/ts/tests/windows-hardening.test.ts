@@ -3,8 +3,9 @@ import "./libc-loaded.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { Duplex } from "node:stream";
+import { dlopen, ptr } from "bun:ffi";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { helpFor } from "../src/argparse-env.ts";
@@ -33,7 +34,7 @@ import type { DisplayRef } from "../src/mcp/tools.ts";
 import { windowsLaunch, windowsProgram } from "../src/proc/program.ts";
 import { decodeJson } from "../src/util/json-decode.ts";
 import { defaultCliHome } from "../src/usage.ts";
-import { canonicalDestination, INVALID_HANDLE, type NamedProcess, ownerOnlyPipe, privateWindows, win32Api, windowsFold, WindowsJob, withWindowsMutex } from "../src/windows.ts";
+import { canonicalDestination, INVALID_HANDLE, type NamedProcess, ownerOnlyPipe, privateWindows, systemProgram, wide, win32Api, windowsFold, WindowsJob, withWindowsMutex } from "../src/windows.ts";
 import { browsePipeName, controlPipePaths, PipeSocket, WindowsPipeServer } from "../src/windows-pipe.ts";
 
 const windows = test.skipIf(process.platform !== "win32");
@@ -446,11 +447,72 @@ describe("review findings", () => {
   test("a batch file is started through cmd.exe with every argument quoted", () => {
     const launch = (args: string[]) => windowsLaunch("npm", args, () => "C:\\Node js\\npm.cmd");
     expect(launch(["view", "a b", "x&y", 'say "hi"', "%PATH%", "", "end\\"])).toMatchObject({
+      file: systemProgram("cmd.exe"),
       args: ["/e:ON", "/v:OFF", "/d", "/c", '""C:\\Node js\\npm.cmd" view "a b" "x&y" "say ""hi""" "%%cd:~,%PATH%%cd:~,%" "" "end\\\\""'],
       verbatim: true,
     });
     for (const argument of ["a\nb", "a\0b"]) expect(launch([argument])).toBeNull();
     expect(windowsLaunch("git", ["a b"], () => "C:\\git.exe")).toEqual({ file: "C:\\git.exe", args: ["a b"], verbatim: false });
+  });
+
+  windows("a batch file in a folder named like a variable runs from that folder", async () => {
+    const root = scratch("percent");
+    const folder = join(root, "%USERNAME% 100%");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "tool.cmd"), "@echo right %~1\r\n");
+    const ran = await run([join(folder, "tool.cmd"), "%USERNAME%"], { timeout: 20 });
+    expect([ran.code, ran.stdout.toString().trim()]).toEqual([0, "right %USERNAME%"]);
+  }, 30_000);
+
+  windows("a program that can't be read doesn't end the search", () => {
+    const root = scratch("unreadable");
+    const [broken, working] = [join(root, "broken"), join(root, "working")];
+    mkdirSync(broken);
+    mkdirSync(working);
+    symlinkSync(join(broken, "tool.exe"), join(broken, "tool.exe"), "file");
+    copyFileSync(BUN, join(working, "tool.exe"));
+    expect(() => statSync(join(broken, "tool.exe"), { throwIfNoEntry: false })).toThrow();
+    expect(windowsProgram("tool", `${broken};${working}`)).toBe(join(working, "tool.exe"));
+    expect(windowsProgram("tool", broken)).toBeNull();
+  });
+
+  windows("a Store app's alias is found", () => {
+    const root = scratch("alias-app");
+    const alias = join(root, "tool.exe");
+    writeFileSync(alias, "");
+    const strings = Buffer.from(["Some.Package_1", "Some.Package_1!App", "C:\\Nowhere\\tool.exe", "0", ""].join("\0"), "utf16le");
+    const reparse = Buffer.alloc(12 + strings.length);
+    reparse.writeUInt32LE(0x8000001b, 0);
+    reparse.writeUInt16LE(4 + strings.length, 4);
+    reparse.writeUInt32LE(3, 8);
+    strings.copy(reparse, 12);
+    const api = dlopen("kernel32.dll", { DeviceIoControl: { args: ["u64", "u32", "ptr", "u32", "ptr", "u32", "ptr", "ptr"], returns: "bool" } }).symbols;
+    const handle = win32Api().CreateFileW(ptr(wide(alias)), 0x40000000, 7, null, 3, 0x02200000, 0n);
+    expect(handle).not.toBe(INVALID_HANDLE);
+    const made = api.DeviceIoControl(handle, 0x900a4, ptr(reparse), reparse.length, null, 0, ptr(Buffer.alloc(4)), null);
+    win32Api().CloseHandle(handle);
+    expect(made).toBe(true);
+    expect(() => statSync(alias)).toThrow();
+    expect(windowsProgram("tool", root)).toBe(alias);
+  });
+
+  windows("system programs come from the folder Windows reports, not from the environment", () => {
+    const program = `
+      const { systemProgram } = await import(${JSON.stringify(join(SOURCE, "windows.ts"))});
+      const { windowsLaunch } = await import(${JSON.stringify(join(SOURCE, "proc", "program.ts"))});
+      console.log(JSON.stringify([systemProgram("cmd.exe"), windowsLaunch("x", [], () => "C:\\\\x.cmd").file]));
+    `;
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "SYSTEMROOT")), SystemRoot: scratch("root") };
+    const ran = spawnSync(BUN, ["-e", program], { encoding: "utf8", windowsHide: true, timeout: 20_000, env });
+    const [system, shell] = JSON.parse(ran.stdout) as [string, string];
+    expect(existsSync(system)).toBe(true);
+    expect(shell).toBe(system);
+    expect(system.toLowerCase()).toBe(join(process.env["SystemRoot"] as string, "System32", "cmd.exe").toLowerCase());
+  }, 30_000);
+
+  test("no source names the Windows folder itself", () => {
+    const named = (readdirSync(SOURCE, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts") && file !== "windows.ts" && /C:\\\\Windows|"SystemRoot"/iu.test(readFileSync(join(SOURCE, file), "utf8")));
+    expect(named).toEqual([]);
   });
 
   windows("a batch file gets its arguments unchanged and runs nothing hidden in them", async () => {

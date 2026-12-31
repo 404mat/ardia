@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readlinkSync } from "node:fs";
 import { win32 } from "node:path";
 import { purePath, uid, WINDOWS } from "./paths.ts";
-import { type NamedProcess, windowsFold, windowsProcessesNamed } from "./windows.ts";
+import { type NamedProcess, systemProgram, windowsFold, windowsProcessesNamed } from "./windows.ts";
 
 export type BrowserSeen = { running: false } | { running: true; uptime: number | null };
 
@@ -149,7 +149,7 @@ function launchLine(ardia: ArdiaProcess): Launch | null {
 const WINDOWS_PROCESSES = `Get-CimInstance Win32_Process -Filter "Name='Ardia.exe'" | ForEach-Object { "$($_.ProcessId) $([long]((Get-Date) - $_.CreationDate).TotalSeconds) $($_.CommandLine)" }`;
 
 function windowsListing(): ArdiaProcess[] | null {
-  const listing = quiet("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESSES], 3000);
+  const listing = quiet(systemProgram("WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESSES], 3000);
   return listing === null ? null : windowsProcesses(listing);
 }
 

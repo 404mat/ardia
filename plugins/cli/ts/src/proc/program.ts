@@ -1,10 +1,15 @@
 import { statSync } from "node:fs";
 import { win32 } from "node:path";
+import { isAppAlias, systemProgram } from "../windows.ts";
 
 const EXTENSIONS = [".com", ".exe", ".bat", ".cmd"];
 
 function isFile(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+  } catch {
+    return isAppAlias(path);
+  }
 }
 
 export function windowsProgram(name: string, search: string = process.env["PATH"] ?? "", exists: (path: string) => boolean = isFile): string | null {
@@ -24,9 +29,13 @@ export type Launch = { file: string; args: string[]; verbatim: boolean };
 
 const UNQUOTED = /^[\p{L}\p{N}#$*+\-./:?@\\_]+$/u;
 
+function withoutExpansion(text: string): string {
+  return text.replace(/[%\r]/gu, "%%cd:~,$&");
+}
+
 function batchArgument(argument: string): string {
   const quote = !UNQUOTED.test(argument) || argument.endsWith("\\");
-  const escaped = argument.replace(/(\\*)"/gu, '$1$1""').replace(/[%\r]/gu, "%%cd:~,$&");
+  const escaped = withoutExpansion(argument.replace(/(\\*)"/gu, '$1$1""'));
   return quote ? `"${escaped.replace(/(\\+)$/u, "$1$1")}"` : escaped;
 }
 
@@ -35,7 +44,6 @@ export function windowsLaunch(name: string, args: readonly string[], find: (name
   if (file === null) return null;
   if (!/\.(?:bat|cmd)$/iu.test(file)) return { file, args: [...args], verbatim: false };
   if (file.includes('"') || args.some((argument) => /[\n\0]/u.test(argument))) return null;
-  const line = [`"${file}"`, ...args.map(batchArgument)].join(" ");
-  const shell = win32.join(process.env["SystemRoot"] || "C:\\Windows", "System32", "cmd.exe");
-  return { file: shell, args: ["/e:ON", "/v:OFF", "/d", "/c", `"${line}"`], verbatim: true };
+  const line = [`"${withoutExpansion(file)}"`, ...args.map(batchArgument)].join(" ");
+  return { file: systemProgram("cmd.exe"), args: ["/e:ON", "/v:OFF", "/d", "/c", `"${line}"`], verbatim: true };
 }

@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs";
 import { constants } from "node:os";
-import { basename, dirname, join, resolve, toNamespacedPath } from "node:path";
+import { basename, dirname, join, resolve, toNamespacedPath, win32 } from "node:path";
 import { dlopen, ptr, toArrayBuffer, type Pointer } from "bun:ffi";
 
 export const INVALID_HANDLE = 0xffffffffffffffffn;
@@ -49,6 +49,9 @@ function loadKernel() {
     CancelIoEx: { args: ["u64", "ptr"], returns: "bool" },
     CreateEventW: { args: ["ptr", "bool", "bool", "ptr"], returns: "u64" },
     LocalFree: { args: ["u64"], returns: "u64" },
+    FindFirstFileW: { args: ["ptr", "ptr"], returns: "u64" },
+    FindClose: { args: ["u64"], returns: "bool" },
+    GetSystemDirectoryW: { args: ["ptr", "u32"], returns: "u32" },
     GetModuleHandleW: { args: ["ptr"], returns: "u64" },
     GetProcAddress: { args: ["u64", "ptr"], returns: "u64" },
     CreateTimerQueueTimer: { args: ["ptr", "u64", "u64", "u64", "u32", "u32", "u32"], returns: "bool" },
@@ -81,6 +84,8 @@ const PROCESS_SET_QUOTA = 0x0100;
 const EXECUTE_ONLY_ONCE = 8;
 const ADMINISTRATORS = "S-1-5-32-544";
 const WRITE_ACCESS = 0x500d0156;
+const REPARSE_POINT = 0x400;
+const APP_ALIAS = 0x8000001b;
 const UNIX_EPOCH = 116444736000000000n;
 
 export function canonicalDestination(folder: string, real: (path: string) => string = fs.realpathSync.native): string {
@@ -269,6 +274,24 @@ export function lockWindows(fd: number, exclusive: boolean, wait: boolean): bool
   api.CloseHandle(handle);
   if (problem === 33 && !wait) return false;
   throw winError("EIO", errno.EIO, target);
+}
+
+export function isAppAlias(path: string): boolean {
+  if (process.platform !== "win32") return false;
+  const api = win32Api();
+  const entry = Buffer.alloc(592);
+  const search = api.FindFirstFileW(ptr(wide(toNamespacedPath(resolve(path)))), ptr(entry));
+  if (search === INVALID_HANDLE) return false;
+  api.FindClose(search);
+  return (entry.readUInt32LE(0) & REPARSE_POINT) !== 0 && entry.readUInt32LE(36) === APP_ALIAS;
+}
+
+export function systemProgram(...parts: string[]): string {
+  if (process.platform !== "win32") return win32.join("C:\\Windows\\System32", ...parts);
+  const folder = Buffer.alloc(65536);
+  const length = win32Api().GetSystemDirectoryW(ptr(folder), folder.length / 2);
+  if (length === 0 || length >= folder.length / 2) throw winError("ENOENT", errno.ENOENT, "the Windows system folder");
+  return win32.join(folder.toString("utf16le", 0, length * 2), ...parts);
 }
 
 let upcase: ((unit: number) => number) | undefined;

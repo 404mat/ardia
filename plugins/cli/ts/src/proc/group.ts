@@ -4,7 +4,7 @@ import os from "node:os";
 import { registerGroup, strerror, unregisterGroup } from "../libc.ts";
 import { isCompiledPath } from "../install.ts";
 import { JOB_ARGUMENT } from "../flush-argument.ts";
-import { WindowsJob } from "../windows.ts";
+import { systemProgram, WindowsJob } from "../windows.ts";
 import type { StartReport } from "./job-command.ts";
 
 const WINDOWS = process.platform === "win32";
@@ -94,8 +94,7 @@ export function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
   if (job !== undefined) return signal === 0 ? job.alive() : job.terminate();
   try {
     if (WINDOWS && signal !== 0) {
-      const taskkill = join(process.env["SystemRoot"] || "C:\\Windows", "System32", "taskkill.exe");
-      return spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 2000 }).status === 0;
+      return spawnSync(systemProgram("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 2000 }).status === 0;
     }
     process.kill(WINDOWS ? pid : -pid, signal);
     return true;
