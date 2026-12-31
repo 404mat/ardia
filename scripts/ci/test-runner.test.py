@@ -9993,21 +9993,36 @@ unused = { path = "unused", optional = true }
                 self.assertEqual(os.environ["RUSTUP_TOOLCHAIN"], channel)
                 self.assertEqual(run.call_args.args[0], ["rustc", "--version"])
 
+    def lifeline(self):
+        reader, writer = os.pipe()
+        ends = os.fdopen(reader, "rb"), os.fdopen(writer, "wb", buffering=0)
+        for end in ends:
+            self.addCleanup(end.close)
+        return ends
+
     def test_a_stuck_tool_at_startup_is_stopped_with_its_children_and_named(self):
         script = self.root / "stuck.py"
         script.write_text(
-            "import subprocess, sys, time\n"
-            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-            "open(sys.argv[1], 'w').write(str(child.pid))\n"
+            "import os, subprocess, sys, time\n"
+            "held = int(sys.argv[1])\n"
+            f"subprocess.Popen([sys.executable, '-c', {OUTLIVES_ITS_PARENT!r}, sys.argv[1]], pass_fds=[held])\n"
+            "os.write(held, b'started')\n"
             "time.sleep(60)\n",
         )
-        started = time.monotonic()
-        with self.assertRaises(SystemExit) as stopped:
-            run_tool([sys.executable, str(script), str(self.root / "pid")], 5)
-        self.assertLess(time.monotonic() - started, 30)
+        alive, held = self.lifeline()
+        wait = subprocess.Popen.wait
+
+        def time_out_once_started(process, timeout=None):
+            if timeout != 5:
+                return wait(process, timeout)
+            held.close()
+            self.assertEqual(alive.read(7), b"started")
+            return wait(process, 0)
+
+        with patch.object(subprocess.Popen, "wait", time_out_once_started), self.assertRaises(SystemExit) as stopped:
+            run_tool([sys.executable, str(script), str(held.fileno())], 5, pass_fds=[held.fileno()])
         self.assertRegex(str(stopped.exception), r"stuck\.py.*took over 5s, so no test ran")
-        child = int((self.root / "pid").read_text())
-        self.assertNotIn(child, {pid for pid, _, command in gpui.process_table() if "defunct" not in command})
+        self.assertEqual(alive.read(), b"", "a child of the stuck tool ran to its end")
 
     def test_every_tool_called_before_the_tests_has_a_time_limit(self):
         source = Path(__file__).read_text(encoding="utf-8")
@@ -10016,23 +10031,30 @@ unused = { path = "unused", optional = true }
         self.assertEqual(len(re.findall(r"run_tool\(", body)), 3)
 
     def test_a_test_that_hangs_names_the_line_and_ends_its_worker_and_its_children(self):
-        pid = self.root / "pid"
+        alive, held = self.lifeline()
         worker = subprocess.run(
             [sys.executable, "-IB", __file__, "--worker"], input="StuckTest.test_waits\n", capture_output=True, text=True,
-            env={**os.environ, "GPUI_TESTS_STUCK_SECONDS": "5", "GPUI_TESTS_STUCK_PID": str(pid)}, timeout=60,
+            env={**os.environ, "GPUI_TESTS_STUCK_SECONDS": "5", "GPUI_TESTS_STUCK_PIPE": str(held.fileno())}, timeout=60,
+            pass_fds=[held.fileno()],
         )
+        held.close()
         self.assertEqual(worker.returncode, 1)
         self.assertEqual(worker.stdout, "")
         self.assertIn("in test_waits", worker.stderr)
-        child = int(pid.read_text())
-        self.assertNotIn(child, {row for row, _, command in gpui.process_table() if "defunct" not in command})
+        self.assertEqual(alive.read(), b"started", "a child of the stuck test ran to its end")
+
+
+OUTLIVES_ITS_PARENT = "import os, sys, time; time.sleep(60); os.write(int(sys.argv[1]), b' and ended by itself')"
 
 
 class StuckTest(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("GPUI_TESTS_STUCK_PID"), "only for the test of the time limit")
+    @unittest.skipUnless(os.environ.get("GPUI_TESTS_STUCK_PIPE"), "only for the test of the time limit")
     def test_waits(self):
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
-        Path(os.environ["GPUI_TESTS_STUCK_PID"]).write_text(str(child.pid))
+        held = int(os.environ["GPUI_TESTS_STUCK_PIPE"])
+        child = subprocess.Popen(
+            [sys.executable, "-c", OUTLIVES_ITS_PARENT, str(held)], start_new_session=True, pass_fds=[held],
+        )
+        os.write(held, b"started")
         child.wait()
 
 
