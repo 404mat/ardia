@@ -4,7 +4,7 @@ import { isWindowsPipe } from "../windows-pipe.ts";
 import { connectAt, peerUid } from "../libc.ts";
 import { dumps, type JsonObject, object, type Value } from "../json.ts";
 import { closeDir } from "../privatefs.ts";
-import { uid } from "../paths.ts";
+import { uid, WINDOWS } from "../paths.ts";
 import { callerWithOverride, setCallerOverride } from "../caller.ts";
 import { call as callControl } from "../control.ts";
 import { shareable } from "../telemetry.ts";
@@ -44,6 +44,8 @@ const FALLBACK_DEADLINE_S = 960;
 const PLUGIN_REFUSED = 77;
 const USAGE_STATUS = 2;
 
+const BY_HAND = WINDOWS ? "" : "  claude mcp add ardia -- ardia mcp\n  codex mcp add ardia -- ardia mcp\n";
+
 export const MCP_HELP = `Usage: ardia [--port N] [--session S] mcp [--read-only] [--port N] [--session S] [--namespace NS] [--data-dir DIR] [--agent NAME] [--title TEXT] [--timeout T] [--idle-timeout T] [--socket PATH]
 
 Runs a Model Context Protocol server on stdin/stdout (newline-delimited JSON-RPC or Content-Length framing)
@@ -51,9 +53,7 @@ that drives the Ardia browser through the browse daemon, with browser_profiles, 
 (or browser_profiles and browser_read with --read-only).
 
   ardia mcp install            (adds it to Claude Code, Codex and Cursor; see ardia mcp install --help)
-  claude mcp add ardia -- ardia mcp
-  codex mcp add ardia -- ardia mcp
-
+${BY_HAND}
 --read-only restricts the server to read-only inspection tools (browser_profiles, browser_read).
 --socket PATH talks to an already running daemon socket instead of starting one.
 --timeout and --idle-timeout take 500ms, 30s or 2m; a plain number is milliseconds. --idle-timeout forgets the REPL's

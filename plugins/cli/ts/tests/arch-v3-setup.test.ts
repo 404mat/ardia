@@ -6,10 +6,13 @@ import { Found } from "../src/browse/args.ts";
 import { BrowseError } from "../src/browse/errors.ts";
 import { agentSalt, autoSessionId, deriveAutoSession, type ProcessRow, worktreeRoot } from "../src/browse/session.ts";
 import { CLAIM_EVERY_MS, mcpArgv, mcpManageArgv, SessionDaemon } from "../src/mcp/index.ts";
-import { type Client, configPaths, editJson, editToml, manage, manageMain, type ManageArgs, parseManage, serverEntry, tomlEntry } from "../src/mcp/install.ts";
+import { type Client, configPaths, editJson, editToml, manage as manageWith, manageMain as manageMainWith, type ManageArgs, parseManage, serverEntry, tomlEntry } from "../src/mcp/install.ts";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "arch-v3-setup-"));
 let counter = 0;
+const asTyped = (given: string | null) => given ?? "ardia";
+const manage = (given: ManageArgs, paths: Record<Client, string>) => manageWith(given, paths, asTyped);
+const manageMain = (given: ManageArgs, write: (text: string) => void, paths: Record<Client, string>) => manageMainWith(given, write, paths, asTyped);
 
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 

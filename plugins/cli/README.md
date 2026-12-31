@@ -59,6 +59,9 @@ What differs from macOS and Linux:
 - `spawnGroup` starts a program through `ts/src/windows-main.ts`, which joins a Job Object first and reports over IPC
   whether the program started. Listeners are attached when that report arrives, and the helper stays until then, so no
   output is lost. Its start counts toward the caller's timeout.
+- `ardia mcp install` saves the full path of `ardia.exe`, because some MCP clients look for a bare name in the opened
+  project first. It prefers the launcher in the data folder's `bin`, which stays valid after updates
+  (`ts/src/mcp/command.ts`).
 - Site notes escape `:` and reserved names (`aux.example`) in file names (`ts/src/notes-files.ts`).
 - Scripts run without an OS sandbox, `ardia computer` isn't available (`computer refresh` does nothing), and hooks run only
   while `ardia hooks run` is open.
