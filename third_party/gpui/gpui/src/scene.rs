@@ -23,8 +23,8 @@ mod underlay;
 mod visual_effect;
 
 pub use group::{
-    CompositedGroup, GlassClip, GlassHole, LiftedGlassBacking, NativeGlassSurface, PaintGroup,
-    SceneBatch, ScrollBlur,
+    CompositedGroup, GlassClip, GlassHole, LayerSlide, LiftedGlassBacking, NativeGlassSurface,
+    PaintGroup, SceneBatch, ScrollBlur,
 };
 pub use paint_effects::{FadeEdge, FadeMask};
 pub(crate) use paint_effects::{FadeRamp, PaintTransform};
@@ -1285,6 +1285,17 @@ impl Scene {
             && self.open_groups.is_empty()
     }
 
+    pub(crate) fn composites_only_slides(&self) -> bool {
+        self.groups.iter().all(|group| group.slide.is_some())
+            && self.liquid_glass_regions.is_empty()
+            && self.visual_effect_regions.is_empty()
+            && self.native_holes.is_empty()
+            && self.lifted_glass_backings.is_empty()
+            && self.adopted_native_views.is_empty()
+            && self.attached_in_order.is_empty()
+            && self.open_groups.is_empty()
+    }
+
     pub(crate) fn effects_active(&self) -> bool {
         !self.open_groups.is_empty()
             || self.paint_transform.is_some()
@@ -1594,7 +1605,7 @@ impl Scene {
                     self.insert_visual_effect_or(region, fallback);
                 }
                 PaintOperation::FastRoundedClip(fast_clip) => {
-                    crate::fast::rounded_clip::record(self, *fast_clip)
+                    crate::fast::rounded_clip::record(self, fast_clip.transformed(&transform))
                 }
             }
         }
@@ -1613,6 +1624,7 @@ impl Scene {
         sort_small_by_order(&mut self.adopted_native_views, |native_view| {
             native_view.order
         });
+        self.choose_sliding_layers();
         self.lift_paint_over_glass();
         self.order_attached_native_views();
 
@@ -3456,6 +3468,48 @@ mod tests {
             scene.liquid_glass_regions[0].content_mask.size.width.0,
             300.
         );
+    }
+
+    #[test]
+    fn a_replayed_snapshot_moves_its_rounded_clips_with_its_paint() {
+        use crate::fast::rounded_clip::{ClipOperation, Shape, record};
+        let bounds = |left: f32| Bounds {
+            origin: point(ScaledPixels(left), ScaledPixels(10.)),
+            size: size(ScaledPixels(40.), ScaledPixels(20.)),
+        };
+        let radius = size(ScaledPixels(6.), ScaledPixels(6.));
+        let shape = Shape {
+            bounds: bounds(10.),
+            radii: Corners {
+                top_left: radius,
+                top_right: radius,
+                bottom_right: radius,
+                bottom_left: radius,
+            },
+            force_with_effects: false,
+        };
+        let mut source = Scene::default();
+        record(&mut source, ClipOperation::Begin(shape));
+        record(&mut source, ClipOperation::End);
+        let mut scene = Scene::default();
+        let everywhere = Bounds {
+            origin: point(ScaledPixels(-500.), ScaledPixels(-500.)),
+            size: size(ScaledPixels(1000.), ScaledPixels(1000.)),
+        };
+        scene.replay_snapshot_translated(
+            &source.into_snapshot(),
+            point(ScaledPixels(-25.5), ScaledPixels(0.)),
+            everywhere,
+        );
+        let clips = scene.paint_operations.iter().filter_map(|step| match step {
+            PaintOperation::FastRoundedClip(ClipOperation::Begin(shape)) => Some(*shape),
+            _ => None,
+        });
+        let moved = Shape {
+            bounds: bounds(-15.5),
+            ..shape
+        };
+        assert_eq!(clips.collect::<Vec<_>>(), [moved]);
     }
 
     #[test]

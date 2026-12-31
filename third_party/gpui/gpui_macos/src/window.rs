@@ -106,6 +106,7 @@ pub(crate) mod native_views;
 mod present_mode;
 mod renderer_health;
 mod silent_links;
+mod sliding_layer;
 mod snapshot;
 mod traffic_lights;
 mod underlay;
@@ -2559,6 +2560,7 @@ impl MacWindow {
             this.link_frames_deferred_for_groups += 1;
             return false;
         }
+        this.composited_groups.keep_motions(&composited.groups);
         native_view_layout.apply_composited(&this, scene, composited.groups);
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
@@ -3983,6 +3985,14 @@ impl PlatformWindow for MacWindow {
 
     fn set_native_view_warp(&self, id: gpui::NativeViewId, warp: Option<gpui::NativeViewWarp>) {
         native_views::set_warp(&self.0, id, warp);
+    }
+
+    fn supports_layer_motion(&self) -> bool {
+        sliding_layer::plays_in_real_time()
+    }
+
+    fn moves_layer(&self, key: u64, motion: Option<&gpui::LayerMotion>) -> bool {
+        self.0.lock().composited_groups.moves_layer(key, motion)
     }
 
     fn wake_native_view_behind(&self, id: gpui::NativeViewId, behind: gpui::NativeViewId) -> bool {
