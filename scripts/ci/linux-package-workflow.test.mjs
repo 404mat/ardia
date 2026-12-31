@@ -11,8 +11,8 @@ const { package: packaging, sign } = workflows["_os-linux"].jobs;
 const bash = { skip: process.platform === "win32" && "drives bash scripts" };
 const release = readFileSync(new URL("../build/linux/release.sh", import.meta.url), "utf8");
 
-test("unsigned Linux packaging uses 8-vCPU Blacksmith runners and signing stays on GitHub", () => {
-  assert.equal(packaging["runs-on"], "${{ matrix.cpu == 'arm64' && 'blacksmith-8vcpu-ubuntu-2404-arm' || 'blacksmith-8vcpu-ubuntu-2404' }}");
+test("unsigned Linux packaging uses 8 vCPUs for x64 and 16 for arm64 on Blacksmith and signing stays on GitHub", () => {
+  assert.equal(packaging["runs-on"], "${{ matrix.cpu == 'arm64' && 'blacksmith-16vcpu-ubuntu-2404-arm' || 'blacksmith-8vcpu-ubuntu-2404' }}");
   assert.doesNotMatch(JSON.stringify(packaging), /secrets\./);
   assert.equal(sign["runs-on"], "ubuntu-24.04");
   assert.match(JSON.stringify(sign), /secrets\.LINUX_UPDATE_ED_PRIVATE_KEY/);

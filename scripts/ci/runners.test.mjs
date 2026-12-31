@@ -6,11 +6,11 @@ const BLACKSMITH_ALLOWED = {
   "ci/root-tests": "blacksmith-8vcpu-ubuntu-2404",
   "ci/cli": "${{ matrix.runner == 'macos-26' && 'blacksmith-6vcpu-macos-26' || matrix.runner == 'ubuntu-24.04-arm' && 'blacksmith-8vcpu-ubuntu-2404-arm' || 'blacksmith-8vcpu-ubuntu-2404' }}",
   "_os-macos/scripts": "blacksmith-6vcpu-macos-26",
-  "_os-linux/test": "${{ inputs.mode == 'ci' && (matrix.cpu == 'arm64' && 'blacksmith-8vcpu-ubuntu-2404-arm' || 'blacksmith-8vcpu-ubuntu-2404') || (matrix.cpu == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}",
+  "_os-linux/test": "${{ matrix.cpu == 'arm64' && 'blacksmith-8vcpu-ubuntu-2404-arm' || 'blacksmith-8vcpu-ubuntu-2404' }}",
   "_os-windows/test": "${{ matrix.cpu == 'arm64' && 'windows-11-arm' || inputs.mode == 'ci' && 'blacksmith-8vcpu-windows-2025' || 'windows-2025' }}",
 };
 
-test("long PR checks use Blacksmith while releases and native Windows ARM64 stay on GitHub", () => {
+test("long PR checks and the release's Linux checks use Blacksmith while its Windows checks and native Windows ARM64 stay on GitHub", () => {
   for (const [path, runner] of Object.entries(BLACKSMITH_ALLOWED)) {
     const [workflow, id] = path.split("/");
     assert.equal(workflows[workflow].jobs[id]["runs-on"], runner, path);
@@ -30,7 +30,7 @@ test("extra actionlint runner labels are explicit, current and reserved for thei
       assert.ok(allowed.includes(label), name + "/" + id + " " + label);
       found.add(label);
       if (label === "blacksmith-32vcpu-ubuntu-2404") assert.equal(name + "/" + id, "engine-android/chromium");
-      if (/^blacksmith-(12|16)/.test(label) && name.startsWith("_os-") && !["_os-macos/clippy", "_os-windows/check", "_os-windows/clippy"].includes(name + "/" + id)) assert.equal(id, "build");
+      if (/^blacksmith-(12|16)/.test(label) && name.startsWith("_os-") && !["_os-linux/package", "_os-macos/clippy", "_os-windows/check", "_os-windows/clippy"].includes(name + "/" + id)) assert.equal(id, "build");
     }
   }
   assert.deepEqual([...found].sort(), allowed.sort());
