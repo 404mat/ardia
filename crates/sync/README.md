@@ -119,13 +119,21 @@ with their data, and the other computers it knows.
 - **What a computer says.** Each computer keeps one `spaces:` record under a random id that survives turning sync off and on
   (`crates/sync/src/adapters/spaces.rs`). `h` lists every Space it has a copy of, including ones with sync turned
   off, ones missing from an older session, and ones it was paired with in an earlier setup. A Space moves from `h` to `g`
-  only after the deletion is saved and the browsing data is deleted. When the data stays on the computer (it is shared, or
+  only after the deletion is saved and the browsing data is deleted. If some of it can only go at a restart, Ardia checks
+  again at the next launch and says so then. When the data stays on the computer (it is shared, or
   in Chromium's `Default` folder), the Space stays in `h`. While a computer is joining, `h` is left out.
+- **What the person is told.** The delete question on a computer says that the history goes from synced phones too, for a
+  profile that was ever synced and whose data is deleted with it, also while sync is off: joining the same setup again
+  tells phones then (`crates/ui/src/settings/delete_profile.rs`).
+- **Only in its own setup.** A computer remembers which sync setup each Space was synced in, and tells its deletion only there.
+  Another setup, made with a new recovery phrase or joined later, may not know every computer that still has the Space.
+  Going back to the first setup tells it again.
 - **Nobody else changes it.** Leaving sync, Remove Device and compaction don't touch the record, so a computer that is gone
   still counts. A computer that finds its own record changed by something it didn't write (it was restored from a backup,
   or a copy of it is running) takes a new id and leaves the old record as it is, except
-  that it fills in an empty `hold-` record it wrote itself. It then counts twice, and phones keep
-  every Space in either.
+  that it fills in a `hold-` record it wrote itself with the Spaces it had when it took the new id. A Space it gets later
+  isn't added, because the other copy can only have that one by syncing, and then it says so itself. The computer then
+  counts twice, and phones keep every Space in either.
 - **Devices.** Computers also write a record under each device id they see in `dev:`. It says the device is accounted for (a
   phone, or a computer with its own record), or it is empty for a computer on an older version, which counts as "may have
   it" until that computer updates. A device that left before any computer wrote one could have been either, so phones wait
@@ -150,11 +158,11 @@ with their data, and the other computers it knows.
   the default, even when the default one is deleted.
 - **Never a deletion.** A `prof:` record that disappears, Remove from Sync, turning sync off for a profile or a computer,
   deleting the sync data, and a new recovery phrase.
-- **Once.** The phone's database keeps a receipt for each Space it cleared, written in the same transaction as the clear
-  (`crates/mobile-store/src/store_spaces.rs`). A restart, another sync folder, turning sync off and on or a failed sync save
-  can't lose it. It has the deletion time each computer gave, the newest stamp seen of each `spaces:` record, and whether the
-  Space came back since. Sync works out the rest again each time. "Certain" means every condition under "When a phone acts"
-  holds and no record is missing or older than its stamp in the receipt:
+- **Once.** The phone's database keeps a receipt for each Space it cleared, written in the same transaction as the clear,
+  after the writes already queued (`crates/mobile-store/src/store_spaces.rs`). A restart, another sync folder, turning
+  sync off and on or a failed sync save can't lose it. It has the deletion time each computer gave, the newest stamp seen
+  of each `spaces:` record, and whether the Space came back since. Sync works out the rest again each time. "Certain"
+  means every condition under "When a phone acts" holds and no record is missing or older than its stamp in the receipt:
 
   | Receipt | Now | The Space is | Its tabs and visits | Clear |
   | --- | --- | --- | --- | --- |

@@ -2531,6 +2531,14 @@
       ]
     },
     {
+      "id": "rust-sync-adapter:sync/src/adapters/spaces.rs#ComputerSpacesAdapter",
+      "source": "sync",
+      "guard": "Which Spaces each computer has or deleted: apply uses nothing, and what this computer writes comes from its own profiles",
+      "checks": [
+        "crates/sync/src/adapters/spaces.rs#impl Adapter for ComputerSpacesAdapter"
+      ]
+    },
+    {
       "id": "rust-sync-adapter:sync/src/adapters/bookmarks.rs#BookmarksAdapter",
       "source": "sync",
       "guard": "Port of sync-adapter:adapters.ts#bookmarksAdapter: bookmark values decoded; URLs stored as bookmarks and opened only on a click",

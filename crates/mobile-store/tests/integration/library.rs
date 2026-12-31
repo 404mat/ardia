@@ -807,6 +807,80 @@ fn only_rows_the_phone_still_shows_list_an_icon() {
 }
 
 #[test]
+fn a_deleted_space_waits_for_queued_writes_before_saving_its_receipt() {
+    use mobile_store::{StoreError, history};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = watched_store(dir.path());
+    let ready = Arc::new(AtomicBool::new(false));
+    let can_write = Arc::clone(&ready);
+    let work = VisitInput {
+        space_id: Some("work".to_owned()),
+        ..visit("https://work.example/", 1)
+    };
+    let queued = history::build_visit(1, &work).unwrap();
+    let writer = store.database().writer();
+    writer
+        .enqueue(move |tx| {
+            if !can_write.load(Ordering::Acquire) {
+                return Err(StoreError::Busy);
+            }
+            history::insert_visit(tx, &queued)
+        })
+        .unwrap();
+    let id = open_in(&store, "https://work.example/", Some("work"), 2);
+    let clear = || store.clear_deleted_space("work", None, "first", Some("home"), 3);
+    assert_eq!(clear(), Err(StoreError::Busy));
+    assert_eq!(store.snapshot().open[0].id, id);
+    ready.store(true, Ordering::Release);
+    clear().unwrap();
+    store.close().unwrap();
+    let (store, _) = watched_store(dir.path());
+    assert_eq!(store.history_page(None, "", 10).unwrap(), Vec::new());
+    assert_eq!(store.snapshot().open, Vec::new());
+    assert!(store.fetch_archived(&id).unwrap());
+}
+
+#[test]
+fn a_deleted_space_invalidates_a_previous_archive_of_the_same_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = watched_store(dir.path());
+    two_spaces(&store, "work", 0);
+    let id = open_in(&store, "https://old.example/", Some("work"), 1);
+    store.apply(TabAction::Close { id: id.clone() }, 2).unwrap();
+    assert!(store.fetch_archived(&id).unwrap());
+    store.apply(TabAction::ReopenLastClosed, 3).unwrap();
+    let patch = TabPatch {
+        url: Some("https://new.example/".to_owned()),
+        ..TabPatch::default()
+    };
+    store
+        .apply(
+            TabAction::Update {
+                id: id.clone(),
+                patch,
+            },
+            4,
+        )
+        .unwrap();
+    store
+        .clear_deleted_space("work", None, "first", Some("home"), 5)
+        .unwrap();
+    let restore = || TabAction::RestoreArchived {
+        id: id.clone(),
+        selecting: true,
+    };
+    assert_eq!(
+        store.apply(restore(), 6).unwrap().reopened,
+        Vec::<String>::new()
+    );
+    assert!(store.fetch_archived(&id).unwrap());
+    store.apply(restore(), 7).unwrap();
+    assert_eq!(store.snapshot().open[0].url, "https://new.example/");
+}
+
+#[test]
 fn a_deleted_space_loses_its_history_once_and_its_tabs_wait_in_the_archive() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = watched_store(dir.path());
