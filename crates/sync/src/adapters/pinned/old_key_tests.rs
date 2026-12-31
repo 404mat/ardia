@@ -607,6 +607,158 @@ fn a_page_counts_for_the_folder_it_is_shown_in_not_for_one_its_nested_record_lea
 }
 
 #[test]
+fn a_local_file_showing_a_web_page_does_not_claim_the_web_pin_on_join() {
+    let m = mac("pc-file-join");
+    open_win(&m.store, &default_profile(), Some(OTHER));
+    let group = (
+        format!("{PIN_GROUP}work"),
+        json!({"n": "Work", "pos": "a0"}),
+    );
+    let page = json!({"u": MAIL, "g": "work", "pos": "a0"});
+    let mine = [group.clone(), (format!("{PIN_TAB}local"), page.clone())];
+    let mut local = synced(&m.store.snapshot(), &mine, std::slice::from_ref(&mine[1].0));
+    let file = "file:///C:/Users/Ann/Taxes.pdf";
+    super::tab_mut(&mut local, "local").unwrap().pinned_url = Some(file.into());
+    let mut scope = scope_of(&[group, (format!("{PIN_TAB}remote"), page)]);
+    scope.await_remote = Some(true);
+    scope.joined = false;
+    let records = ApplyRecords::new(&scope, 2, 0, false, &|| false);
+    let (cx, _engine) = crate::adapters::data_engine::fake::context(local, "AAAA");
+    let mut adapter = super::PinnedAdapter {
+        cx,
+        profile: default_profile(),
+    };
+    let changes = scope.records.keys().cloned().collect();
+    assert!(adapter.apply(&scope.visible("pin"), &changes, &records));
+    let state = adapter.cx.host.state();
+    let members = &state.groups["work"].tab_ids;
+    let pins: BTreeMap<_, _> = members
+        .iter()
+        .map(|id| &state.tabs[id])
+        .map(|tab| (tab.pin_key(), tab.pin_home()))
+        .collect();
+    assert_eq!(pins, BTreeMap::from([("local", file), ("remote", MAIL)]));
+}
+
+#[test]
+fn local_file_pins_follow_every_move_of_their_nested_group() {
+    const FILE: &str = "file:///private/Taxes.pdf";
+    let m = mac("pc-files");
+    open_win(&m.store, &default_profile(), Some(OTHER));
+    let layout = |root: Option<&str>, keep_outer: bool| {
+        let nested = root.filter(|&key| key != "inner");
+        let outer = keep_outer.then(|| json!({"n": "Work", "pos": "a0"}));
+        let top = (root == Some("inner")).then(|| json!({"n": "Inner", "pos": "a1"}));
+        vec![
+            (format!("{PIN_GROUP}work"), json!(outer)),
+            (
+                format!("{PIN_TAB}docs"),
+                json!({"u": DOCS, "g": keep_outer.then_some("work"), "pos": "a2"}),
+            ),
+            (
+                format!("{PIN_GROUP}other"),
+                json!({"n": "Other", "pos": "a2"}),
+            ),
+            (format!("{PIN_GROUP}inner"), json!(top)),
+            (
+                format!("{PIN_NEST_GROUP}inner"),
+                json!(nested.map(|p| json!({"n": "Inner", "p": p}))),
+            ),
+            (
+                format!("{PIN_TAB}web"),
+                json!({"u": NEWS, "g": root, "pos": "a0"}),
+            ),
+            (
+                format!("{PIN_NEST_TAB}web"),
+                json!(nested.map(|_| json!({"g": "inner"}))),
+            ),
+        ]
+    };
+    let page = format!("{PIN_TAB}page");
+    let inner = format!("{PIN_NEST_TAB}page");
+    let home = format!("{PIN_HOME}page");
+    let mut before = layout(Some("work"), true);
+    let shared = before.len();
+    before.push((page.clone(), json!({"u": MAIL, "g": "work", "pos": "a1"})));
+    before.push((inner.clone(), json!({"g": "inner"})));
+    before.push((home.clone(), json!(MAIL)));
+    let changed: Vec<_> = before.iter().map(|(key, _)| key.clone()).collect();
+    let mut local = synced(&m.store.snapshot(), &before, &changed);
+    let tab = super::tab_mut(&mut local, "page").unwrap();
+    tab.url = FILE.into();
+    tab.pinned_url = Some(FILE.into());
+    let mut direct = local.clone();
+    let groups = Arc::make_mut(&mut direct.groups);
+    let folder = Arc::make_mut(groups.get_mut("inner").unwrap());
+    folder.tab_ids.retain(|id| id.as_str() != "page");
+    let after = synced(&direct, &before, &[format!("{PIN_TAB}web")]);
+    let id = &after.tabs["page"].id;
+    assert!(after.groups["work"].tab_ids.contains(id));
+    assert!(!after.groups["inner"].tab_ids.contains(id));
+    for (root, keep_outer, expected) in [
+        (Some("work"), true, "inner"),
+        (Some("other"), true, "inner"),
+        (Some("inner"), true, "inner"),
+        (None, true, "work"),
+        (None, false, ""),
+    ] {
+        for held in [Held::NeverSynced, Held::Synced, Held::Removed] {
+            let mut incoming = layout(root, keep_outer);
+            for (key, value) in &before[shared..] {
+                match held {
+                    Held::NeverSynced => (),
+                    Held::Synced => incoming.push((key.clone(), value.clone())),
+                    Held::Removed => incoming.push((key.clone(), Value::Null)),
+                }
+            }
+            let mut scope = scope_of(&incoming);
+            for (key, value) in &before {
+                if scope.records.contains_key(key) && !value.is_null() {
+                    scope.base.insert(key.clone(), value.to_string());
+                }
+            }
+            for (joining, rebasing) in [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let case =
+                    format!("{root:?}, {keep_outer}, {held:?}, join {joining}, rebase {rebasing}");
+                scope.await_remote = Some(joining);
+                scope.joined = !joining;
+                let (cx, _engine) =
+                    crate::adapters::data_engine::fake::context(local.clone(), "AAAA");
+                let profile = default_profile();
+                let mut homes = super::small::HomesAdapter::new(&cx, &profile);
+                let mut pins = super::PinnedAdapter { cx, profile };
+                let mut records = ApplyRecords::new(&scope, 2, 0, !joining, &|| false);
+                records.rebasing = rebasing;
+                let changes = scope.records.keys().cloned().collect();
+                let extract = ExtractContext::new(&scope, 2);
+                let mut check_private = |pins: &mut super::PinnedAdapter| {
+                    let sent = pins.extract(&extract).unwrap();
+                    let saved = homes.extract(&extract).unwrap();
+                    for (out, key) in [(&sent, &page), (&sent, &inner), (&saved, &home)] {
+                        assert!(!out.values.contains_key(key), "{case}: {key}");
+                        assert!(out.ignore.as_ref().unwrap()(key), "{case}: {key}");
+                    }
+                };
+                check_private(&mut pins);
+                assert!(
+                    pins.apply(&scope.visible("pin"), &changes, &records),
+                    "{case}"
+                );
+                check_private(&mut pins);
+                let state = pins.cx.host.state();
+                let tab = &state.tabs["page"];
+                assert_eq!(tab.pin_home(), FILE, "{case}");
+                assert_eq!(tab.pin.is_some(), expected.is_empty(), "{case}");
+                if !expected.is_empty() {
+                    assert!(state.groups[expected].tab_ids.contains(&tab.id), "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn for_every_small_tree_of_folders_place_name_and_address_are_those_sync_shows() {
     const FOLDERS: [&str; 3] = ["a", "b", "c"];
     const PLACES: [&str; 4] = ["a", "b", "c", "removed"];

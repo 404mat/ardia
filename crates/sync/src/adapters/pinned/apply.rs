@@ -826,7 +826,7 @@ pub fn pinned_state(
             tab.pinned_url = if v.has_separate_home {
                 member_home(
                     old.pinned_url.as_deref(),
-                    home_synced,
+                    home_synced.filter(|_| !super::homes::is_local_file(old.pin_home())),
                     pinned_member.contains(id.as_str()),
                     &v.u,
                 )
@@ -835,7 +835,7 @@ pub fn pinned_state(
             };
             tab.custom_title = v.t.clone();
             tab.custom_icon = v.i.clone();
-            if old.page.is_asleep() && !keeps_page {
+            if old.page.is_asleep() && !keeps_page && !super::homes::is_local_file(old.pin_home()) {
                 if old.url != v.u {
                     tab.page.wake = None;
                 }

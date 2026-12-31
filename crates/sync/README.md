@@ -215,6 +215,17 @@ with their data, and the other computers it knows.
   the Space listed. If sync starts over in a folder that misses a record from the receipt, the phone never clears that Space
   again.
 
+## A pin that opens a local file
+
+A pin whose saved address starts with `file:` stays on its own computer (#16578). Sync leaves its page (`pin:t:`), nested
+position (`pinn:t:`) and home (`pgh:`) out of new changes. Earlier records stay in place because deleting them would take the
+pin away on other computers. A web pin showing a file still sends its web address and leaves out the file's page title.
+When a computer joins, a file pin showing a web page stays separate from a shared pin for that same page.
+
+A group with only local files stays local too. Otherwise a second computer could see an empty group and remove it on the
+next sync. A local file follows its shared group when someone moves that group elsewhere. If they remove the group, the
+file stays in its original outer group if that still exists. Otherwise it stays pinned on its own.
+
 ## One visit from another device
 
 After one page arrives, the next look at history reads only that page if nothing else in history changed (`try_incremental` in
