@@ -38,7 +38,22 @@ const field = (text, name) => Number(text.match(new RegExp(`^${name}\\s*:\\s*(\\
 const denied = (e) => e.code === "EACCES" || e.code === "EPERM";
 const gone = (e) => e.code === "ENOENT" || e.code === "ESRCH";
 
-export function linuxUsage(root, pid, hz, at = Date.now(), readFile = read) {
+function threadSwitches(dir, readFile, list) {
+  const switches = {};
+  for (const tid of list(dir)) {
+    try {
+      switches[tid] = field(readFile(join(dir, tid, "sched")), "nr_switches");
+    } catch (e) {
+      if (!gone(e)) throw e;
+    }
+  }
+  return switches;
+}
+
+const switchesSince = (before, after) => Object.entries(after)
+  .reduce((sum, [tid, count]) => sum + count - (before[tid] <= count ? before[tid] : 0), 0);
+
+export function linuxUsage(root, pid, hz, at = Date.now(), readFile = read, list = readdirSync) {
   const file = (name) => readFile(join(root, String(pid), name));
   const optional = (name) => {
     try {
@@ -58,11 +73,12 @@ export function linuxUsage(root, pid, hz, at = Date.now(), readFile = read) {
     kind = kindOf(file("cmdline").replaceAll("\0", " "));
     const rollup = optional("smaps_rollup"), status = optional("status");
     const pss = bytes(rollup, "Pss"), vmRSS = bytes(status, "VmRSS");
-    const switches = field(file("sched"), "nr_switches");
+    const switches = threadSwitches(join(root, String(pid), "task"), readFile, list);
     if (parseStat(file("stat")).started !== started) return null;
-    if (![started, ticks, switches].every(Number.isFinite) || !(hz > 0)) throw new Error(`missing Linux CPU or scheduler counters for ${pid}`);
+    const counts = Object.values(switches);
+    if (!counts.length || ![started, ticks, ...counts].every(Number.isFinite) || !(hz > 0)) throw new Error(`missing Linux CPU or scheduler counters for ${pid}`);
     return {
-      pid, started, kind, at, cpuNs: ticks * 1e9 / hz, idleWakeups: switches, interruptWakeups: 0,
+      pid, started, kind, at, cpuNs: ticks * 1e9 / hz, switches,
       footprint: pss ?? vmRSS, memorySource: pss != null ? "Pss" : vmRSS != null ? "VmRSS" : "unavailable",
       vmRSS, privateDirty: bytes(rollup, "Private_Dirty"), rssAnon: bytes(status, "RssAnon"),
     };
@@ -140,7 +156,8 @@ export function usageDelta(a, b) {
     matched++;
     const secs = (u.at - p.at) / 1000;
     const cpu = ((u.cpuNs - p.cpuNs) / 1e9 / secs) * 100;
-    const wakeups = (u.idleWakeups + u.interruptWakeups - p.idleWakeups - p.interruptWakeups) / secs;
+    const wakeups = (u.switches ? switchesSince(p.switches, u.switches)
+      : u.idleWakeups + u.interruptWakeups - p.idleWakeups - p.interruptWakeups) / secs;
     const k = (kinds[u.kind] ??= { cpu: 0, wakeups: 0, count: 0 });
     k.cpu += cpu;
     k.wakeups += wakeups;

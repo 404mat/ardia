@@ -27,25 +27,30 @@ test("Linux reads PSS, private dirty, anonymous RSS, switches and jiffies from a
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [i, cmd] of [...commands, "other"].entries()) {
     const pid = 100 + i, dir = join(root, String(pid));
-    mkdirSync(dir);
+    for (const [tid, count] of [[pid, 211], [pid + 900, 40]]) {
+      mkdirSync(join(dir, "task", String(tid)), { recursive: true });
+      writeFileSync(join(dir, "task", String(tid), "sched"), `nr_switches   :   ${count}\n`);
+    }
     const stat = Array(20).fill("0");
     Object.assign(stat, { 0: "R", 1: i === 0 || i === 6 ? "1" : "100", 11: "30", 12: "20", 19: "234" });
     writeFileSync(join(dir, "stat"), `${pid} (Tab ) helper) ${stat.join(" ")}`);
     writeFileSync(join(dir, "cmdline"), cmd.replaceAll(" ", "\0") + "\0");
     writeFileSync(join(dir, "smaps_rollup"), "Pss: 1024 kB\nPrivate_Dirty: 256 kB\n");
     writeFileSync(join(dir, "status"), "RssAnon:\t512 kB\n");
-    writeFileSync(join(dir, "sched"), "nr_switches   :   211\n");
   }
   const read = processProbe({ platform: "linux", root, hz: 250 });
   const snapshot = read(100);
   assert.deepEqual(memoryGroups(footprint(snapshot)), { browser: 1, gpu: 1, network: 1, storage: 1, extensions: 1, renderers: 1, N: 6 });
   assert.equal(snapshot[0].cpuNs, 2e8);
-  assert.equal(snapshot[0].idleWakeups, 211);
+  assert.deepEqual(snapshot[0].switches, { 100: 211, 1000: 40 });
   assert.equal(snapshot[0].rssAnon, 512 * 1024);
   assert.equal(snapshot[0].privateDirty, 256 * 1024);
+  for (const tid of [102, 1002]) rmSync(join(root, "102/task", String(tid), "sched"));
+  assert.throws(() => linuxUsage(root, 102, 250), /missing Linux CPU or scheduler counters/);
   rmSync(join(root, "101/stat"));
   assert.equal(linuxUsage(root, 101, 250), null);
-  assert.equal(read(100).length, 5);
+  rmSync(join(root, "102/stat"));
+  assert.equal(read(100).length, 4);
   assert.throws(() => read(500), /exited/);
 });
 
@@ -63,7 +68,7 @@ function sandboxed(pid, denied, at = 1000) {
     const name = path.split("/").at(-1);
     if (denied.includes(name)) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
     return files[name];
-  });
+  }, () => [String(pid)]);
 }
 
 test("a sandboxed renderer switches the whole snapshot to VmRSS without losing idle counters", () => {
@@ -99,7 +104,7 @@ test("denied memory stays unavailable instead of scoring a partial browser total
 
 test("a denied process in either snapshot suppresses partial idle totals but keeps matched diagnostics", () => {
   const browser = sandboxed(1, []);
-  const later = { ...browser, at: 2000, cpuNs: browser.cpuNs + 1e8, idleWakeups: browser.idleWakeups + 7 };
+  const later = { ...browser, at: 2000, cpuNs: browser.cpuNs + 1e8, switches: { 1: 27 } };
   for (const deniedAt of [1000, 2000]) {
     const renderer = (at) => sandboxed(2, at === deniedAt ? ["stat"] : [], at);
     const delta = usageDelta([browser, renderer(1000)], [later, renderer(2000)]);
@@ -108,6 +113,13 @@ test("a denied process in either snapshot suppresses partial idle totals but kee
     assert.equal(delta.matched, 1);
     assert.equal(delta.processes, 2);
   }
+});
+
+test("Linux wakeups cover every thread, including ones that start or end between samples", () => {
+  const sample = (at, switches) => ({ pid: 1, started: 1, kind: "browser", at, cpuNs: 0, switches });
+  const delta = usageDelta([sample(1000, { 1: 10, 2: 500, 3: 9000 })], [sample(2000, { 1: 13, 2: 900, 4: 40 })]);
+  assert.equal(delta.total.wakeups, 443);
+  assert.equal(usageDelta([sample(1000, { 1: 0, 2: 500 })], [sample(2000, { 1: 0, 2: 20 })]).total.wakeups, 20);
 });
 
 test("macOS idle deltas match the process start identity even when the same PID reappears", () => {
