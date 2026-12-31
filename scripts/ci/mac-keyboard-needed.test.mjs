@@ -92,9 +92,10 @@ test("diffRange resolves PR merge commits, three-dot PR fallbacks, push ranges, 
     diffRange({ pull_request: { base: { sha: "a".repeat(40) }, head: { sha: "b".repeat(40) } } }),
     [`${"a".repeat(40)}...${"b".repeat(40)}`],
   );
-  assert.deepEqual(diffRange({ before: "c".repeat(40), forced: false }), ["c".repeat(40), "HEAD"]);
-  assert.equal(diffRange({ before: "0".repeat(40), forced: false }), null);
-  assert.equal(diffRange({ before: "c".repeat(40), forced: true }), null);
+  assert.deepEqual(diffRange({ before: "b".repeat(40) }, { base: "c".repeat(40) }), ["c".repeat(40), "HEAD"]);
+  assert.equal(diffRange({ before: "c".repeat(40) }, { base: "" }), null);
+  assert.equal(diffRange({}, { base: "0".repeat(40) }), null);
+  assert.equal(diffRange({ forced: true }, { base: "c".repeat(40) }), null);
 });
 
 test("every listed keyboard path exists and every keyboard_holder caller is tracked", () => {

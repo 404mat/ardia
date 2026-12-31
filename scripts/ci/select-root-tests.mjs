@@ -547,7 +547,7 @@ function readChangedFiles() {
     if (head.status !== 0 || head.stdout.trim() !== event.pull_request?.head?.sha) return null;
     base = "HEAD^1";
   } else if (process.env.GITHUB_EVENT_NAME === "push" && !event.forced) {
-    const candidate = process.env.BASE_SHA !== undefined ? process.env.BASE_SHA : event.before;
+    const candidate = process.env.BASE_SHA;
     if (!/^[0-9a-f]{40}$/.test(candidate) || /^0+$/.test(candidate)) return null;
     base = candidate;
   } else {

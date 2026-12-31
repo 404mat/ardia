@@ -24,6 +24,9 @@ on:
       mac_scripts:
         type: boolean
         default: false
+      base_sha:
+        type: string
+        default: ''
     secrets:
       MACOS_CERTIFICATE_P12:
         required: false
@@ -255,7 +258,8 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ inputs.base_sha != '' && '0' || '2' }}
+          filter: ${{ inputs.base_sha != '' && 'blob:none' || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -265,6 +269,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: macOS script tests
         env:
+          BASE_SHA: ${{ inputs.base_sha }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}

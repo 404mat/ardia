@@ -18,8 +18,8 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci' || (github.event.label.name == 'land' && github.event.pull_request.draft)) && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: ci-${{ (github.event.action != 'labeled' || github.event.label.name == 'full-ci' || (github.event.label.name == 'land' && github.event.pull_request.draft)) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
@@ -27,11 +27,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
+      actions: read
       issues: read
       contents: read
       pull-requests: read
     outputs:
       run: ${{ steps.vouch.outputs.run }}
+      base_sha: ${{ steps.plan.outputs.base_sha }}
       macos: ${{ steps.plan.outputs.macos }}
       linux: ${{ steps.plan.outputs.linux }}
       windows: ${{ steps.plan.outputs.windows }}
@@ -68,6 +70,8 @@ jobs:
       - name: Classify changed paths
         if: steps.vouch.outputs.run == 'true'
         id: plan
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: node scripts/ci/plan.mjs
       - name: Check whether macOS keyboard tests need a Mac runner
         if: steps.vouch.outputs.run == 'true'
@@ -75,6 +79,7 @@ jobs:
         env:
           MACOS: ${{ steps.plan.outputs.macos }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          BASE_SHA: ${{ steps.plan.outputs.base_sha }}
         run: |
           if [ "$MACOS" = true ] && [ "$FULL_CI" != true ]; then
             node scripts/ci/mac-keyboard-needed.mjs
@@ -85,6 +90,7 @@ jobs:
         env:
           MACOS: ${{ steps.plan.outputs.macos }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          BASE_SHA: ${{ steps.plan.outputs.base_sha }}
         run: |
           if [ "$MACOS" = true ] && [ "$FULL_CI" != true ]; then
             node scripts/ci/select-root-tests.mjs --plan-mac
@@ -112,6 +118,8 @@ jobs:
         with:
           eatmydata: "true"
       - uses: ./.github/actions/checks
+        env:
+          BASE_SHA: ${{ needs.gate.outputs.base_sha }}
         with:
           root: "false"
           rust: "false"
@@ -310,6 +318,7 @@ jobs:
       arm64: ${{ needs.gate.outputs.arm64 == 'true' }}
       mac_keyboard: ${{ needs.gate.outputs.mac_keyboard == 'true' }}
       mac_scripts: ${{ needs.gate.outputs.mac_scripts == 'true' }}
+      base_sha: ${{ needs.gate.outputs.base_sha }}
 
   linux:
     needs: gate

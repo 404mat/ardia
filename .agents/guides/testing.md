@@ -37,11 +37,15 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   compile Rust, so two PRs whose code clashes still need CI.
 - `ci.yml` starts on every pull request and every push to `main`, with no paths filter. Its `gate` job checks the author's vouch
   on `ubuntu-24.04` before any paid job starts, then `scripts/ci/plan.mjs` picks the lanes from the changed files: a push
-  compares with the previous tip, a pull request with its merge base. `checks` and `root-tests` run every time, whatever changed.
+  compares with the last green push, a pull request with its merge base. `checks` and `root-tests` run every time, whatever changed.
   A draft skips the `macos`, `linux`, `windows` and `mobile` lanes.
 - **Labels and `ci.yml`**: `full-ci` starts a new run with every lane. `land` starts one only on a draft, which then runs the
   lanes a ready pull request gets (#20092). On a ready pull request it starts nothing and leaves the current run alone;
-  `pr-gate.yml` evaluates the Land gate. A newer run of a pull request cancels its predecessor. Runs on `main` never cancel each other.
+  `pr-gate.yml` evaluates the Land gate. A newer run of a pull request cancels its predecessor.
+- **Pushes to `main` queue**: `ci.yml` lets the running push finish and keeps only the newest waiting one, so a replaced push shows as
+  cancelled. The gate compares HEAD with the last successful `ci.yml` push on `main`, so the next run covers the changes of failed and
+  replaced pushes. The Mac selectors and the Windows pin check use that same base (`base_sha`). If the gate can't find a green ancestor
+  to compare with, everything runs. A release still needs a successful run on its exact commit.
 - **`checks`** runs `.github/actions/checks` on `blacksmith-8vcpu-ubuntu-2404` (#20093). `boundaries.test.mjs`, the CI contracts, the
   Rust install and the update verifier tests run first, one by one, because they read or change files the other checks
   share. The rest run as parallel lanes, at most one per processor, and the Windows engine checks join them when the

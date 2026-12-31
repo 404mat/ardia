@@ -176,6 +176,43 @@ test("mobile and Arch jobs reference checked-in release inputs", () => {
   assert.ok(existsSync(path(key)) && arch.run.includes('$PWD/' + key + ':/' + key + ':ro'));
 });
 
+test("main keeps one running push and the newest pending push while PRs cancel by ref", () => {
+  const evaluate = (value, github) => typeof value === "boolean" ? value :
+    new Function("github", "return " + (value.match(/\$\{\{(.+)\}\}/)?.[1] ?? value))(github);
+  const queue = (github) => [evaluate(ci.concurrency.group, github), evaluate(ci.concurrency["cancel-in-progress"], github)];
+  assert.equal(ci.concurrency.queue, undefined);
+  const main = "refs/heads/main";
+  for (const run_id of [1, 2, 3]) {
+    assert.deepEqual(queue({ event_name: "push", ref: main, event: {}, run_id }), [main, false]);
+    for (const draft of [false, true]) {
+      for (const action of ci.on.pull_request.types) {
+        for (const name of action === "labeled" ? ["full-ci", "land", "hold"] : [""]) {
+          const ref = "refs/pull/9/merge";
+          const event = { action, label: { name }, pull_request: { draft } };
+          const github = { event_name: "pull_request", ref, event, run_id };
+          assert.deepEqual(queue(github), [evaluate(ci.jobs.gate.if, github) ? ref : run_id, true], action + " " + name);
+        }
+      }
+    }
+  }
+});
+
+test("only pushes give the planner a token and all push selectors share its base", () => {
+  const { gate, checks, macos } = ci.jobs;
+  const step = (id) => gate.steps.find((step) => step.id === id);
+  assert.equal(gate.permissions.actions, "read");
+  assert.equal(ci.permissions.actions, undefined);
+  assert.equal(step("plan").env.GH_TOKEN, "${{ github.event_name == 'push' && github.token || '' }}");
+  assert.equal(gate.outputs.base_sha, "${{ steps.plan.outputs.base_sha }}");
+  for (const id of ["mac-keyboard", "mac-scripts"]) assert.equal(step(id).env.BASE_SHA, gate.outputs.base_sha);
+  assert.equal(checks.steps.find((step) => step.uses === "./.github/actions/checks").env.BASE_SHA, "${{ needs.gate.outputs.base_sha }}");
+  const pins = readFileSync(path("engine/windows/prebuilt_test.py"), "utf8");
+  assert.match(pins, /rollback_problem\(build.REPO, .*pushed_from\(\)/);
+  assert.equal(macos.with.base_sha, "${{ needs.gate.outputs.base_sha }}");
+  const { steps } = workflows["_os-macos"].jobs.scripts;
+  assert.equal(steps.find((step) => step.run?.includes("--run-mac")).env.BASE_SHA, "${{ inputs.base_sha }}");
+});
+
 test("one path classifier controls all CI lanes", () => {
   assert.deepEqual(Object.keys(ci.on), ["pull_request", "push"]);
   assert.deepEqual(ci.on.push.branches, ["main"]);

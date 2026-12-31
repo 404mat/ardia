@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { changedFiles, plan } from "./plan.mjs";
@@ -117,7 +117,79 @@ test("a rename spanning two lanes reports both paths even with embedded newlines
   renameSync("old path", "new\npath");
   const sha = commit();
   const both = ["new\npath", "old path"];
-  assert.deepEqual(changedFiles({ before }), both);
+  assert.deepEqual(changedFiles({}, before), both);
   assert.deepEqual(changedFiles({ pull_request: { base: { sha: before }, head: { sha } } }), both);
-  assert.deepEqual(changedFiles({ before: "0".repeat(40) }), ["new\npath"]);
+  assert.equal(changedFiles({ before }), null);
+});
+
+test("push planning covers replaced pushes and runs everything without a green ancestor", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "push-plan-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const commit = (file, content = "a") => {
+    mkdirSync(dirname(join(cwd, file)), { recursive: true });
+    writeFileSync(join(cwd, file), content);
+    git("add", file);
+    git("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "change");
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "main");
+  commit("package.json", JSON.stringify({ scripts: { "test:root": "node --test *.test.mjs" } }));
+  const macTest = `process.platform === "${"darwin"}"`;
+  const green = commit("other.test.mjs", macTest);
+  git("switch", "-qc", "side");
+  const side = commit("side");
+  git("switch", "-q", "main");
+  commit("keyboard.test.mjs", macTest);
+  commit("crates/engine/src/macos/keyboard_holder.h");
+  const replaced = commit("apps/ios/a");
+  const head = commit("apps/site/a");
+  const event = join(cwd, "event.json");
+  const output = join(cwd, "output");
+  writeFileSync(event, JSON.stringify({ before: replaced, after: head }));
+  writeFileSync(join(cwd, "gh"), `#!/bin/sh
+test "$1" = api && test "$2" = 'repos/test/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1' || exit 2
+echo "$GREEN"
+exit "$STATUS"
+`, { mode: 0o755 });
+  const invoke = (script, vars, ...args) => {
+    writeFileSync(output, "");
+    const env = {
+      ...process.env, PATH: cwd + ":" + process.env.PATH, FULL_CI: "false", ...vars,
+      GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head, GITHUB_REPOSITORY: "test/repo",
+    };
+    execFileSync(process.execPath, [join(root, "scripts/ci", script), ...args], { cwd, env, stdio: "pipe" });
+    return Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map((line) => line.split("=")));
+  };
+  const run = (sha, status = 0) => invoke("plan.mjs", { GREEN: sha, STATUS: String(status) });
+  await t.test("normal push", () => {
+    const result = run(replaced);
+    assert.equal(result.web, "true");
+    assert.equal(result.mobile, "false");
+    assert.equal(result.base_sha, replaced);
+  });
+  await t.test("replaced iPhone push before a site change", () => {
+    const result = run(green);
+    assert.equal(result.ios, "true");
+    assert.equal(result.web, "true");
+    assert.equal(result.android, "false");
+    assert.equal(result.base_sha, green);
+  });
+  await t.test("Mac selectors see earlier changes and run in full without a base", () => {
+    for (const [base, expected] of [[green, "true"], [replaced, "false"], ["", "true"], [undefined, "true"]]) {
+      assert.equal(invoke("mac-keyboard-needed.mjs", { BASE_SHA: base }).mac, expected);
+      assert.equal(invoke("select-root-tests.mjs", { BASE_SHA: base }, "--plan-mac").mac, expected);
+    }
+  });
+  for (const [reason, sha, status] of [
+    ["no green run", ""], ["API failure", replaced, 1], ["unreachable commit", "f".repeat(40)], ["non-ancestor", side],
+  ]) {
+    await t.test(reason, () => {
+      const result = run(sha, status);
+      for (const key of ["macos", "windows", "linux", "ios", "android", "mobile", "web", "cli", "rust", "deny", "arm64"]) {
+        assert.equal(result[key], "true", key);
+      }
+      assert.equal(result.base_sha, "");
+    });
+  }
 });

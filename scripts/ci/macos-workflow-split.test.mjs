@@ -60,9 +60,14 @@ test("the macOS script tests start with the build, on their own shards, and noth
     assert.equal(step["continue-on-error"], undefined);
   }
   assert.doesNotMatch(JSON.stringify(scripts.steps), /download-artifact|cargo|rust-env/);
-  assert.equal(scripts.steps.find(({ uses }) => uses?.startsWith("actions/checkout@")).with["fetch-depth"], 2, "the changed files are read from HEAD^1");
+  const { "fetch-depth": depth, filter } = scripts.steps.find(({ uses }) => uses?.startsWith("actions/checkout@")).with;
+  const evaluate = (text, base_sha) => new Function("inputs", `return ${text.replace(/^\$\{\{|\}\}$/g, "")}`)({ base_sha });
+  assert.deepEqual([evaluate(depth, ""), evaluate(filter, "")], ["2", ""], "a pull request reads its changed files from HEAD^1");
+  assert.deepEqual([evaluate(depth, "a".repeat(40)), evaluate(filter, "a".repeat(40))], ["0", "blob:none"], "a push needs the last green commit");
+  assert.equal(jobs.test.steps.find(({ uses }) => uses?.startsWith("actions/checkout@")).with["fetch-depth"], 2);
   assert.deepEqual(commands(scripts), ["pnpm install --frozen-lockfile", RUN_MAC]);
   assert.deepEqual(scripts.steps.find(({ run }) => run === RUN_MAC).env, {
+    BASE_SHA: "${{ inputs.base_sha }}",
     FULL_CI: "${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}",
     SHARD: "${{ matrix.shard }}",
     SHARDS: "${{ strategy.job-total }}",
