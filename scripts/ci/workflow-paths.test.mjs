@@ -58,9 +58,11 @@ test("only Rust lanes format, and every lane uses the scoped lint runners", () =
 });
 
 test("Windows engine checks run the shared launch and tab activation tests even when Linux is skipped", () => {
-  const windows = readYaml("../actions/checks/action.yml").runs.steps.find((step) => step.name === "Windows engine input checks");
-  assert.equal(windows.if, "inputs.windows == 'true'");
-  const modules = windows.run.match(/^launch \S+ bash -c 'cd engine\/linux\/tests && python3 -m unittest ([^']+)'$/m)[1].split(/\s+/);
+  const checks = readYaml("../actions/checks/action.yml").runs.steps.find((step) => step.name === "Repository checks");
+  assert.equal(checks.if, undefined);
+  assert.equal(checks.env.WINDOWS_INPUTS, "${{ inputs.windows }}");
+  const windows = checks.run.match(/^if \[ "\$WINDOWS_INPUTS" = true \]; then\n([\s\S]*?)^fi$/m)[1];
+  const modules = windows.match(/^ {2}launch \S+ bash -c 'cd engine\/linux\/tests && python3 -m unittest ([^']+)'$/m)[1].split(/\s+/);
   for (const name of ["test_launch_switches", "test_extension_tab_activation"]) assert.ok(modules.includes(name), name);
 });
 
