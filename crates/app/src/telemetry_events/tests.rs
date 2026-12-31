@@ -383,6 +383,26 @@ fn perf_memory_carries_the_seconds_the_stop_button_breathed_since_the_last_one()
 }
 
 #[test]
+fn a_process_whose_memory_was_not_read_leaves_its_fields_empty() {
+    let row = |kind: &str, title: &str, id: i64, memory: f64| json!({"type": kind, "title": title, "pid": id, "id": id, "memory": memory * 1_048_576.0});
+    let network = "Utility: Network Service";
+    let fields = |page: f64, net: f64| {
+        let tasks = tasks_of(&json!([
+            row("browser", "", 1, 200.0),
+            row("renderer", "", 2, 8.0),
+            row("renderer", "", 3, page),
+            row("utility", network, 4, net),
+        ]));
+        let props = memory_fields(&tasks).expect("memory");
+        assert_eq!(props["renderer_processes"], 2);
+        ["renderer_mb", "renderer_max_mb", "network_mb"].map(|field| props[field].clone())
+    };
+    assert_eq!(fields(5.0, 9.0), [json!(13), json!(8), json!(9)]);
+    assert_eq!(fields(0.0, 9.0), [Value::Null, Value::Null, json!(9)]);
+    assert_eq!(fields(5.0, 0.0), [json!(13), json!(8), Value::Null]);
+}
+
+#[test]
 fn a_memory_sample_is_numbers_and_fixed_words_whatever_the_pages_are_called() {
     let _client = crate::telemetry::test_client::start(true);
     let on = ::telemetry::consent_now();

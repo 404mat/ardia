@@ -55,7 +55,7 @@ pub(super) fn mb(bytes: f64) -> i64 {
 
 pub fn memory_fields(tasks: &[Task]) -> Option<Map<String, Value>> {
     let (mut total, mut browser, mut gpu, mut renderers) = (0.0, 0.0, 0.0, 0);
-    let (mut pages, mut largest_page, mut network) = (0.0, 0.0_f64, None);
+    let (mut pages, mut largest_page, mut pages_read, mut network) = (0.0, 0.0_f64, true, 0.0);
     let mut count = |kind: &str, memory: f64| {
         total += memory;
         match kind {
@@ -65,8 +65,9 @@ pub fn memory_fields(tasks: &[Task]) -> Option<Map<String, Value>> {
                 renderers += 1;
                 pages += memory;
                 largest_page = largest_page.max(memory);
+                pages_read &= memory > 0.0;
             }
-            "network" => network = Some(network.unwrap_or(0.0) + memory),
+            "network" => network += memory,
             _ => {}
         }
     };
@@ -91,9 +92,15 @@ pub fn memory_fields(tasks: &[Task]) -> Option<Map<String, Value>> {
     props.insert("browser_mb".into(), json!(mb(browser)));
     props.insert("gpu_mb".into(), json!(mb(gpu)));
     props.insert("renderer_processes".into(), json!(renderers));
-    props.insert("renderer_mb".into(), json!(mb(pages)));
-    props.insert("renderer_max_mb".into(), json!(mb(largest_page)));
-    props.insert("network_mb".into(), json!(network.map(mb)));
+    props.insert("renderer_mb".into(), json!(pages_read.then(|| mb(pages))));
+    props.insert(
+        "renderer_max_mb".into(),
+        json!(pages_read.then(|| mb(largest_page))),
+    );
+    props.insert(
+        "network_mb".into(),
+        json!((network > 0.0).then(|| mb(network))),
+    );
     Some(props)
 }
 
@@ -157,7 +164,7 @@ pub fn sample_memory() {
     let Some(coordinator) = coordinator() else {
         return;
     };
-    let mut facts = tab_fields(&coordinator.store().snapshot());
+    let mut facts = tab_fields(&coordinator.shown_state());
     facts.extend(process_tree::sample(now_ms(), consent.as_ref()));
     let scope = crate::control_scope::ControlScope::current();
     coordinator.post(move |coordinator| list_tasks(coordinator, consent, facts, true, scope));
