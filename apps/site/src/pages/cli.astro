@@ -26,11 +26,11 @@ const agentSummary = agentBenchSummary()
 const setupSteps = [
   {
     name: "Install Ardia",
-    text: "Download Ardia for macOS or Linux and open it once.",
+    text: "Download Ardia for macOS, Linux or Windows and open it once.",
   },
   {
     name: "Turn on the Command Line plugin",
-    text: "Open Settings › Plugins › Command Line and approve the installation. Ardia creates a link at ~/.local/bin/ardia and updates it with the app.",
+    text: "Open Settings › Plugins › Command Line and approve the installation. On macOS and Linux, Ardia creates a link at ~/.local/bin/ardia; if your shell can’t find it, add ~/.local/bin to your PATH. On Windows, Ardia adds the command to your PATH, so open a new terminal afterward. It updates with the app.",
   },
   {
     name: "Try a first task",
@@ -146,7 +146,10 @@ const jsonLd = [
           Open a page, fill out a form or check a download with <code>ardia browse</code>. On macOS, use <code>ardia computer</code> when a task continues in another app.
         </p>
         <div class="cta">
-          <DownloadButton location="cli" />
+          <DownloadButton location="cli" class="not-pc" />
+          <DownloadButton location="cli" platform="windows-x64" />
+          <DownloadButton location="cli" platform="windows-arm64" />
+          <DownloadButton location="cli" platform="linux" />
           <a
             class="link"
             href={CLI_DOCS}

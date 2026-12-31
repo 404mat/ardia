@@ -8,6 +8,7 @@
     "call",
     "events",
     "scripting",
+    "mcp",
     "reference"
   ]
 }
