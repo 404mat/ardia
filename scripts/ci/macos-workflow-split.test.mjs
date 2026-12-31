@@ -80,14 +80,13 @@ test("the unlocked Mac keeps the keyboard tests and the release smoke tests", ()
   assert.deepEqual(steps, {
     "AppKit keyboard and activation regressions": "inputs.mode == 'ci' && inputs.mac_keyboard",
     "Smoke and verify the Sparkle signatures": "inputs.mode == 'release'",
-    "Navigation and UI invariants": "inputs.mode == 'release' && matrix.cpu == 'arm64'",
   });
   assert.equal(jobs.test.if, "!cancelled() && needs.build.result == 'success' && ((inputs.mode == 'release' && needs.sign.result == 'success') || (inputs.mode == 'ci' && inputs.mac_keyboard))");
   assert.equal(jobs.test["runs-on"], "${{ matrix.cpu == 'x64' && 'blacksmith-6vcpu-macos-27' || 'macos-26' }}");
 });
 
 test("a macOS release never starts or waits for the Clippy job", () => {
-  assert.deepEqual(Object.keys(jobs).sort(), ["build", "clippy", "scripts", "sign", "test", "ubo-seed"]);
+  assert.deepEqual(Object.keys(jobs).sort(), ["build", "clippy", "scripts", "sign", "test", "ubo-seed", "ux"]);
   assert.equal(jobs["ubo-seed"].if, "inputs.mode == 'release'");
   assert.equal(build.needs, "ubo-seed");
   assert.equal(build.if, "!cancelled() && (inputs.mode == 'ci' || needs.ubo-seed.result == 'success')");

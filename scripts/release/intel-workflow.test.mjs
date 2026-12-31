@@ -51,12 +51,12 @@ test("Intel release smoke runs under Rosetta 2 on Blacksmith macOS 27 while arm6
   const smoke = jobs.test.steps.find((step) => step.run?.includes("launch-check.sh"));
   assert.equal(smoke.if, "inputs.mode == 'release'");
   assert.match(smoke.run, /ARDIA_ARCH" == x86_64[\s\S]*softwareupdate --install-rosetta --agree-to-license[\s\S]*launch-check\.sh/);
-  const invariants = jobs.test.steps.find((step) => step.name === "Navigation and UI invariants");
-  assert.equal(invariants.if, "inputs.mode == 'release' && matrix.cpu == 'arm64'");
+  assert.equal(jobs.ux["runs-on"], "macos-26", "the invariants need a Mac whose screen isn't locked");
+  assert.ok(jobs.ux.steps.some((step) => step.name === "Navigation and UI invariants" && step.if === undefined));
 });
 
 test("only the protected signing job imports credentials and cleanup precedes upload", () => {
-  for (const job of [jobs.build, jobs.test]) assert.doesNotMatch(JSON.stringify(job), /secrets\.|signing\.sh/);
+  for (const job of [jobs.build, jobs.test, jobs.ux]) assert.doesNotMatch(JSON.stringify(job), /secrets\.|signing\.sh/);
   for (const gate of ["inputs.mode == 'release'", "github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'", "github.actor == 'mantrakp04'", "github.triggering_actor == 'mantrakp04'"]) assert.ok(jobs.sign.if.includes(gate));
   const { steps } = jobs.sign;
   const unpack = steps.findIndex((step) => step.run?.includes("scripts/release/unpack-build.py"));

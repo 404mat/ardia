@@ -333,7 +333,9 @@ prefetch_pid=""
 prefetch_started="$SECONDS"
 prefetch_budget="${APPCAST_DELTA_FETCH_SECONDS:-180}"
 prefetch_min="${APPCAST_DELTA_FETCH_MIN_SECONDS:-30}"
-if [ "${APPCAST_DELTAS:-3}" != 0 ] && [ -s "$base_feed" ] \
+delta_count="${APPCAST_DELTAS:-$([ "$channel" = nightly ] && echo 1 || echo 3)}"
+verifier_pid=""
+if [ "$delta_count" != 0 ] && [ -s "$base_feed" ] \
   && [[ "$prefetch_budget" =~ ^[0-9]+$ ]] && [[ "$prefetch_min" =~ ^[0-9]+$ ]] \
   && [ "$((10#$prefetch_budget))" -gt 0 ] && [ "$((10#$prefetch_budget))" -ge "$((10#$prefetch_min))" ]; then
   mkdir -p "$prefetch_dir"
@@ -350,9 +352,14 @@ if [ "${APPCAST_DELTAS:-3}" != 0 ] && [ -s "$base_feed" ] \
       pids+=("$!")
     done <<<"$lines"
     for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || true; done
-  ' _ "$base_feed" "$version" "${APPCAST_DELTAS:-3}" "$prefetch_dir" "$root/scripts/release/appcast.py" "$((10#$prefetch_budget))"
+  ' _ "$base_feed" "$version" "$delta_count" "$prefetch_dir" "$root/scripts/release/appcast.py" "$((10#$prefetch_budget))"
   prefetch_pid="$bg_pid"
+  if [ -z "${APPCAST_ED25519:-}" ]; then
+    start_bg "$work/verifier.log" swiftc -O "$stages/ed25519.swift" -o "$work/ed25519"
+    verifier_pid="$bg_pid"
+  fi
 fi
+[ -n "$sparkle" ] || start_bg "$work/sparkle.log" "$stages/sparkle.sh"
 [ "$phase" = sign ] || "$stages/launch-check.sh" "$app"
 if [ "$notarize" = 1 ]; then
   echo "==> Notarize app"
@@ -392,6 +399,7 @@ gpui_commit="$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$dist/provenance.
 
 [ -n "$sparkle" ] || sparkle="$("$stages/sparkle.sh")/bin" || die "couldn't get Sparkle's tools (above)"
 if [ -n "$prefetch_pid" ]; then wait "$prefetch_pid" || true; fi
+if [ -n "$verifier_pid" ] && wait "$verifier_pid"; then export APPCAST_ED25519="$work/ed25519"; fi
 if [ -n "$prefetch_pid" ] && [[ "$prefetch_budget" =~ ^[0-9]+$ ]]; then
   prefetch_elapsed=$((SECONDS - prefetch_started))
   remaining_fetch=$((10#$prefetch_budget - prefetch_elapsed))
