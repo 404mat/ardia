@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { chooseShards, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits, testSource } from "./select-root-tests.mjs";
+import { chooseShards, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, macTestUnits, macWeight, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits, testSource } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 import { isAlive } from "../lib/pid.mjs";
 import { STUCK } from "../lib/stuck.mjs";
@@ -538,6 +538,13 @@ test("--run adds the root tests that name a changed path and only those", (t) =>
   assert.deepEqual(run("spec/engine/unread.json").ran, []);
 });
 
+const listUnits = `import { registerHooks } from "node:module";
+registerHooks({ load: (url, context, next) => {
+  const loaded = next(url, context);
+  return url.endsWith("/select-root-tests.mjs") ? { ...loaded, source: String(loaded.source).replaceAll("await runPool(assigned, concurrency)", "assigned.map((name) => (console.log('UNIT ' + name), { name, code: 0, durationMs: 0, output: '' }))") } : loaded;
+} });`;
+const listed = (output) => [...output.matchAll(/^UNIT (.+)$/gm)].map(([, unit]) => unit);
+
 test("a full --run leaves out no file test:root names", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "root-full-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -547,18 +554,42 @@ test("a full --run leaves out no file test:root names", (t) => {
     writeFileSync(join(cwd, file), "");
   }
   writeFileSync(join(cwd, "package.json"), readFileSync("package.json"));
-  const list = `import { registerHooks } from "node:module";
-registerHooks({ load: (url, context, next) => {
-  const loaded = next(url, context);
-  return url.endsWith("/select-root-tests.mjs") ? { ...loaded, source: String(loaded.source).replace("await runPool(assigned, concurrency)", "assigned.map((name) => (console.log('UNIT ' + name), { name, code: 0, durationMs: 0, output: '' }))") } : loaded;
-} });`;
   const env = { PATH: process.env.PATH, EVENT_NAME: "pull_request", FULL_CI: "true", SHARDS: String(fullShards.length) };
-  const args = ["--import", `data:text/javascript,${encodeURIComponent(list)}`, resolve("scripts/ci/select-root-tests.mjs"), "--run"];
+  const args = ["--import", `data:text/javascript,${encodeURIComponent(listUnits)}`, resolve("scripts/ci/select-root-tests.mjs"), "--run"];
   const units = fullShards.flatMap((shard) => {
     const output = execFileSync(process.execPath, args, { cwd, env: { ...env, SHARD: String(shard) }, encoding: "utf8" });
-    return [...output.matchAll(/^UNIT (.+)$/gm)].map(([, unit]) => unit);
+    return listed(output);
   });
   assert.deepEqual(units.sort(), testUnits(files).sort());
+});
+
+test("the Mac shards together run every part of every Mac-only test exactly once", () => {
+  const { matrix } = YAML.parse(readFileSync(".github/workflows/_os-macos.yml", "utf8")).jobs.scripts.strategy;
+  const asMac = `Object.defineProperty(process, "platform", { value: "darwin" });\n${listUnits}`;
+  const args = ["--import", `data:text/javascript,${encodeURIComponent(asMac)}`, resolve("scripts/ci/select-root-tests.mjs"), "--run-mac"];
+  const run = (SHARD) => spawnSync(process.execPath, args, { env: { PATH: process.env.PATH, FULL_CI: "true", SHARD: String(SHARD), SHARDS: String(matrix.shard.length) }, encoding: "utf8" });
+  const units = matrix.shard.flatMap((shard) => {
+    const { status, stdout, stderr } = run(shard);
+    assert.equal(status, 0, stderr);
+    return listed(stdout);
+  });
+  const files = [...macSources().keys()];
+  assert.ok(files.length > 25);
+  assert.deepEqual(units.sort(), macTestUnits(files).sort());
+  assert.deepEqual([...new Set(units.map((unit) => unit.split("#")[0]))].sort(), files.sort());
+  const beyond = run(matrix.shard.length + 1);
+  assert.equal(beyond.status, 1);
+  assert.match(beyond.stderr, /there is no shard 3 of 2/);
+});
+
+test("the Mac shards carry even work, start their slowest parts first and split every long file", () => {
+  const units = macTestUnits([...macSources().keys()]);
+  const shards = partitionFiles(units, 2, 0, macWeight);
+  const [least, most] = shards.map(({ files }) => files.reduce((sum, unit) => sum + macWeight(unit), 0)).sort((a, b) => a - b);
+  assert.ok(most - least <= 5, `${least} and ${most}`);
+  for (const { files } of shards) assert.deepEqual(files.map(macWeight), files.map(macWeight).toSorted((a, b) => b - a));
+  assert.ok(Math.max(...units.map(macWeight)) <= 40, "a Mac test file over 40 s needs an entry in MAC_PARTS");
+  assert.deepEqual(macTestUnits(["scripts/release/macos-smoke.test.mjs"]).length, 4);
 });
 
 test("--run prints every skipped test, and in CI fails on one that skips for a reason nobody listed", (t) => {

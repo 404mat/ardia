@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { workflows } from "./workflows.mjs";
 
 const { jobs } = workflows["_os-macos"];
-const { build, clippy } = jobs;
+const { build, clippy, scripts } = jobs;
+const RUN_MAC = "node scripts/ci/select-root-tests.mjs --run-mac";
 const CHECKS = [
   "node --test engine/tests/invisible-window-pin.test.mjs",
   "cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings",
@@ -47,8 +48,41 @@ test("the macOS build job keeps the native tests, the goldens and the AppKit han
   assert.equal(appkit.if, "inputs.mode == 'ci' && inputs.mac_keyboard");
 });
 
+test("the macOS script tests start with the build, on their own shards, and nothing waits for them", () => {
+  assert.equal(scripts.if, "inputs.mode == 'ci' && inputs.mac_scripts");
+  assert.equal(scripts.needs, undefined);
+  assert.equal(scripts["runs-on"], "blacksmith-6vcpu-macos-26");
+  assert.equal(scripts["continue-on-error"], undefined);
+  assert.deepEqual(scripts.strategy, { "fail-fast": false, matrix: { shard: [1, 2] } });
+  for (const [id, job] of Object.entries(jobs)) assert.ok(![job.needs].flat().includes("scripts"), id + " waits for the script tests");
+  for (const step of scripts.steps) {
+    assert.equal(step.if, undefined);
+    assert.equal(step["continue-on-error"], undefined);
+  }
+  assert.doesNotMatch(JSON.stringify(scripts.steps), /download-artifact|cargo|rust-env/);
+  assert.equal(scripts.steps.find(({ uses }) => uses?.startsWith("actions/checkout@")).with["fetch-depth"], 2, "the changed files are read from HEAD^1");
+  assert.deepEqual(commands(scripts), ["pnpm install --frozen-lockfile", RUN_MAC]);
+  assert.deepEqual(scripts.steps.find(({ run }) => run === RUN_MAC).env, {
+    FULL_CI: "${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}",
+    SHARD: "${{ matrix.shard }}",
+    SHARDS: "${{ strategy.job-total }}",
+  });
+  assert.deepEqual(Object.keys(jobs).filter((id) => commands(jobs[id]).includes(RUN_MAC)), ["scripts"]);
+});
+
+test("the unlocked Mac keeps the keyboard tests and the release smoke tests", () => {
+  const steps = Object.fromEntries(jobs.test.steps.filter(({ name }) => name).map((step) => [step.name, step.if]));
+  assert.deepEqual(steps, {
+    "AppKit keyboard and activation regressions": "inputs.mode == 'ci' && inputs.mac_keyboard",
+    "Smoke and verify the Sparkle signatures": "inputs.mode == 'release'",
+    "Navigation and UI invariants": "inputs.mode == 'release' && matrix.cpu == 'arm64'",
+  });
+  assert.equal(jobs.test.if, "!cancelled() && needs.build.result == 'success' && ((inputs.mode == 'release' && needs.sign.result == 'success') || (inputs.mode == 'ci' && inputs.mac_keyboard))");
+  assert.equal(jobs.test["runs-on"], "${{ matrix.cpu == 'x64' && 'blacksmith-6vcpu-macos-27' || 'macos-26' }}");
+});
+
 test("a macOS release never starts or waits for the Clippy job", () => {
-  assert.deepEqual(Object.keys(jobs).sort(), ["build", "clippy", "sign", "test", "ubo-seed"]);
+  assert.deepEqual(Object.keys(jobs).sort(), ["build", "clippy", "scripts", "sign", "test", "ubo-seed"]);
   assert.equal(jobs["ubo-seed"].if, "inputs.mode == 'release'");
   assert.equal(build.needs, "ubo-seed");
   assert.equal(build.if, "!cancelled() && (inputs.mode == 'ci' || needs.ubo-seed.result == 'success')");
