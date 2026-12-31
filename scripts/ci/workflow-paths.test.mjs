@@ -229,7 +229,7 @@ test("release gates only permit an explicit performance skip after all platform 
   assert.equal(inputs.dry_run.default, true);
   assert.equal(inputs.skip_perf.default, false);
   const { publish, "perf-gate": perf } = release.jobs;
-  assert.deepEqual(perf.needs, platforms);
+  assert.deepEqual(perf.needs, ["macos"]);
   assert.deepEqual(publish.needs, ["generalized-tests", ...platforms, "perf-gate"]);
   assert.equal(inputs.from_run.default, "");
   assert.ok(publish.if.includes("needs.generalized-tests.result == 'success'"));

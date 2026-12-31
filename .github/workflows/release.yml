@@ -193,10 +193,7 @@ jobs:
       LINUX_UPDATE_ED_PRIVATE_KEY: ${{ secrets.LINUX_UPDATE_ED_PRIVATE_KEY }}
 
   perf-gate:
-    needs:
-      - macos
-      - linux
-      - windows
+    needs: [macos]
     if: ${{ inputs.from_run == '' && !inputs.skip_perf }}
     permissions:
       contents: read
