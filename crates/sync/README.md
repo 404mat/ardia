@@ -3,6 +3,12 @@
 Syncs a profile's pins, open tabs, settings and more through a folder that every computer of a person can see. The records and
 the merge rules are in [`sync-merge`](../sync-merge/README.md).
 
+## A quit that leaves a stuck folder
+
+Each access to the sync folder runs on a thread of its own, so a quit can stop waiting for it (#16366). An access that was left
+behind asks before every change (`vault/access.rs`), so it can't begin another one. Only a change that was already under way can
+still land. The next start finds out whether it did, as for a write whose answer never came.
+
 ## A pin that arrives under an old key
 
 A pin's record is named by its key. A tab whose pin has no key of its own uses its tab id. When a computer joins, its pins take
