@@ -457,6 +457,8 @@ fn a_shutdown_saves_the_latest_download_progress() {
             store.dispatch(tick(i)).unwrap();
             assert!(store.flush(Duration::from_secs(10)));
         }
+        store.replace((*store.snapshot()).clone());
+        assert!(store.flush(Duration::from_secs(10)));
         assert_eq!(store.download_history_writes(), started);
         if close {
             let settled = store.save_and_close_by(Instant::now() + Duration::from_secs(10));

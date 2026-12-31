@@ -499,6 +499,42 @@ fn replacing_the_state_tells_everyone_and_saves() {
 }
 
 #[test]
+fn a_synced_page_saves_only_the_libraries_that_changed_even_after_a_refused_save() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("data");
+    let (store, _) = BrowserStore::open(DataDir::new(&root), LoadOptions::default()).unwrap();
+    let saves_after_syncing = |changed: u8| {
+        let base = store.snapshot();
+        let mut next = (*base).clone();
+        Arc::make_mut(&mut next.history);
+        for library in (0..4).filter(|library| changed & 1 << library != 0) {
+            match library {
+                0 => _ = Arc::make_mut(&mut next.downloads),
+                1 => _ = Arc::make_mut(&mut next.bookmarks),
+                2 => _ = Arc::make_mut(&mut next.air_traffic),
+                _ => _ = Arc::make_mut(&mut next.typed_redirects),
+            }
+        }
+        store.replace_settled_if_current(&base, next).unwrap();
+        store.flush(Duration::from_secs(20))
+    };
+    for (refused, changed) in [(5, 3), (10, 3), (5, 12), (10, 12)] {
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::write(&root, "not a folder").unwrap();
+        assert!(!saves_after_syncing(refused));
+        std::fs::remove_file(&root).unwrap();
+        for expected in [refused | changed, changed] {
+            assert!(saves_after_syncing(changed));
+            let names = "downloads bookmarks-cache air-traffic omnibox-redirects";
+            for (library, name) in names.split(' ').enumerate() {
+                let written = std::fs::remove_file(root.join(format!("{name}.json"))).is_ok();
+                assert_eq!(written, expected & 1 << library != 0, "{name} {expected}");
+            }
+        }
+    }
+}
+
+#[test]
 fn reading_and_dispatching_from_inside_callbacks_never_deadlocks() {
     let store = Arc::new(memory_store());
     let window = open_window(&store);

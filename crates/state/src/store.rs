@@ -671,10 +671,10 @@ impl BrowserStore {
         self.mark_dirty(
             Dirty {
                 session: true,
-                downloads: true,
-                bookmarks: true,
-                air_traffic: true,
-                typed_redirects: true,
+                downloads: !Arc::ptr_eq(&current.downloads, &next.downloads),
+                bookmarks: !Arc::ptr_eq(&current.bookmarks, &next.bookmarks),
+                air_traffic: !Arc::ptr_eq(&current.air_traffic, &next.air_traffic),
+                typed_redirects: !Arc::ptr_eq(&current.typed_redirects, &next.typed_redirects),
             },
             SAVE_DELAY,
         );
