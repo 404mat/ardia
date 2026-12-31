@@ -2142,6 +2142,8 @@
     "usage_counts.quit_asks_not_installed": "Launches where a quit from the Dock, the system or another app couldn't be set up to ask Ardia first",
     "usage_counts.quit_download_questions_merged": "Chromium download questions at quit answered for the user because they had already chosen Quit for WebKit's downloads",
     "usage_counts.quit_holds_for_rejected_update_timed_out": "Quits that waited for a downloaded update's check or drop and went ahead at the 8 s limit",
+    "usage_counts.quit_shortcut_hints_shown": "Presses of the quit shortcut that showed the hint to press it again instead of a quit question",
+    "usage_counts.quit_shortcut_second_presses": "Quits the user confirmed by pressing the quit shortcut a second time while its hint showed",
     "usage_counts.quits_held_for_rejected_update": "Quits that waited for a downloaded update's feed check or for Sparkle to drop a downloaded update Ardia rejected (older than the newest, or on the wrong channel)",
     "usage_counts.redo_key_recloses": "Times Redo, from its key or the Edit menu, asked to close again what Undo had reopened",
     "usage_counts.redo_key_sidebar_moves": "Times Redo, from its key or the Edit menu, applied an undone pin, folder or order change again",

@@ -28,7 +28,7 @@ Some rows only appear when they apply. For example, **Sidebar position** shows o
 |---|---|
 | Search | Choose the default search engine, add site searches and shortcuts, and manage suggestions for all profiles. |
 | Default browser | Make Ardia your default browser. |
-| Startup and quitting | **Open Ardia at login**, **When Ardia quits** (what you see next time you open it: **Keep windows and tabs**, **Keep tabs unloaded** to keep every tab in the sidebar but open to a new tab, loading a tab only when you click it, or **Start fresh**) and **Ask before** (confirmations before quitting, closing a window, a tab group, and so on). |
+| Startup and quitting | **Open Ardia at login**, **When Ardia quits** (what you see next time you open it: **Keep windows and tabs**, **Keep tabs unloaded** to keep every tab in the sidebar but open to a new tab, loading a tab only when you click it, or **Start fresh**), **Quitting with ⌘Q** (Ctrl+Shift+Q on Windows and Linux; see [Quitting](#quitting)) and **Ask before** (confirmations before closing a window, a tab group, and so on). |
 | Web engine (Mac) | **Engine**: Automatic, Chromium or WebKit. See [Site controls](./site-controls.md) for when WebKit helps. |
 | Downloads | **Downloads folder**, **Separate folder for each profile** and **Ask where to save each file**. |
 | Content blocking | **Block ads**, **Block trackers**, **Block cookie banners** and **Filters and exceptions**. See [Site controls](./site-controls.md). |
@@ -36,6 +36,16 @@ Some rows only appear when they apply. For example, **Sidebar position** shows o
 | Updates | **Install updates automatically** (**Download updates automatically** on Linux), **Update channel** (Stable or Nightly) and **Version**. |
 | Privacy | **Use secure DNS**, **Share anonymous crash reports and usage stats** and **What's sent**. See [Privacy](./privacy.md). |
 | Import | **Import from another browser** (Chrome, Safari, Firefox and more; see [Move from another browser](./import.md)) and **Set up Ardia again**. |
+
+### Quitting
+
+**Quitting with ⌘Q** decides what happens when you press the quit shortcut:
+
+- **Don't ask** quits right away. This is the default.
+- **Show a dialog** asks first.
+- **Press twice** shows a reminder for about two seconds and quits if you press the shortcut again while it shows. Holding the keys down doesn't count. A dialog asks instead when a window such as Settings is in front.
+
+With **Show a dialog** or **Press twice**, quitting from a menu also asks with the dialog. If a file is still downloading, Ardia asks about that whichever you pick.
 
 ### Secure DNS
 

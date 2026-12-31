@@ -1101,6 +1101,13 @@
       "iphone": "desktop-only:desktop-pointer-and-keyboard-ux",
       "android": "desktop-only:desktop-pointer-and-keyboard-ux"
     },
+    "pressTwiceToQuit": {
+      "macos": "implemented",
+      "windows": "implemented",
+      "linux": "implemented",
+      "iphone": "desktop-only:desktop-windowing",
+      "android": "desktop-only:desktop-windowing"
+    },
     "protectedVideoInWebKit": {
       "macos": "implemented",
       "windows": "not-applicable:webkit-engine-is-macos-only",

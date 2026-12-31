@@ -121,11 +121,27 @@ pub fn is_settings_menu_command(command: &str, arg: Option<&str>) -> bool {
 }
 
 impl AppCoordinator {
+    pub(crate) fn run_window_command(&self, window: WindowId, command: &str) {
+        if self.take_quit_shortcut(command) {
+            return;
+        }
+        let target = Some(window).filter(|w| {
+            w.as_str() != ui::little_search::WINDOW_ID
+                && !ui::window::app_shortcuts::is_utility_window(w.as_str())
+        });
+        if let Err(problem) = self.run_command_at(command, None, target, None) {
+            log::debug!("{command} didn't run: {problem}");
+        }
+    }
+
     pub fn run_menu_command(
         &self,
         command: &str,
         arg: Option<&str>,
     ) -> Result<CommandOutcome, String> {
+        if self.take_quit_shortcut(&joined(command, arg)) {
+            return Ok(CommandOutcome::Ran);
+        }
         if is_settings_menu_command(command, arg) && self.settings_is_key() {
             if command == Command::FindInPage.id() {
                 telemetry::counts::count("menu_find_in_settings");
