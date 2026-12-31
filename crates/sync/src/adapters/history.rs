@@ -131,6 +131,16 @@ impl HistoryAdapter {
         state::store::now_ms()
     }
 
+    fn ready_history(&self) -> Option<Arc<History>> {
+        if !data_engine::history_ready(&self.cx, &self.profile) {
+            return None;
+        }
+        let state = self.cx.view.profile_view(&self.profile)?;
+        let history = state.history_of(&self.profile)?;
+        let current = self.cx.host.state();
+        Arc::ptr_eq(history, current.history_of(&self.profile)?).then(|| history.clone())
+    }
+
     fn install(&self, plan: &ApplyPlan) -> bool {
         let syncs = |profile: &ProfileId| {
             let doc = self.cx.doc.lock();
@@ -224,11 +234,7 @@ impl Adapter for HistoryAdapter {
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
-        if !data_engine::history_ready(&self.cx, &self.profile) {
-            return None;
-        }
-        let state = self.cx.view.profile_view(&self.profile)?;
-        let history = state.history_of(&self.profile)?.clone();
+        let history = self.ready_history()?;
         let now = self.now();
         let extraction =
             extract::extract_for_adapter(&self.cx.memory, &self.profile, history, now, cx);
@@ -239,7 +245,7 @@ impl Adapter for HistoryAdapter {
 
     fn apply_waits(&self) -> bool {
         data_engine::writes_wait(&self.cx, &self.profile, "history")
-            || !data_engine::history_ready(&self.cx, &self.profile)
+            || self.ready_history().is_none()
     }
 
     fn apply(
@@ -248,15 +254,11 @@ impl Adapter for HistoryAdapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool {
-        if !data_engine::history_ready(&self.cx, &self.profile) {
-            return false;
-        }
-        #[cfg(test)]
-        remote_visit_tests::WORK.update(|n| n + visible.len());
-        let state = self.cx.host.state();
-        let Some(history) = state.history_of(&self.profile).cloned() else {
+        let Some(history) = self.ready_history() else {
             return false;
         };
+        #[cfg(test)]
+        remote_visit_tests::WORK.update(|n| n + visible.len());
         let mut with_alias;
         let visible = if changed.len() == 1
             && let Some(key) = changed.first()
