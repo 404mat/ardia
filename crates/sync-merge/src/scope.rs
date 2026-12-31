@@ -1095,7 +1095,7 @@ fn record_order(a: &SyncRecord, b: &SyncRecord) -> std::cmp::Ordering {
         .then_with(|| a.o.1.cmp(&b.o.1))
 }
 
-fn keeps_record(current: Option<&SyncRecord>, incoming: &SyncRecord) -> bool {
+pub fn keeps_record(current: Option<&SyncRecord>, incoming: &SyncRecord) -> bool {
     current.is_some_and(|known| record_order(known, incoming).is_ge())
 }
 
