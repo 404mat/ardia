@@ -125,7 +125,7 @@ fn stamped(culprit: Culprit, at_ns: u64) -> u64 {
 }
 
 #[inline]
-fn within_this_period(start_ns: u64, store: impl FnOnce()) {
+pub(crate) fn within_this_period(start_ns: u64, store: impl FnOnce()) {
     if let Some(_deciding) = Deciding::begin()
         && began_this_period(start_ns)
     {

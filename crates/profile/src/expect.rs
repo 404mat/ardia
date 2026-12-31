@@ -25,6 +25,7 @@ pub use health::{
 pub use kinds::{Category, HELD_BUCKETS_MS, Kind, Stage, held_bucket_ms};
 pub use registry::{Surface, Token};
 
+use crate::culprit::{IDLE_TRANSACTIONS_STUCK, count_since};
 use crate::record::{ENABLED, now_ns};
 use crate::trace::flight::{EventKind, Tail, note as record_flight};
 
@@ -332,7 +333,17 @@ pub fn ardia_focused(window: Option<u64>) {
 }
 
 pub fn update_health(window: u64, change: impl FnOnce(&mut Health)) -> bool {
-    ENABLED && WATCHDOG.lock().health.update(window, change)
+    if !ENABLED {
+        return false;
+    }
+    let mut watchdog = WATCHDOG.lock();
+    let updated = watchdog.health.update(window, change);
+    let stuck = watchdog.health.idle_transaction_stuck(window, now_ns());
+    drop(watchdog);
+    if let Some(since_ns) = stuck {
+        count_since(&IDLE_TRANSACTIONS_STUCK, since_ns);
+    }
+    updated
 }
 
 pub fn note(signal: Signal) -> bool {

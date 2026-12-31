@@ -272,6 +272,18 @@ pub fn freeze_context(fields: &mut Map<String, Value>) {
         .or_insert_with(|| json!("none_main"));
 }
 
+pub fn interface_style(fields: &mut Map<String, Value>) {
+    if let Some(coordinator) = coordinator() {
+        let glass = coordinator
+            .store()
+            .snapshot()
+            .settings
+            .liquid_glass_enabled();
+        let style = if glass { "glass" } else { "classic" };
+        fields.insert("interface_style".into(), style.into());
+    }
+}
+
 pub fn note_sync_status(was: (bool, bool), now: (bool, bool)) {
     let ((was_loaded, was_on), (loaded, on)) = (was, now);
     if !(was_loaded && loaded) || was_on == on {

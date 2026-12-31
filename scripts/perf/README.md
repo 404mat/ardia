@@ -848,7 +848,11 @@ What it measures:
   display, with how many came late against their target and how many fell under 17 ms, 17–33, 33–50, 50–100 and
   over 100 ms.
 - **Main thread**: every run-loop turn (CFRunLoop observers); a turn of 250 ms or more is a stall, named after the
-  slowest span, frame, command or keyboard action that ran in it (`unattributed` when nothing measured did).
+  slowest span, frame, command or keyboard action that ran in it. When nothing measured did, it is named from the
+  flight recorder's events just before it: `focus_change_burst` (8 or more focus changes, each within 50 ms of the one
+  before), or else the last frame or engine event in the final 50 ms (`frame_present`, `ipc_wait` for a request,
+  `engine_reply` for an answer), or `os_event_loop` when there was none. Those five say what came before the stall, not
+  what caused it.
 - **Spans**: `window.open.*` and `window.first_frame.*` (settings, main, onboarding, Little Ardia), `omnibox.query`,
   `session.restore`, `session.save`, `sync.cycle`, `sync.save`, `engine.reply` (every Chromium request to its reply),
   `webkit.reply`, `control.request` and `control.handler`, `favicon.decode`, `image.decode`, `settings.query`,
@@ -874,7 +878,10 @@ Locally:
 
 In the field (sharing on only): `perf_gpui` once an hour with each span's and frame phase's count and p50/p95/p99/max
 in ms for that hour, `input_<window>_<scroll|momentum|magnify>_count`, `_late` and the five band counts
-(`_under_17ms`, `_17_33ms`, `_33_50ms`, `_50_100ms`, `_over_100ms`; counts only), and the old app's `main_stall_*` fields; `perf_omnibox` with the old fields (`samples`, `p50_ms`,
+(`_under_17ms`, `_17_33ms`, `_33_50ms`, `_50_100ms`, `_over_100ms`; counts only), and the old app's `main_stall_*` fields, the same stalls by kind of work
+(`stall_culprit_<kind>`), `focus_change_burst`, `idle_presents_with_transaction_stuck` (a window idle for 5 seconds with
+transactional presents on; Mac only), `display_refresh` and `interface_style`
+(`scripts/dev/queries/frame-health.sql` reads them per build); `perf_omnibox` with the old fields (`samples`, `p50_ms`,
 `p95_ms`, `max_ms`); and `app_freeze` for a stall of 0.4 s or more (at most 5 a session) with `freeze_ms`,
 `wait`, `cause`, `uptime` and `activity`, the name of what was running. Nothing from before sharing was turned on is sent.
 

@@ -77,6 +77,7 @@ pub(crate) fn reset_for_tests() {
     for stall in &STALLS {
         stall.store(0, Relaxed);
     }
+    crate::culprit::reset_for_tests();
     forget_attribution();
     LONGEST_STALL_US.store(0, Relaxed);
     hangs::LONGEST_PAUSE_US.store(0, Relaxed);

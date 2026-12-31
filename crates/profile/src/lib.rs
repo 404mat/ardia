@@ -1,3 +1,4 @@
+mod culprit;
 pub mod expect;
 mod hist;
 mod names;
@@ -28,7 +29,7 @@ pub use freeze::{
     Frame, Image, MAX_FRAMES, RAW_FIELDS as FREEZE_RAW_FIELDS, Stack, set_app_active,
 };
 pub use hist::{BUCKETS, Histogram, Snapshot, bucket_of, bucket_range};
-pub use names::{FrameMetric, FrameSlot, InputKind, Span, field_name};
+pub use names::{FrameMetric, FrameSlot, InputKind, Span, StallCulprit, field_name};
 pub use record::{
     ActionRow, CommandGuard, ENABLED, FRAME_BUDGET_US, FrameActivity, FrameCadence, FrameCounts,
     FramePacer, Hang, InputLatency, LATENCY_BAND_NAMES, LATENCY_BANDS_US, Opening, PresentedFrame,

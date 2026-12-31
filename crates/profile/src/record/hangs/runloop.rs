@@ -3,6 +3,7 @@ use std::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release, SeqCst},
 };
 
+use crate::culprit::UNATTRIBUTED;
 use crate::freeze;
 use crate::names::{FrameMetric, FrameSlot, Span};
 use crate::record::{
@@ -125,7 +126,7 @@ pub(crate) fn main_busy_ended(at_ns: u64) {
     let culprit = take_culprit()
         .map(Culprit::name)
         .or_else(|| current_span().map(Span::name))
-        .unwrap_or("unattributed");
+        .unwrap_or(UNATTRIBUTED);
     stall(since, us, slept_ns, culprit, Some(period));
 }
 
@@ -180,6 +181,7 @@ fn keep_ongoing(
         ongoing: true,
         ..Hang::default()
     };
+    hang.infer_culprit();
     attribute(&mut hang, awake::slept_this_turn_ns());
     let Some(deciding) = Deciding::begin() else {
         return;
@@ -237,7 +239,7 @@ fn culprit_so_far() -> &'static str {
     Culprit::decode(CULPRIT.load(Relaxed))
         .map(Culprit::name)
         .or_else(|| current_span().map(Span::name))
-        .unwrap_or("unattributed")
+        .unwrap_or(UNATTRIBUTED)
 }
 
 fn unmeasured_tail_ms(start_ms: u64, end_ms: u64, done_ms: Option<u64>) -> u64 {
