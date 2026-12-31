@@ -374,7 +374,7 @@ pub fn extract_pinned(
     cx: &ExtractContext,
 ) -> Option<Extraction> {
     let s = cycle.view.profile_view(profile)?;
-    let recorded = super::recorded_folds(cycle, profile, cx.state(), PIN_NEST_GROUP);
+    let recorded = super::recorded_folds(&s, profile, cx.state(), PIN_NEST_GROUP);
     let mut values = pinned_values(&s, profile, &|k| cx.base(k), &recorded, cx.now);
     let outgoing = super::told_pages::hold_told_pages(
         cycle,

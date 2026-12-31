@@ -54,6 +54,13 @@ What stays:
   same page.
 - A computer with 0.2.53 doesn't have this rule. If the old key reaches it, it can still replace the other pin and sync that.
 
+## Folders hidden past 32 levels
+
+`adapters/pinned/folds.rs` notes which synced folders a computer hides in a shallower one, so they aren't published as deleted.
+The note is kept in two places on purpose (#18977). The session holds the one that counts, saved with the folders it describes,
+so a quit can't split them. The sync state holds a copy for earlier builds. A folder shown again is `null` in the session
+note while that copy still lists it, so the copy can't hide it again. Folders only an earlier build noted still count.
+
 ## A pin moved before a computer joins again
 
 A computer that joins applies the shared records before it sends its own. `with_unsent_moves` and `shared_rows` in

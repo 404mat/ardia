@@ -915,6 +915,23 @@ fn phone_deep_trees_round_trip_and_preserve_folded_groups_on_move() {
 }
 
 #[test]
+fn folded_folders_with_no_saved_note_survive_a_parent_moving() {
+    let (folder, mut mac, _) = seed_deep_pinned_nest(true);
+    mac.scope.other.shift_remove("foldedGroups");
+    mac.edit(|s| {
+        Arc::make_mut(&mut s.persisted)
+            .extra
+            .shift_remove("foldedGroups");
+    });
+    mac.cx.memory.lock().clear();
+    mac.move_to_root("N1", true);
+    mac.sync_n(&folder, 3);
+    for d in 2..=PHONE_DEPTH {
+        mac.live(&format!("{PIN_NEST_GROUP}N{d}"));
+    }
+}
+
+#[test]
 fn auto_cleanup_remote_close_and_shared_window_cleanup_preserve_open_tabs() {
     let (folder, mut a, mut b, ids) = open_tabs_with_idle("w", 6);
     let before_sweep = b.state();
