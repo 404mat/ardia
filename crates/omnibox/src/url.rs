@@ -4,6 +4,7 @@ mod app_route;
 pub use app_route::{AppRoute, app_url_route};
 
 use crate::go_link::is_go_link;
+use crate::local_file::file_url_of_path;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -381,7 +382,9 @@ fn fixup(raw: &str) -> Option<String> {
         let rooted = input
             .strip_prefix('/')
             .and_then(|rest| rest.chars().next())
-            .is_some_and(|c| !c.is_whitespace() && c != '/');
+            .is_some_and(|c| {
+                c != '/' && (!c.is_whitespace() || matches!(c, '\u{a0}' | '\u{202f}'))
+            });
         if !schemed && !rooted {
             return None;
         }
@@ -407,13 +410,7 @@ fn fixup(raw: &str) -> Option<String> {
         }
     }
     if input.starts_with('/') && !input.starts_with("//") {
-        return Some(format!(
-            "file://{}",
-            input
-                .split(char::is_whitespace)
-                .collect::<Vec<_>>()
-                .join("%20")
-        ));
+        return file_url_of_path(input);
     }
     if !input.contains(['.', ':', '/', '?', '#', '[']) {
         return input
@@ -1106,6 +1103,59 @@ mod tests {
         );
         assert_eq!(to_app_url("about:version"), "ardia://version");
         assert_eq!(to_engine_url("ardia://flags"), "chrome://flags");
+    }
+
+    #[test]
+    fn enter_preserves_literal_file_names_in_absolute_paths() {
+        for (path, url) in [
+            (
+                "/Users/me/Desktop/Screenshot 2026-12-26 at 5.14.22\u{202f}PM.png",
+                "file:///Users/me/Desktop/Screenshot%202026-12-26%20at%205.14.22%E2%80%AFPM.png",
+            ),
+            (
+                "/Users/me/C#/notes.html",
+                "file:///Users/me/C%23/notes.html",
+            ),
+            (
+                "/Users/me/What now?.pdf",
+                "file:///Users/me/What%20now%3F.pdf",
+            ),
+            ("/Users/me/100%25.pdf", "file:///Users/me/100%2525.pdf"),
+            (
+                "/Users/名前/文件。txt",
+                "file:///Users/%E5%90%8D%E5%89%8D/%E6%96%87%E4%BB%B6%E3%80%82txt",
+            ),
+            ("/\u{a0}report.pdf", "file:///%C2%A0report.pdf"),
+            ("/\u{202f}report#1.pdf", "file:///%E2%80%AFreport%231.pdf"),
+            ("/Users/me/", "file:///Users/me/"),
+            ("/", "file:///"),
+            ("/tmp/My File#1.pdf", "file:///tmp/My%20File%231.pdf"),
+            ("file:///tmp/a%23b.html#top", "file:///tmp/a%23b.html#top"),
+        ] {
+            assert_eq!(resolve_input(path, GOOGLE), url, "{path}");
+            assert_eq!(classify(path), InputKind::Url(url.to_owned()), "{path}");
+        }
+        for text in ["//example.com/path", "/ search terms", "/\nsearch terms"] {
+            assert_eq!(classify(text), InputKind::Search(text.to_owned()), "{text}");
+        }
+    }
+
+    #[test]
+    fn paste_and_go_keeps_file_names_and_the_existing_search_rules() {
+        assert_eq!(
+            classify_paste("/tmp/C#/100%25.pdf"),
+            Some(PasteAction::Go("file:///tmp/C%23/100%2525.pdf".to_owned()))
+        );
+        for text in [
+            "/tmp/My File.pdf",
+            "/tmp/My\u{2028}File.pdf",
+            "javascript:/tmp/My File.pdf",
+        ] {
+            assert!(
+                matches!(classify_paste(text), Some(PasteAction::Search(_))),
+                "{text}"
+            );
+        }
     }
 
     #[test]

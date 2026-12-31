@@ -4509,6 +4509,18 @@
       "detected": false
     },
     {
+      "id": "omnibox-core:pastedFilePath",
+      "source": "other-app",
+      "guard": "The address bar encodes each path segment of a plain absolute path starting with a single slash. A literal #, ? or % stays in the filename. Explicit file URLs keep their URL syntax and the paste menu keeps its search rules for whitespace.",
+      "checks": [
+        "crates/omnibox/src/url.rs#fn fixup(",
+        "crates/omnibox/src/local_file.rs#fn percent_encode_path_segment(",
+        "crates/omnibox/src/url.rs#fn enter_preserves_literal_file_names_in_absolute_paths(",
+        "crates/omnibox/src/url.rs#fn paste_and_go_keeps_file_names_and_the_existing_search_rules("
+      ],
+      "detected": false
+    },
+    {
       "id": "omnibox-core:localStore",
       "source": "page",
       "guard": "Page addresses, titles and favicon addresses reach the omnibox read cache only as a StorablePage, which can't be made for an Incognito page. Addresses must be http(s), at most 2,048 bytes, with no user name, password, control characters or direction overrides; titles go through clean_label. Values are bound to SQL parameters, never joined into it. A file whose schema or rows differ from what this version writes is deleted and rebuilt, and rows are checked again on every open. Deletes truncate the write-ahead log, and a delete the disk refuses removes the file. History read before a deletion is refused",
