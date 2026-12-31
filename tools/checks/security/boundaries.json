@@ -29,7 +29,8 @@
     "phone-legacy": "the Expo iPhone app's browser.db (and its -wal), read once by the native core on first launch",
     "snapshot-files": "the tab snapshot files in Ardia's own data folder, read back at launch, which a crash, a full disk or another program could have cut short or changed",
     "search-engine": "the reply body of the chosen search engine's suggestion endpoint, fetched by the app's URLSession",
-    "engine-process": "the separate Chromium engine process the shell starts, which a compromised or crashing engine could make send anything"
+    "engine-process": "the separate Chromium engine process the shell starts, which a compromised or crashing engine could make send anything",
+    "telemetry-upload": "any client on the internet posting to the telemetry endpoint with the app's public ingest key, which can name any event, field, value, version or system"
   },
   "customEvents": {
     "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -108,6 +109,16 @@
         "crates/ui/src/press_telemetry/dead_click.rs#private_windows_report_as_private_and_missing_windows_stay_quiet",
         "crates/ui/src/press_telemetry/dead_click.rs#real_clicks_wait_for_delayed_effects_recheck_consent_and_limit_reports",
         "scripts/perf/fps-drops.test.mjs#untrusted labels, misleading numeric strings and terminal escapes cannot reach the reporter"
+      ],
+      "detected": false
+    },
+    {
+      "id": "telemetry-upload:perf-report",
+      "source": "telemetry-upload",
+      "guard": "stats.mjs --perf prints numbers, versions the query matched against the release pattern, and names this repository declares: the three desktop systems, new fields crates/telemetry/schema.toml declares for that event, and the freeze causes and waits on their fixed lists. A row with any other system or field is dropped (only a count of the fields is shown), any other cause or wait reads other, and text values are never printed, in the report and in --json.",
+      "checks": [
+        "scripts/dev/perf-stats.test.mjs#text from a forged upload never reaches the report or --json",
+        "scripts/dev/perf-stats.test.mjs#the freeze causes and waits the app sends are known by name"
       ],
       "detected": false
     },
