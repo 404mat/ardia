@@ -762,11 +762,17 @@
     const pWait = (what, options) => {
       options = optionsOf(options, "page.wait()");
       if (typeof what === "number") return request("sleep", bind({ ms: what })).then(() => undefined);
-      if (plainObject(what)) {
+      const locator = isLocator(what);
+      if (!locator && plainObject(what)) {
         options = optionsOf(what, "page.wait()");
         what = undefined;
       }
-      return pBrowse("wait", ...words(what), ...flags(options, { text: "--text", url: "--url", load: "--load", fn: "--fn", state: "--state", timeout: "--timeout" })).then(text);
+      const opts = flags(options, { text: "--text", url: "--url", load: "--load", fn: "--fn", state: "--state", timeout: "--timeout" });
+      const flagString = typeof what === "string" && /^\s*(?:-[tulf]|--(?:text|exact|regex|flags|url|load|fn|state|timeout|download|isolated|main-world)?)(?:\s|=|$)/.test(what);
+      if (!locator && (typeof what !== "string" || flagString)) return pBrowse("wait", ...words(what), ...opts).then(text);
+      const selector = locator ? what.selector : what;
+      if (selector.startsWith("-")) return pBrowse("wait", ...opts, "--", selector).then(text);
+      return pBrowse("wait", selector, ...opts).then(text);
     };
     const runAct = (argv, options) => {
       const label = argv[0] === "mouse" ? `page.mouse.${argv[1]}()` : `page.${argv[0]}()`;

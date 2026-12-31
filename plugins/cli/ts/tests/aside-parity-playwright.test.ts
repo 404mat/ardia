@@ -45,6 +45,52 @@ describe("script options", () => {
     expect(result["message"]).toContain("browse(");
   });
 
+  test("page.wait keeps selectors and locators intact in scripts, plans and pagination", async () => {
+    const { requests } = await runMock(`
+      await page.wait('[aria-label="Sign in"]', { state: "attached", timeout: "2s" });
+      await page.wait("main .card");
+      await page.wait(page.locator("div > span"), { timeout: 500 });
+      await page.wait("-widget .card", { state: "hidden" });
+      await page.wait("--text-box span");
+      await page.runPlan([{ action: "wait", selector: "main .card" }]);
+      await page.paginateAll({ waitForSelector: "main .card", extract: () => [], next: "#next", maxPages: 1 });
+    `);
+    expect(calls(requests)).toEqual([
+      ["wait", '[aria-label="Sign in"]', "--state", "attached", "--timeout", "2s"],
+      ["wait", "main .card"],
+      ["wait", "div > span", "--timeout", "500"],
+      ["wait", "--state", "hidden", "--", "-widget .card"],
+      ["wait", "--", "--text-box span"],
+      ["wait", "main .card"],
+      ["wait", "main .card"],
+    ]);
+  });
+
+  test("page.wait keeps sleep, option objects and explicit CLI arguments", async () => {
+    const { requests } = await runMock(`
+      await page.wait(10);
+      await page.wait({ text: "Sign in", timeout: 500 });
+      await page.wait({ url: "**/home" });
+      await page.wait({ load: "load" });
+      await page.wait({ fn: "document.title === 'Home'" });
+      await page.wait("--load networkidle");
+      await page.wait("--text hello");
+      await page.wait("-t hello");
+      await page.wait(["--text", "hello world"]);
+    `);
+    expect(requests[0]).toMatchObject({ op: "sleep", ms: 10 });
+    expect(calls(requests)).toEqual([
+      ["wait", "--text", "Sign in", "--timeout", "500"],
+      ["wait", "--url", "**/home"],
+      ["wait", "--load", "load"],
+      ["wait", "--fn", "document.title === 'Home'"],
+      ["wait", "--load", "networkidle"],
+      ["wait", "--text", "hello"],
+      ["wait", "-t", "hello"],
+      ["wait", "--text", "hello world"],
+    ]);
+  });
+
   test("waitForFunction accepts a placeholder only when string expression options follow it", async () => {
     const { result, requests } = await runMock(`
       await page.waitForFunction("true", null, { timeout: 10 });

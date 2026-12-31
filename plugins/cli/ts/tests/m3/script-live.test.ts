@@ -13,7 +13,7 @@ const CHROME = process.env["ARDIA_M3_CHROME"];
 const PORT = Number(process.env["ARDIA_M3_PORT_BASE"] ?? "9400") + 18;
 const ROWS = Array.from({ length: 30 }, (_, i) => `<article data-task="${i % 3 === 0 ? "text" : "image"}"><h4>model-${i}</h4><span class="dl">${(i + 1) * 100}</span></article>`).join("");
 const PAGE = `<!doctype html><title>Models</title><button id="filter" onclick="fetch('/ok.json').then(() => { for (const a of document.querySelectorAll('article')) a.hidden = a.dataset.task !== 'text'; document.body.insertAdjacentHTML('beforeend', '<p id=done>filtered</p>'); })">Text only</button>
-<main>${ROWS}</main><iframe src="/frame.html"></iframe>`;
+<main>${ROWS}<button class="card" aria-label="Sign in">Sign in</button></main><iframe src="/frame.html"></iframe>`;
 const FRAME = "<!doctype html><ul><li>params: 7B</li><li>license: apache-2.0</li></ul>";
 
 let root = "";
@@ -118,6 +118,32 @@ describe.skipIf(!CHROME)("browse script against headless Chrome", () => {
     `, "--json");
     expect(done.status).toBe(0);
     expect(JSON.parse(done.out).data.value).toEqual([2, true, ["params: 7B", "license: apache-2.0"]]);
+  });
+
+  test("page.wait matches the entire selector and honors options on locators", async () => {
+    const done = await script(`
+      await page.wait('[aria-label="Sign in"]', { timeout: 1000 });
+      await page.wait("main .card", { text: "Sign in", timeout: 1000 });
+      await page.wait(page.locator("main > .missing"), { state: "detached", timeout: 1000 });
+      const plan = await page.runPlan([{ action: "wait", selector: '[aria-label="Sign in"]' }]);
+      const rows = await page.paginateAll({ waitForSelector: '[aria-label="Sign in"]', extract: () => ["row"], next: "#next", maxPages: 1 });
+      return [plan.ok, rows.items];
+    `, "--json");
+    expect(done.status, done.err || done.out).toBe(0);
+    expect(JSON.parse(done.out).data.value).toEqual([true, ["row"]]);
+  });
+
+  test("page.wait accepts milliseconds, options and CLI flags", async () => {
+    const done = await script(`
+      await page.wait(1);
+      await page.wait({ url: "${origin}/" });
+      await page.wait({ load: "domcontentloaded" });
+      await page.wait({ fn: "document.title === 'Models'" });
+      await page.wait("--text Sign");
+      return await page.wait(["--text", "Sign in"]);
+    `, "--json");
+    expect(done.status, done.err || done.out).toBe(0);
+    expect(JSON.parse(done.out).data.value).toBe("Sign in");
   });
 
   test("a click waits for the page to settle, and reports changes only when asked", async () => {
