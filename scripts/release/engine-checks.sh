@@ -9,20 +9,20 @@ chromium_version_of() {
 
 port_chromium_matches() {
   local tree="$1" version="$2" named
-  named="$(sed -n 's/^export CHROMIUM_VERSION=//p' "$tree/engine/patches/build/env.sh" 2>/dev/null | head -1)"
+  named="$(sed -n 's/^export CHROMIUM_VERSION=//p' "$tree/engine/patches/build/env.sh" 2>/dev/null | awk 'NR == 1')"
   [ "$named" = "$version" ] \
     || { echo "error: the framework is Chromium $version, but the port's engine/patches/build/env.sh names ${named:-nothing}" >&2; return 1; }
 }
 
 committed_chromium_matches() {
   local repo="$1" sha="$2" version="$3" named
-  named="$(git -C "$repo" show "$sha:engine/patches/build/env.sh" 2>/dev/null | sed -n 's/^export CHROMIUM_VERSION=//p' | head -1)"
+  named="$(git -C "$repo" show "$sha:engine/patches/build/env.sh" 2>/dev/null | sed -n 's/^export CHROMIUM_VERSION=//p' | awk 'NR == 1')"
   [ "$named" = "$version" ] \
     || { echo "error: the framework is Chromium $version, but engine/patches/build/env.sh at the port commit $sha names ${named:-nothing}" >&2; return 1; }
 }
 
 provenance_line() {
-  sed -n "s/^$2 \\([0-9a-f]\\{40\\}\\)\$/\\1/p" "$1" 2>/dev/null | head -1
+  sed -n "s/^$2 \\([0-9a-f]\\{40\\}\\)\$/\\1/p" "$1" 2>/dev/null | awk 'NR == 1'
 }
 
 port_build_matches() {
@@ -58,7 +58,7 @@ framework_is_published_engine() {
     if [ "$status" = 0 ] && [ -n "$published" ] && [ "$published" != "$built" ]; then
       echo "error: the framework's code isn't the published engine's (signatures aside):" >&2
       diff <(printf '%s\n' "$published") <(printf '%s\n' "$built") | sed -n 's/^[<>] //p' \
-        | sed -E 's/ -> .*$//; s/ -?[0-9]+:[0-9]+ [0-9a-f]{64}$//' | sort -u | head -5 >&2
+        | sed -E 's/ -> .*$//; s/ -?[0-9]+:[0-9]+ [0-9a-f]{64}$//' | sort -u | awk 'NR <= 5' >&2
       status=1
     fi
   fi

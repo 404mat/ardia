@@ -147,3 +147,25 @@ test("a build left running in the work folder is ended before the next one start
   const unsure = spawnSync("bash", ["-c", `. ${JSON.stringify(harness)}; end_leftovers ${JSON.stringify(work)} && echo next`], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, timeout: 30_000 });
   assert.match(unsure.stdout, /^FAIL {2}a build from .* may still be running \(pkill exit 3\), so the next one must not start on its data\n$/);
 });
+
+test("the first Apple Development identity is taken from a list larger than a pipe holds, and none is an error", () => {
+  const dir = testFolder("smoke-harness-");
+  const bin = stubs(dir, "exit 0");
+  const listed = join(dir, "identities.txt");
+  writeFileSync(join(bin, "security"), `#!/bin/sh\ncat ${JSON.stringify(listed)}\n`);
+  chmodSync(join(bin, "security"), 0o755);
+  const identity = () =>
+    spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(harness)}; signing_identity`], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SMOKE_SIGNING_IDENTITY: "", SMOKE_ADHOC_FALLBACK: "0" },
+    });
+  const line = (n, kind) => `  ${n}) ${String(n).padStart(40, "0")} "${kind}: Someone (TEAM)"\n`;
+  writeFileSync(listed, line(1, "Developer ID Application") + Array.from({ length: 3000 }, (_, n) => line(n + 2, "Apple Development")).join(""));
+  const found = identity();
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(found.stdout, `${"2".padStart(40, "0")}\n`);
+  writeFileSync(listed, "     0 valid identities found\n");
+  const none = identity();
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /no Apple Development identity/);
+});

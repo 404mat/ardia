@@ -55,7 +55,7 @@ take_lock() {
   existing="$(lock_remote_sha)" \
     || lock_fail "couldn't take the publish lock ($lock_name), and couldn't read it either: check git's access to $REPO"
   message="$(lock_message "$existing")" || message=""
-  since="$(sed -n 's/^publish lock: .* since \([0-9][0-9]*\)$/\1/p' <<<"$message" | head -1)"
+  since="$(sed -n 's/^publish lock: .* since \([0-9][0-9]*\)$/\1/p' <<<"$message" | awk 'NR == 1')"
   now="$(date -u +%s)"
   if [ -z "$since" ] || [ "$since" -gt "$now" ]; then
     lock_fail "publishing is locked ($lock_name at ${existing:0:12}), and its holder and time can't be read: it can't be broken; check the branch by hand"

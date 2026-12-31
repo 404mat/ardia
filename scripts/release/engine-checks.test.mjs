@@ -163,3 +163,21 @@ test("the code digest refuses a load command that runs past sizeofcmds", () => {
   assert.match(result.stderr, /past sizeofcmds/);
   assert.ok(good.length > 0);
 });
+
+test("the first match is taken from output larger than a pipe holds, and a missing one is still empty", () => {
+  const { tree } = portTree();
+  const named = ["158.0.8127.88", ...Array.from({ length: 12_000 }, (_, n) => `1.0.0.${n}`)];
+  writeFileSync(join(tree, "engine", "patches", "build", "env.sh"), named.map((version) => `export CHROMIUM_VERSION=${version}\n`).join(""));
+  const git = (...args) => spawnSync("git", ["-C", tree, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+  git("commit", "-qam", "many versions");
+  const head = git("rev-parse", "HEAD").stdout.trim();
+  for (const body of [`port_chromium_matches ${JSON.stringify(tree)} 158.0.8127.88`, `committed_chromium_matches ${JSON.stringify(tree)} ${head} 158.0.8127.88`]) {
+    const result = run(body);
+    assert.equal(result.status, 0, `${body}: ${result.stderr}`);
+  }
+  const many = provenance("many", [KEY, ...Array(4000).fill(OTHER_KEY)].map((key) => `engine key ${key}`));
+  const first = run(`provenance_line ${JSON.stringify(many)} "engine key"`);
+  assert.deepEqual([first.status, first.stdout], [0, `${KEY}\n`]);
+  const none = run(`provenance_line ${JSON.stringify(many)} "gpui port"`);
+  assert.deepEqual([none.status, none.stdout], [0, ""]);
+});

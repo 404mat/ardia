@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const USAGE = `Usage: node tools/checks/lint-pipefail-readers.mjs [--help]
 
 Finds pipelines whose last reader can exit before it has read all of its input (grep -q, -m or -l, head,
-sed …q, awk … exit, read) in shell scripts and workflow steps that run under pipefail. It reads the text as it
-is, so a pipeline that only appears in a string, a heredoc or an example is flagged too: reword it rather than
-teach the check to parse shell. When the reader exits
-first, the writer's next write fails with SIGPIPE (141), pipefail makes the whole pipeline fail, and a match
-reads as a miss (or set -e stops the script). It happens only when the writer is slow or writes in pieces, so
-it shows up as a flake under load. Read all input instead: \`grep PAT >/dev/null\`, \`awk 'NR == 1'\`,
-\`grep -q PAT <<<"$output"\`, or capture the output first.
+sed …q, awk … exit, read) in shell scripts and workflow steps that run under pipefail, and in the libraries
+they source, directly or through another library. It reads the text as it is, so a pipeline that only appears
+in a string, a heredoc or an example is flagged too: reword it rather than teach the check to parse shell.
+When the reader exits first, the writer's next write fails with SIGPIPE (141), pipefail makes the whole
+pipeline fail, and a match reads as a miss (or set -e stops the script). It happens only when the writer is
+slow or writes in pieces, so it shows up as a flake under load. Read all input instead: \`grep PAT >/dev/null\`,
+\`awk 'NR == 1'\`, \`grep -q PAT <<<"$output"\`, or capture the output first.
 
 It also finds a program run on the left of a bare \`&&\` under set -e with more script after it. set -e ignores a
 failure there, so \`lint-a && lint-b\` skips lint-b and carries on as if both had passed (#13072). Write two
@@ -120,8 +120,106 @@ export function workflowShell(text) {
   return kept.join("\n");
 }
 
-export function findEarlyReaders(path, text) {
-  if (!isShellSource(path, text) || !runsUnderPipefail(path, text)) return [];
+const SOURCE_COMMAND = /(?<=^|[\s;&|({"'`])(?:source|\.)[ \t]+(?=[\w"'$./~`\0])/gm;
+const VARIABLE = /\$\{?(\w+)|(?<=^|[\s;&|(])(\w+)=/gm;
+const LIBRARY_FOLDER = /\$\(dirname (?:-- )?"?\$\{?BASH_SOURCE(?:\[0\])?\}?"?\)|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}/g;
+const STARTED_FOLDER = /\$\(dirname (?:-- )?"?\$(?:0|\{0\})"?\)|\$\{0%\/\*\}/g;
+const SAME_FOLDER = /\$\(cd (?:-- )?"?([^"$`()\s;&|]+)"? && pwd(?: -P)?\)/g;
+const MOST_PATHS = 64;
+
+function expansionEnd(text, start) {
+  if (text[start] === "`") return text.indexOf("`", start + 1);
+  const open = text[start + 1];
+  const close = { "(": ")", "{": "}" }[open];
+  if (!close) return start + 1;
+  let depth = 0;
+  for (let index = start + 1; index < text.length; index += 1) {
+    if (text[index] === open) depth += 1;
+    else if (text[index] === close && --depth === 0) return index;
+  }
+  return -1;
+}
+
+function readWord(text, start) {
+  const parts = [{ text: "" }];
+  let quote = "";
+  for (let index = start; index < text.length && text[index] !== "\n"; index += 1) {
+    const char = text[index];
+    if (char === quote) quote = "";
+    else if (quote === "'") parts.at(-1).text += char;
+    else if (!quote && /["']/.test(char)) {
+      if (/^(?:[\s;&|)]|$)/.test(text.slice(index + 1, index + 2))) break;
+      quote = char;
+    } else if (!quote && /[\s;&|()<>]/.test(char)) break;
+    else if (char === "\\") index += 1;
+    else if (char === "$" || char === "`") {
+      const end = expansionEnd(text, index);
+      if (end === -1) break;
+      const name = text.slice(index, index + 200).match(/^\$(?:(\w+)|\{(\w+)\})/);
+      parts.push({ variable: name?.[1] ?? name?.[2] ?? "", text: "" });
+      index = name ? index + name[0].length - 1 : end;
+    } else parts.at(-1).text += char;
+  }
+  return parts;
+}
+
+function joinPaths(heads, tails) {
+  const kept = heads.length * tails.length <= MOST_PATHS || heads.every((head) => !head) ? heads : ["*"];
+  return [...new Set(kept.flatMap((head) => tails.map((tail) => (/^[*\0]/.test(tail) ? tail : head + tail))))];
+}
+
+function sourcedPaths(shell) {
+  const starts = new Map();
+  for (const match of shell.matchAll(VARIABLE)) {
+    const [whole, used, set] = match;
+    const name = used ?? set;
+    if (!starts.has(name)) starts.set(name, used ? [-1] : []);
+    if (set) starts.get(name).push(match.index + whole.length);
+  }
+  const known = new Map();
+  let depth = 0;
+  const pathsAt = (start) => (start < 0 ? ["*"] : readWord(shell, start).reduce((heads, { variable, text }) => joinPaths(variable === undefined ? heads : joinPaths(heads, valuesOf(variable)), [text]), [""]));
+  const valuesOf = (variable) => {
+    if (!known.has(variable)) {
+      if (depth === MOST_PATHS) return ["*"];
+      depth += 1;
+      known.set(variable, ["*"]);
+      known.set(variable, [...new Set((starts.get(variable) ?? [-1]).flatMap(pathsAt))]);
+      depth -= 1;
+    }
+    return known.get(variable);
+  };
+  return new Set([...shell.matchAll(SOURCE_COMMAND)].flatMap((match) => pathsAt(match.index + match[0].length)));
+}
+
+export function sourcedFiles(path, text, files, { started = false } = {}) {
+  const folder = () => `\0/${posix.dirname(path)}`;
+  let shell = (WORKFLOW.test(path) ? workflowShell(text) : text).replace(/^[ \t]*#.*$/gm, "").replace(/\\\n/g, "").replace(LIBRARY_FOLDER, folder);
+  if (started) shell = shell.replace(STARTED_FOLDER, folder);
+  const found = new Set();
+  for (const written of sourcedPaths(shell.replace(SAME_FOLDER, "$1"))) {
+    if (written.startsWith("\0")) {
+      const file = posix.join(written.slice(2));
+      if (files.has(file)) found.add(file);
+      continue;
+    }
+    const tail = written.replace(/^\*[^/]*/, "");
+    if (!tail.includes("/") && !SHELL_EXTENSIONS.test(tail)) continue;
+    const ending = posix.join("/", tail);
+    for (const file of files.keys()) if (file !== path && `/${file}`.endsWith(ending)) found.add(file);
+  }
+  return [...found];
+}
+
+export function filesUnderPipefail(files) {
+  const libraries = new Set([...files].flatMap(([path, text]) => sourcedFiles(path, text, files)));
+  const reached = new Set([...files].filter(([path, text]) => runsUnderPipefail(path, text)).map(([path]) => path));
+  for (const path of reached) for (const file of sourcedFiles(path, files.get(path), files, { started: !libraries.has(path) })) reached.add(file);
+  return reached;
+}
+
+export function findEarlyReaders(path, text, { underPipefail = runsUnderPipefail(path, text) } = {}) {
+  if (!isShellSource(path, text) || !underPipefail) return [];
   const shell = WORKFLOW.test(path) ? workflowShell(text) : text;
   const findings = [];
   const pipe = /(?<![|>])\|&?(?!\|)/g;
@@ -216,16 +314,20 @@ export function scansPath(path) {
 }
 
 export function lintRepository(root) {
-  const findings = [];
+  const files = new Map();
   for (const path of trackedShellFiles(root)) {
     if (!scansPath(path)) continue;
-    let text;
     try {
-      text = readFileSync(join(root, path), "utf8");
+      const text = readFileSync(join(root, path), "utf8");
+      if (isShellSource(path, text)) files.set(path, text);
     } catch {
       continue;
     }
-    findings.push(...findEarlyReaders(path, text), ...findMaskedChecks(path, text), ...findSharedDownloads(path, text), ...findStdinModuleArguments(path, text));
+  }
+  const pipefail = filesUnderPipefail(files);
+  const findings = [];
+  for (const [path, text] of files) {
+    findings.push(...findEarlyReaders(path, text, { underPipefail: pipefail.has(path) }), ...findMaskedChecks(path, text), ...findSharedDownloads(path, text), ...findStdinModuleArguments(path, text));
   }
   return findings;
 }
@@ -239,7 +341,7 @@ function main() {
     console.log(USAGE);
     return;
   }
-  const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+  const root = join(fileURLToPath(new URL(".", import.meta.url)), "../..");
   const findings = lintRepository(root);
   for (const finding of findings) console.log(describe(finding));
   if (findings.length) {

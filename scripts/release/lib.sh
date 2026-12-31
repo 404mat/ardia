@@ -37,5 +37,5 @@ sign_as() {
 
 grants_browser_passkeys() {
   security cms -D -i "$1" 2>/dev/null \
-    | plutil -extract 'Entitlements.com\.apple\.developer\.web-browser\.public-key-credential' raw -o - - 2>/dev/null | grep -qx true
+    | plutil -extract 'Entitlements.com\.apple\.developer\.web-browser\.public-key-credential' raw -o - - 2>/dev/null | grep -x true >/dev/null
 }

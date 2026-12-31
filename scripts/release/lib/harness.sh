@@ -4,7 +4,7 @@ harness_root="$(git -C "$harness_dir" rev-parse --show-toplevel)"
 
 signing_identity() {
   local identity="${SMOKE_SIGNING_IDENTITY:-}"
-  [ -n "$identity" ] || identity="$(security find-identity -v -p codesigning | awk '/"Apple Development/ { print $2; exit }')"
+  [ -n "$identity" ] || identity="$(security find-identity -v -p codesigning | awk '/"Apple Development/ && !found++ { print $2 }')"
   [ -n "$identity" ] || [ "${SMOKE_ADHOC_FALLBACK:-0}" != 1 ] || identity="-"
   [ -n "$identity" ] || { echo "error: no Apple Development identity to sign the test copies with (set SMOKE_SIGNING_IDENTITY, or SMOKE_ADHOC_FALLBACK=1 to sign them ad hoc)" >&2; return 1; }
   printf '%s\n' "$identity"
@@ -107,7 +107,7 @@ open_until_seen() {
     deadline=$((SECONDS + ${OPEN_UNTIL_ALSO_ASKED_SECONDS:-60}))
     until grep -q "^$OPEN_UNTIL_ALSO_ASKED " "$requests" 2>/dev/null || (( SECONDS >= deadline )); do sleep 1; done
   fi
-  pid="$(pgrep -f "$(started_from "$app/Contents/MacOS/")" 2>/dev/null | head -1 || true)"
+  pid="$(pgrep -f "$(started_from "$app/Contents/MacOS/")" 2>/dev/null | awk 'NR == 1' || true)"
   if [ -n "$pid" ]; then
     if ! grep -q "^/seen$seen " "$requests" 2>/dev/null; then
       echo "the page didn't load; where process $pid's main thread was:" >> "$output"
