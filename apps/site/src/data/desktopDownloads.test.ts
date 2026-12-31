@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { builds, desktopSelection, linuxVersions, selectedBuild } from "./desktopDownloads.ts";
 import { DMG, INTEL_DMG, LINUX_ARM_TARBALL, LINUX_TARBALL, NIGHTLY, NIGHTLY_INTEL, WINDOWS_SETUP } from "./release.ts";
@@ -52,6 +52,19 @@ test("the Linux card and menu never show one processor's version for both", () =
   const menu = source("../components/Header.astro").split("\n").find(line => line.includes("menu-fine bits linux-only"))!;
   const nightly = Array.from(menu.matchAll(/\{(\w+) && <span class="([\w-]+)">Nightly/g), ([, flag, shown]) => [flag, shown]);
   assert.deepEqual(nightly, [["LINUX_NIGHTLY", "x64-only"], ["LINUX_ARM_NIGHTLY", "arm-only"]]);
+});
+
+test("a page with a PC download button has one for every system and processor", () => {
+  const src = new URL("../", import.meta.url);
+  const offers = globSync("**/*.astro", { cwd: src }).flatMap(file => {
+    const buttons = readFileSync(new URL(file, src), "utf8").match(/<DownloadButton\b[^>]*>/g) ?? [];
+    const platforms = buttons.flatMap(button => button.match(/\bplatform="([^"]*)"/)?.[1] ?? []);
+    return platforms.length ? [{ file, platforms: platforms.sort() }] : [];
+  });
+  assert.ok(offers.some(({ file }) => file.endsWith("cli.astro")));
+  for (const { file, platforms } of offers) {
+    assert.deepEqual(platforms, ["linux-arm64", "linux-x64", "windows-arm64", "windows-x64"], file);
+  }
 });
 
 test("Mac visitors without a processor hint can choose either installer before downloading", () => {
