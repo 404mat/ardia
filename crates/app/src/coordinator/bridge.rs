@@ -396,7 +396,7 @@ pub struct Bridge {
     pub open_when_done: HashSet<String>,
     pub(crate) history_loaded: HashMap<ProfileId, crate::history_sync::HistoryLoadState>,
     pub(crate) range_clears: crate::history_sync::RangeClears,
-    pub downloads_watched: HashSet<String>,
+    pub downloads_watched: HashMap<String, EngineProfileId>,
     pub(crate) downloads_relist_pending: HashMap<String, crate::counted::Counted<()>>,
     pub(crate) downloads_shown: HashSet<(String, bool)>,
     pub(crate) downloads_panel_batches: HashMap<(WindowId, ProfileId), f64>,

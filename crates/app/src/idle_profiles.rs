@@ -38,6 +38,7 @@ impl crate::coordinator::Bridge {
         self.profiles.forget(profile);
         self.profile_keys.remove(profile);
         self.profile_paths.remove(profile);
+        self.forget_unused_download_folders();
         self.history_loaded.remove(profile);
         self.forget_extension_load(profile);
     }
@@ -1518,6 +1519,146 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_reloaded_profile_lists_its_downloads_again() {
+        const STEPS: usize = 6;
+        const LONGEST: u32 = 4;
+        let (mut reloads, mut replaced) = (0, 0);
+        for order in 0..STEPS.pow(LONGEST) {
+            let h = Harness::new(0);
+            let personal = ProfileId::default_profile();
+            let (work, side) = (h.create_profile("Work"), h.create_profile("Side"));
+            h.share_quietly(&side, &work);
+            let lists: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+            let asked = lists.clone();
+            h.world
+                .engine
+                .set_service_handler("ac_downloads_list", move |dir, _| {
+                    asked.lock().push(dir.to_owned());
+                    Ok(json!({ "downloads": [], "historyLoaded": true }))
+                });
+            let mut loaded: HashSet<EngineProfileId> = h.ep(&personal).into_iter().collect();
+            let mut loads: HashMap<String, usize> = HashMap::new();
+            let steps: Vec<usize> = (0..LONGEST)
+                .map(|at| order / STEPS.pow(at) % STEPS)
+                .collect();
+            for step in &steps {
+                match step {
+                    0 if h.snap().profiles.contains_key(&work) => {
+                        h.app().resolve_profile(&work);
+                    }
+                    0 => {}
+                    1 => _ = h.app().resolve_profile(&side),
+                    2 => h.share_quietly(&work, &personal),
+                    3 => {
+                        h.app().dispatch_quietly(Action::DeleteProfile {
+                            profile: work.clone(),
+                        });
+                    }
+                    4 => h.release_unused(),
+                    _ => {
+                        let orphans: Vec<_> = {
+                            let bridge = h.app().bridge.lock();
+                            let orphaned = &bridge.lifecycle.profiles.orphaned;
+                            orphaned.values().copied().collect()
+                        };
+                        for orphan in orphans {
+                            h.world.engine.close_profile(orphan);
+                            replaced += 1;
+                        }
+                    }
+                }
+                h.pump();
+                h.app().watch_engine_downloads();
+                h.pump();
+                loaded.retain(|engine_profile| h.alive(*engine_profile));
+                for engine_profile in [&work, &side].into_iter().filter_map(|p| h.ep(p)) {
+                    if !h.alive(engine_profile) || !loaded.insert(engine_profile) {
+                        continue;
+                    }
+                    let path = h.world.engine.profile_info(engine_profile).unwrap().path;
+                    let load = loads.entry(path.clone()).or_default();
+                    *load += 1;
+                    reloads += usize::from(*load > 1);
+                    let listed = lists.lock().iter().filter(|dir| **dir == path).count();
+                    assert!(
+                        listed >= *load,
+                        "{steps:?}: load {load} of {path} was never listed"
+                    );
+                }
+            }
+        }
+        assert!(reloads > 0 && replaced > 0);
+    }
+
+    #[test]
+    fn a_profile_lists_its_downloads_again_when_its_pages_come_back() {
+        let h = Harness::new(0);
+        let work = h.create_profile("Work");
+        let lists = h.count_service(
+            "ac_downloads_list",
+            json!({ "downloads": [], "historyLoaded": true }),
+        );
+        let newly_listed = || {
+            h.app().watch_engine_downloads();
+            h.pump();
+            lists.swap(0, Ordering::SeqCst)
+        };
+        let first = h.new_tab(&work, "https://first.example/", None);
+        let ep = h.ep(&work);
+        assert!(newly_listed() > 0);
+        let second = h.new_tab(&work, "https://second.example/", None);
+        h.close_tabs(vec![first]);
+        assert_eq!(newly_listed(), 0);
+        h.close_tabs(vec![second]);
+        h.new_tab(&work, "https://third.example/", None);
+        assert_eq!(newly_listed(), 1);
+        h.new_tab(&work, "https://fourth.example/", None);
+        assert_eq!(newly_listed(), 0);
+        assert_eq!(h.ep(&work), ep);
+    }
+
+    #[test]
+    fn a_failed_relist_is_retried_only_while_a_profile_still_uses_its_folder() {
+        for (deleted, unloaded) in [(0, false), (1, false), (2, false), (0, true)] {
+            let h = Harness::new(0);
+            let (work, side) = (h.create_profile("Work"), h.create_profile("Side"));
+            h.share_quietly(&side, &work);
+            for profile in [&work, &side] {
+                h.app().resolve_profile(profile);
+                h.pump();
+            }
+            h.app().watch_engine_downloads();
+            h.pump();
+            let dir = h.app().service_profile_dir(&side).unwrap();
+            assert_eq!(h.app().service_profile_dir(&work).as_ref(), Some(&dir));
+            assert!(h.app().bridge.lock().downloads_watched.contains_key(&dir));
+            let app = h.app().weak();
+            let engine_profile = h.ep(&side).unwrap();
+            let closing: Vec<_> = [work, side].into_iter().take(deleted).collect();
+            h.world
+                .engine
+                .set_service_handler("ac_downloads_list", move |_, _| {
+                    let app = app.upgrade().unwrap();
+                    for profile in &closing {
+                        app.dispatch_quietly(Action::DeleteProfile {
+                            profile: profile.clone(),
+                        });
+                    }
+                    if unloaded {
+                        app.forget_engine_profile(engine_profile);
+                    }
+                    Err(engine::EngineError::Failed("the profile is closing".into()))
+                });
+            h.app()
+                .list_engine_downloads(h.world.engine.clone(), dir.clone(), false);
+            let bridge = h.app().bridge.lock();
+            let used = deleted < 2 && !unloaded;
+            assert_eq!(bridge.downloads_watched.contains_key(&dir), used);
+            assert_eq!(bridge.downloads_relist_pending.contains_key(&dir), used);
         }
     }
 

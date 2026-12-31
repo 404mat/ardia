@@ -1689,9 +1689,7 @@ impl AppCoordinator {
         for profile in &forgotten {
             bridge.bump_profile_generation(profile);
             bridge.profile_keys.remove(profile);
-            if let Some(path) = bridge.profile_paths.remove(profile) {
-                bridge.downloads_watched.remove(&path);
-            }
+            bridge.profile_paths.remove(profile);
             bridge.history_loaded.remove(profile);
             bridge.forget_extension_load(profile);
             bridge.settings_services.forget_profile(profile);
@@ -1712,6 +1710,7 @@ impl AppCoordinator {
                 bridge.bookmark_sync.forget_engine(&canonical);
             }
         }
+        bridge.forget_unused_download_folders();
         forgotten
     }
 
@@ -1723,6 +1722,7 @@ impl AppCoordinator {
         bridge.profiles.forget(profile);
         bridge.profile_keys.remove(profile);
         bridge.profile_paths.remove(profile);
+        bridge.forget_unused_download_folders();
         bridge.profile_waits.remove(profile);
         bridge.profile_failures.remove(profile);
         bridge.stale_profile_recoveries.remove(profile);
@@ -2643,6 +2643,11 @@ impl AppCoordinator {
                 listed.and_then(|listed| listed.container_id.clone())
             };
             let bound_profile = profile.map(|profile| (profile, bridge.profiles.epoch(profile)));
+            if let Some(profile) = profile
+                && (engine.as_ref()).is_some_and(|engine| engine.reopens_profiles_unasked())
+            {
+                bridge.relist_downloads_for_first_page(profile);
+            }
             bridge.tab_bindings.insert(
                 tab.clone(),
                 crate::coordinator::TabBinding {
