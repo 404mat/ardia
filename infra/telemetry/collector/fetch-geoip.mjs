@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 
+const MAX_GEOIP_MMDB_BYTES = 256 * 1024 * 1024;
+
 const [month, mirrorVersion, expectedSha256, out] = process.argv.slice(2);
 const sources = [
   `https://download.db-ip.com/free/dbip-city-lite-${month}.mmdb.gz`,
@@ -14,7 +16,7 @@ async function download(url) {
   const gz = Buffer.from(await res.arrayBuffer());
   const sha256 = createHash("sha256").update(gz).digest("hex");
   if (sha256 !== expectedSha256) throw new Error(`sha256 ${sha256}`);
-  return gunzipSync(gz);
+  return gunzipSync(gz, { maxOutputLength: MAX_GEOIP_MMDB_BYTES });
 }
 
 const mmdbString = (text) => Buffer.concat([Buffer.from([0x40 | text.length]), Buffer.from(text, "latin1")]);

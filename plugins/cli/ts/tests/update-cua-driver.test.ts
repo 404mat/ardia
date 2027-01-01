@@ -305,6 +305,36 @@ describe("update-cua-driver archive verification", () => {
     expect(data.toString("utf8")).toBe("payload");
     expect(seenAuth).toEqual(["Bearer secret-token", null]);
   });
+
+  test("downloadBounded aborts immediately when options.signal is aborted", async () => {
+    let calls = 0;
+    const neverCalled = (async () => {
+      calls += 1;
+      return new Response("payload", { status: 200 });
+    }) as unknown as typeof fetch;
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("already stopped"));
+    await expect(downloadBounded("https://api.github.com/test", 1024, { fetchImpl: neverCalled, signal: preAborted.signal })).rejects.toThrow("already stopped");
+    expect(calls).toBe(0);
+
+    const inFlight = new AbortController();
+    let seenAborted = false;
+    const hangingFetch = (async (_input: string | URL | Request, init?: RequestInit) =>
+      await new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) return;
+        const onAbort = () => {
+          seenAborted = true;
+          reject(signal.reason ?? new Error("aborted"));
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      })) as unknown as typeof fetch;
+    const pending = downloadBounded("https://api.github.com/test", 1024, { fetchImpl: hangingFetch, signal: inFlight.signal });
+    inFlight.abort(new Error("sibling failed"));
+    await expect(pending).rejects.toThrow("sibling failed");
+    expect(seenAborted).toBe(true);
+  });
 });
 
 describe("update-cua-driver applyUpdate round-trip", () => {

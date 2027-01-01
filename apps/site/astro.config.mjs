@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { constants, gunzipSync, gzipSync } from "node:zlib";
 
+const MAX_DEMO_WASM_BYTES = 64 * 1024 * 1024;
+
 function demoWasmProxy() {
   const releaseBase = "https://github.com/ardia-browser/ardia/releases/download/web-demo-v1/";
   const demoDir = fileURLToPath(new URL("./public/demo/", import.meta.url));
@@ -53,7 +55,7 @@ function demoWasmProxy() {
             return;
           }
           const gz = Buffer.from(await upstream.arrayBuffer());
-          const raw = gunzipSync(gz);
+          const raw = gunzipSync(gz, { maxOutputLength: MAX_DEMO_WASM_BYTES });
           const actual = `sha256-${createHash("sha256").update(raw).digest("base64")}`;
           if (actual !== expectedIntegrity) {
             res.statusCode = 502;

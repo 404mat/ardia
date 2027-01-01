@@ -55,13 +55,18 @@ function paxRecords(data: Buffer): Map<string, string> {
   return records;
 }
 
+export const DEFAULT_MAX_EXPANDED_BYTES = 512 * 1024 * 1024;
+
 export type TarEntry = { name: string; type: "file" | "dir" | "other"; data: Buffer; mode: number };
 
-export function readTarGz(archive: Buffer): Member[] {
+export function readTarGz(archive: Buffer, maxOutputLength = DEFAULT_MAX_EXPANDED_BYTES): Member[] {
   let data: Buffer;
   try {
-    data = gunzipSync(archive);
-  } catch {
+    data = gunzipSync(archive, { maxOutputLength });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ERR_BUFFER_TOO_LARGE") {
+      throw new TarError("archive too large");
+    }
     throw new TarError("not a gzip file");
   }
   return readTarMembers(data);
