@@ -16,7 +16,7 @@ fn zoom<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     let value = Value::deserialize(deserializer)?;
     Ok(value
         .as_f64()
-        .filter(|z| z.is_finite() && *z > 0.0)
+        .filter(|z| crate::zoom::in_range(*z))
         .unwrap_or(1.0))
 }
 
@@ -806,6 +806,42 @@ mod tests {
             assert_eq!(out[key], real_tab()[key], "{key}");
         }
         assert!(out.get("unseen").is_none() && out.get("chromeOpened").is_none());
+    }
+
+    #[test]
+    fn saved_zoom_survives_reload_and_reopen_only_inside_the_page_range() {
+        fn walk(mut tab: Tab, depth: usize) {
+            if depth == 0 {
+                return;
+            }
+            for (saved, expected) in [
+                (tab.zoom, tab.zoom),
+                (0.24, 1.0),
+                (0.25, 0.25),
+                (1.0, 1.0),
+                (1.375, 1.375),
+                (5.0, 5.0),
+                (5.01, 1.0),
+            ] {
+                tab.zoom = saved;
+                let row = serde_json::to_value(&tab).unwrap();
+                let loaded: Tab = serde_json::from_value(row).unwrap();
+
+                let row = serde_json::to_value(tab.snapshot()).unwrap();
+                let mut reopened = tab.clone();
+                reopened.zoom = 0.0;
+                reopened.apply_snapshot(serde_json::from_value(row).unwrap(), 0);
+                assert_eq!(
+                    (loaded.zoom, reopened.zoom),
+                    (expected, expected),
+                    "reload and reopen at {saved}"
+                );
+
+                walk(loaded, depth - 1);
+                walk(reopened, depth - 1);
+            }
+        }
+        walk(serde_json::from_value(real_tab()).unwrap(), 3);
     }
 
     #[test]
