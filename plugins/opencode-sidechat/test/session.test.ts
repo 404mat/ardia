@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { Turns, acceptsOutput, adopt, launch } from "../src/session.ts";
 import type { Started } from "../src/session.ts";
-import { withoutPendingReply } from "../src/runner.ts";
+import { parseEvent, withoutPendingReply } from "../src/runner.ts";
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
 
@@ -150,4 +150,11 @@ test("a runner that exits before spawn resolves still replays its buffered answe
   assert.deepEqual(closed, [4]);
   assert.deepEqual(heard, ["answer"]);
   assert.deepEqual(finished, [0]);
+});
+
+test("a retry OpenCode schedules isn't a failed answer", () => {
+  const error = { type: "provider.transport", message: "socket closed" };
+  const retry = { type: "retry", messageID: "msg_1", attempt: 1, nextRetryAt: 1, error };
+  assert.equal(parseEvent(JSON.stringify(retry)), null);
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "error", error })), { kind: "error", text: "socket closed" });
 });

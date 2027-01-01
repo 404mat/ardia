@@ -89,6 +89,7 @@ export function parseEvent(line: string): ChatEvent | null {
   const part = fieldsOf(event.part ?? fieldsOf(event.properties).part);
   const partType = textOf(part.type) ?? "";
   const type = textOf(event.type) ?? partType;
+  if (type === "retry") return null;
   if (type === "error" || event.error) {
     const message =
       textOf(fieldsOf(event.error).message) ?? textOf(event.error) ?? textOf(event.message) ?? "OpenCode reported an error.";
