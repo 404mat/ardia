@@ -30,11 +30,12 @@ export async function cmdStorage(ctx: Ctx, argv: string[]): Promise<Result> {
   let rest = args.slice(1);
   const op = rest.length && STORAGE_OPS.includes(rest[0] as string) ? (rest[0] as string) : "get";
   if (rest.length && STORAGE_OPS.includes(rest[0] as string)) rest = rest.slice(1);
+  if (op === "set") need(rest, 2, `storage ${kind} set <key> <value>`);
+  if (op === "remove") need(rest, 1, `storage ${kind} remove <key>`);
   const page = await ctx.state.page();
   if (op !== "get") refuseOnBorrowed(ctx, page, `${op} the ${kind} storage of`);
   const frame = frameOrMain(ctx, page);
   if (op === "set") {
-    need(rest, 2, `storage ${kind} set <key> <value>`);
     await page.call("(k, o, key, v) => ardiaBrowse.storage(k, o, key, v)", [kind, "set", rest[0], rest.slice(1).join(" ")], { frame });
     return new Result({ set: rest[0] });
   }
