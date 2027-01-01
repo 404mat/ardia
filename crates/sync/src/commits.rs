@@ -14,7 +14,11 @@ use super::store::{
     CommitError, Effect, Entry, Head, HeadId, OpenError, Owed, Scopes, StoreHandle, Txn, new_sgen,
 };
 
+mod lasting;
 mod past_oversized;
+
+use lasting::doc_changed_lastingly;
+pub use lasting::{lasting, same_lasting};
 
 pub const SCOPE_GEN: &str = "scopeGen";
 const DOC_IDLE_MS: i64 = 5 * 60_000;
@@ -36,20 +40,6 @@ pub fn ensure_sgen(state: &mut ScopeState) -> String {
         .other
         .insert(SCOPE_GEN.to_owned(), Value::String(fresh.clone()));
     fresh
-}
-
-pub fn lasting(doc: &SyncDoc) -> SyncDoc {
-    SyncDoc {
-        last_synced_at: None,
-        clock: None,
-        ..doc.clone()
-    }
-}
-
-fn doc_changed_lastingly(meta: &SyncDoc, head: &Head) -> bool {
-    let clock_unsaved =
-        meta.clock != head.doc.clock && meta.clock.as_deref() != head.clock.as_deref();
-    lasting(meta) != lasting(&head.doc) || clock_unsaved
 }
 
 pub enum Live<'a> {
@@ -203,7 +193,7 @@ impl Writer {
         };
         let Some(edit) = edit else {
             let meta = doc.lock().clone();
-            if lasting(&meta) == lasting(&deferred.live_baseline) {
+            if same_lasting(&meta, &deferred.live_baseline) {
                 return Ok(self.at);
             }
             return self.write_deferred(&handle, meta);
@@ -228,7 +218,7 @@ impl Writer {
         let Some(meta) = edit.onto(&saved_doc) else {
             return Err(no_longer_applies());
         };
-        let outcome = if lasting(&meta) == lasting(&saved_doc) {
+        let outcome = if same_lasting(&meta, &saved_doc) {
             Ok(())
         } else {
             super::store::migrate::patch_legacy_doc(
@@ -857,6 +847,100 @@ mod tests {
                 assert_eq!(&result, expected);
                 assert_eq!(replay_edits(&base, &local, &result), result);
             }
+        }
+    }
+
+    #[test]
+    fn same_lasting_matches_lasting_for_every_sync_doc_field() {
+        use state::sync::ProfileLink;
+        let base = SyncDoc {
+            enabled: true,
+            folder: Some("/sync".into()),
+            device_id: Some("DEV1".into()),
+            clock: Some("t1-DEV1".into()),
+            profiles: [(
+                "p1".into(),
+                ProfileLink {
+                    sync_id: "s1".into(),
+                    enabled: true,
+                    extra: serde_json::Map::new(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+            last_synced_at: Some(100),
+            setup_at: Some(50),
+            joining: false,
+            ..SyncDoc::default()
+        };
+        let mut cases: Vec<(&str, SyncDoc, bool)> = Vec::new();
+
+        let mut d = base.clone();
+        d.clock = Some("t2-DEV1".into());
+        cases.push(("clock", d, true));
+
+        let mut d = base.clone();
+        d.last_synced_at = Some(200);
+        cases.push(("last_synced_at", d, true));
+
+        let mut d = base.clone();
+        d.enabled = false;
+        cases.push(("enabled", d, false));
+
+        let mut d = base.clone();
+        d.folder = Some("/other".into());
+        cases.push(("folder", d, false));
+
+        let mut d = base.clone();
+        d.device_id = Some("DEV2".into());
+        cases.push(("device_id", d, false));
+
+        let mut d = base.clone();
+        d.types.insert("bookmarks".into(), false);
+        cases.push(("types", d, false));
+
+        let mut d = base.clone();
+        d.profiles["p1"].sync_id = "s2".into();
+        cases.push(("profiles.sync_id", d, false));
+
+        let mut d = base.clone();
+        d.profiles["p1"].enabled = false;
+        cases.push(("profiles.enabled", d, false));
+
+        let mut d = base.clone();
+        d.profiles["p1"]
+            .extra
+            .insert("scopeGen".into(), serde_json::json!("sg-1"));
+        cases.push(("profiles.extra", d, false));
+
+        let mut d = base.clone();
+        d.setup_at = Some(60);
+        cases.push(("setup_at", d, false));
+
+        let mut d = base.clone();
+        d.joining = true;
+        cases.push(("joining", d, false));
+
+        for (key, value) in [
+            ("sends", serde_json::json!([{"url": "https://a.example"}])),
+            ("tabCloses", serde_json::json!({"p:s1": ["t1"]})),
+            ("seqs", serde_json::json!({"app": 1})),
+            ("sessionMark", serde_json::json!("sm-1")),
+            ("custom", serde_json::json!(true)),
+        ] {
+            let mut d = base.clone();
+            d.extra.insert(key.into(), value);
+            cases.push((key, d, false));
+        }
+
+        for (name, changed, expected) in cases {
+            assert_eq!(same_lasting(&base, &changed), expected, "{name}");
+            assert_eq!(same_lasting(&changed, &base), expected, "{name} symmetric");
+            assert_eq!(
+                same_lasting(&base, &changed),
+                lasting(&base) == lasting(&changed),
+                "{name} matches lasting()"
+            );
         }
     }
 }

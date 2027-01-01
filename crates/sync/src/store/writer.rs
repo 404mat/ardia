@@ -27,7 +27,10 @@ use super::model::{
     SetupId, Sgen, Txn,
 };
 
+mod compaction;
 mod past_oversized;
+
+use compaction::CompactionState;
 
 pub const FRAMES_LIMIT: u64 = 400;
 pub const BYTES_LIMIT: u64 = 1_000_000;
@@ -77,7 +80,7 @@ pub struct SyncStore {
     last_hash: String,
     snapshot_bytes: u64,
     bytes: u64,
-    compacted_at: i64,
+    compaction: CompactionState,
     dirty: HashMap<String, Dirty>,
     owe_seq: u64,
     acks_queued: Vec<EffectId>,
@@ -281,6 +284,8 @@ fn fold_read(
                 Body::Absent => {}
                 Body::Unreadable => return None,
             }
+        } else if frame.sealed.is_some() {
+            folding.note_unread_body();
         }
         last_hash = frame.hash.clone();
         bytes += frame.len;
@@ -469,6 +474,7 @@ impl SyncStore {
         if read.folding.foreign > 0 {
             counts::add_for(consent, FOREIGN_ENTRIES, read.folding.foreign);
         }
+        self.compaction.lasting_changes = read.folding.lasting_changes;
         self.head = read.folding.head();
         self.last_hash = read.last_hash;
         self.snapshot_bytes = snapshot.len;
@@ -803,6 +809,7 @@ impl SyncStore {
             }
         }
         let mut folding = Folding::from_head(std::mem::take(&mut self.head));
+        folding.lasting_changes = self.compaction.lasting_changes;
         folding.apply_header(&header);
         if let Some(body) = &body {
             folding.apply_body(body);
@@ -810,6 +817,7 @@ impl SyncStore {
         if folding.foreign > 0 {
             counts::add_for(consent.as_ref(), FOREIGN_ENTRIES, folding.foreign);
         }
+        self.compaction.lasting_changes = folding.lasting_changes;
         self.head = folding.head();
         self.last_hash = hash_hex(&encoded.bytes);
         self.bytes += encoded.bytes.len() as u64;
@@ -947,7 +955,7 @@ impl SyncStore {
         self.last_hash = hash_hex(bytes);
         self.bytes = 0;
         self.snapshot_bytes = bytes.len() as u64;
-        self.compacted_at = now_ms();
+        self.compaction.reset(now_ms());
         self.acks_queued.clear();
         self.pending_read = None;
         if setup_changed {
@@ -1130,17 +1138,6 @@ impl SyncStore {
             );
         }
         Ok(stopped)
-    }
-
-    pub fn bytes_limit(&self) -> u64 {
-        self.snapshot_bytes
-            .clamp(BYTES_LIMIT, MAX_COMPACT_BYTES_LIMIT)
-    }
-
-    pub fn compaction_due(&self, now: i64) -> bool {
-        self.head.id.n >= FRAMES_LIMIT
-            || self.bytes >= self.bytes_limit()
-            || (self.head.id.n > 0 && now - self.compacted_at >= COMPACT_EVERY_MS)
     }
 
     fn measured_compaction(&self) -> (SnapshotHeader, Option<u64>) {

@@ -7,6 +7,7 @@ use telemetry::counts;
 use super::super::codec::LOCK;
 use super::super::durable::Durable;
 use super::super::model::{Head, OpenError};
+use super::compaction::CompactionState;
 use super::{
     SyncStore, UBIQUITOUS_DIR, now_ms, read_current, read_frames, read_snapshot, store_root,
 };
@@ -39,7 +40,7 @@ impl SyncStore {
             last_hash: String::new(),
             snapshot_bytes: 0,
             bytes: 0,
-            compacted_at: now_ms(),
+            compaction: CompactionState::fresh(now_ms()),
             dirty: HashMap::new(),
             owe_seq: 0,
             acks_queued: Vec::new(),

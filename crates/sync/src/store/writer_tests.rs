@@ -1438,6 +1438,7 @@ fn compact_reuses_head_arcs_and_preserves_state_across_reopen() {
     assert_eq!(reopened.head().clock, before_clock);
 }
 
+mod lasting_compaction;
 mod stateright_store;
 
 #[test]

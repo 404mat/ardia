@@ -18,6 +18,38 @@ fn removed_keys<V>(changes: &BTreeMap<String, Option<V>>) -> Vec<&String> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FrameSignal(u8);
+
+impl FrameSignal {
+    pub(super) const DOC_LASTING: u8 = 1 << 0;
+    pub(super) const ACKS: u8 = 1 << 1;
+    pub(super) const EFFECTS: u8 = 1 << 2;
+    pub(super) const ENTRIES: u8 = 1 << 3;
+    pub(super) const SEALED_BODY: u8 = 1 << 4;
+
+    pub(super) const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    pub(super) const fn has(self, bit: u8) -> bool {
+        (self.0 & bit) != 0
+    }
+}
+
+pub(super) fn fold_frame_lasting(current: bool, locked: bool, signal: FrameSignal) -> bool {
+    let body_bit = if locked {
+        FrameSignal::SEALED_BODY
+    } else {
+        FrameSignal::ENTRIES
+    };
+    current
+        || signal.has(FrameSignal::DOC_LASTING)
+        || signal.has(FrameSignal::ACKS)
+        || signal.has(FrameSignal::EFFECTS)
+        || signal.has(body_bit)
+}
+
 pub struct Folding {
     pub generation: u64,
     pub n: u64,
@@ -30,6 +62,7 @@ pub struct Folding {
     pub effects: Vec<Listed>,
     pub locked: bool,
     pub foreign: u64,
+    pub lasting_changes: bool,
     assembly: apply_batches::Assembly,
 }
 
@@ -66,6 +99,7 @@ impl Folding {
             effects: header.effects.clone(),
             locked,
             foreign,
+            lasting_changes: false,
             assembly: apply_batches::Assembly::default(),
         }
     }
@@ -102,6 +136,7 @@ impl Folding {
             effects: header.effects.clone(),
             locked: false,
             foreign: 0,
+            lasting_changes: false,
             assembly: apply_batches::Assembly::default(),
         }
     }
@@ -120,6 +155,7 @@ impl Folding {
             effects: Arc::unwrap_or_clone(head.effects),
             locked: head.locked,
             foreign: 0,
+            lasting_changes: false,
             assembly: apply_batches::Assembly::default(),
         }
     }
@@ -129,25 +165,70 @@ impl Folding {
     }
 
     pub fn apply_header(&mut self, header: &FrameHeader) {
-        self.n = header.n;
-        if let Some(doc) = &header.doc {
-            self.doc = doc_of(doc);
+        let FrameHeader {
+            v: _,
+            kind: _,
+            generation: _,
+            n,
+            prev: _,
+            doc,
+            effects,
+            acks,
+        } = header;
+        self.n = *n;
+        let doc_lasting_changed = match doc {
+            Some(doc) => {
+                let next = doc_of(doc);
+                let changed =
+                    !self.lasting_changes && !crate::commits::same_lasting(&self.doc, &next);
+                self.doc = next;
+                changed
+            }
+            None => false,
+        };
+        let mut bits = 0;
+        if doc_lasting_changed {
+            bits |= FrameSignal::DOC_LASTING;
         }
-        if !header.acks.is_empty() {
-            let acked: HashSet<&str> = header.acks.iter().map(String::as_str).collect();
+        if !acks.is_empty() {
+            bits |= FrameSignal::ACKS;
+        }
+        if !effects.is_empty() {
+            bits |= FrameSignal::EFFECTS;
+        }
+        self.lasting_changes =
+            fold_frame_lasting(self.lasting_changes, false, FrameSignal::from_bits(bits));
+        if !acks.is_empty() {
+            let acked: HashSet<&str> = acks.iter().map(String::as_str).collect();
             self.effects
                 .retain(|listed| !acked.contains(listed.id.as_str()));
         }
-        self.effects.extend(header.effects.iter().cloned());
+        self.effects.extend(effects.iter().cloned());
     }
 
     pub fn apply_body(&mut self, body: &FrameBody) {
-        if let Some(clock) = &body.clock {
+        let FrameBody { clock, entries } = body;
+        if let Some(clock) = clock {
             self.clock.observe(clock);
         }
-        for entry in &body.entries {
+        let bits = if entries.is_empty() {
+            0
+        } else {
+            FrameSignal::ENTRIES
+        };
+        self.lasting_changes =
+            fold_frame_lasting(self.lasting_changes, false, FrameSignal::from_bits(bits));
+        for entry in entries {
             self.apply_entry(entry);
         }
+    }
+
+    pub fn note_unread_body(&mut self) {
+        self.lasting_changes = fold_frame_lasting(
+            self.lasting_changes,
+            true,
+            FrameSignal::from_bits(FrameSignal::SEALED_BODY),
+        );
     }
 
     fn owns(&self, scope: &str, sgen: &str) -> bool {

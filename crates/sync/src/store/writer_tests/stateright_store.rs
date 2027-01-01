@@ -258,6 +258,7 @@ struct Attempt {
     completed: BTreeSet<String>,
     boundaries: usize,
     uncertain: bool,
+    lasting_changes: bool,
 }
 
 fn attempt(state: &State, step: Step, cut: Option<usize>) -> Attempt {
@@ -277,6 +278,7 @@ fn attempt(state: &State, step: Step, cut: Option<usize>) -> Attempt {
                 head: state.head.clone(),
                 completed: state.completed.clone(),
                 uncertain: false,
+                lasting_changes: false,
             };
         }
         Err(e) => panic!("{step:?} cut {cut:?}: {e:?}"),
@@ -374,6 +376,7 @@ fn attempt(state: &State, step: Step, cut: Option<usize>) -> Attempt {
             boundaries = 0;
         }
     }
+    let lasting_changes = store.lasting_changes();
     verify_head(store.head());
     let head = if step == Step::Open {
         state.head.clone()
@@ -386,6 +389,7 @@ fn attempt(state: &State, step: Step, cut: Option<usize>) -> Attempt {
         completed,
         boundaries,
         uncertain,
+        lasting_changes,
     }
 }
 
@@ -415,7 +419,8 @@ impl Model for StoreModel {
 
     fn actions(&self, state: &State, actions: &mut Vec<Action>) {
         let _quiet = telemetry::counts::counting_nothing();
-        let mut verified = vec![(state.disk.clone(), state.head.clone())];
+        let mut verified: Vec<(Arc<Image>, Head, Option<bool>)> =
+            vec![(state.disk.clone(), state.head.clone(), None)];
         for step in state.steps() {
             let clean = attempt(state, step, None);
             assert!(!clean.fs.recorder.is_dead());
@@ -432,30 +437,58 @@ impl Model for StoreModel {
                 };
                 for variant in run.fs.variants() {
                     let image = run.fs.image(variant);
-                    let (disk, h) = if let Some(previous) = verified
-                        .iter()
-                        .find(|(disk, _)| disk.files == image.files && disk.dirs == image.dirs)
-                    {
-                        previous
-                    } else {
-                        let fs =
-                            Arc::new(RecordingFs::from_image(data(), &image, Recorder::default()));
-                        let doc = read_head_doc(fs.as_ref(), data()).unwrap();
-                        let recovered = reopened(&fs);
-                        let h = recovered.head();
-                        verify_head(h);
-                        assert_eq!(
-                            doc.as_ref(),
-                            recovered.initialized().then_some(h.doc.as_ref())
-                        );
-                        verified.push((Arc::new(image), h.clone()));
-                        verified.last().unwrap()
+                    let existing = verified.iter().position(|(disk, _, _)| {
+                        disk.files == image.files && disk.dirs == image.dirs
+                    });
+                    let (disk, h, recovered_lasting) = match existing {
+                        Some(index) => {
+                            if verified[index].2.is_none() {
+                                let fs = Arc::new(RecordingFs::from_image(
+                                    data(),
+                                    &image,
+                                    Recorder::default(),
+                                ));
+                                verified[index].2 = Some(reopened(&fs).lasting_changes());
+                            }
+                            &verified[index]
+                        }
+                        None => {
+                            let fs = Arc::new(RecordingFs::from_image(
+                                data(),
+                                &image,
+                                Recorder::default(),
+                            ));
+                            let doc = read_head_doc(fs.as_ref(), data()).unwrap();
+                            let recovered = reopened(&fs);
+                            let h = recovered.head();
+                            let lasting = recovered.lasting_changes();
+                            verify_head(h);
+                            assert_eq!(
+                                doc.as_ref(),
+                                recovered.initialized().then_some(h.doc.as_ref())
+                            );
+                            verified.push((Arc::new(image), h.clone(), Some(lasting)));
+                            verified.last().unwrap()
+                        }
                     };
                     assert!(
                         same(h, &run.head) || (run.uncertain && same(h, &state.head)),
                         "{state:?} {step:?} cut {cut:?} {variant:?} recovered {:?}",
                         h.id
                     );
+                    if let Some(recovered_lasting) = *recovered_lasting {
+                        if step == Step::Open && h.setup.is_some() {
+                            assert!(
+                                !recovered_lasting || run.lasting_changes,
+                                "{state:?} {step:?} cut {cut:?} {variant:?} locked open dropped lasting change"
+                            );
+                        } else if same(h, &run.head) {
+                            assert_eq!(
+                                recovered_lasting, run.lasting_changes,
+                                "{state:?} {step:?} cut {cut:?} {variant:?} lasting mismatch"
+                            );
+                        }
+                    }
                     for item in state.head.effects.iter() {
                         assert!(
                             h.effects.contains(item)
