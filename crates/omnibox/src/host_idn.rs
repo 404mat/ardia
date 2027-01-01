@@ -75,20 +75,20 @@ fn punycode_decode(input: &str) -> Option<String> {
         loop {
             let digit = digit_value(*bytes.get(index)?);
             index += 1;
-            if digit >= BASE || digit > (MAX_CODE_POINT - i) / w {
+            if digit >= BASE {
                 return None;
             }
-            i += digit * w;
+            i = i.checked_add(digit.checked_mul(w)?)?;
             let t = threshold(k, bias);
             if digit < t {
                 break;
             }
-            w *= BASE - t;
+            w = w.checked_mul(BASE - t)?;
             k += BASE;
         }
         let points = output.len() as u64 + 1;
         bias = adapt(i - old_i, points, old_i == 0);
-        n += i / points;
+        n = n.checked_add(i / points)?;
         i %= points;
         if n > MAX_CODE_POINT || (0xd800..=0xdfff).contains(&n) {
             return None;
@@ -948,6 +948,65 @@ mod tests {
                 punycode_decode(&punycode_encode(word)).as_deref(),
                 Some(word)
             );
+        }
+    }
+
+    #[test]
+    fn punycode_decodes_valid_deltas_above_max_code_point_and_rejects_overflows() {
+        let korean = "my-korean-company-name한";
+        let korean_puny = "my-korean-company-name-xe73h";
+        assert_eq!(punycode_encode(korean), korean_puny);
+        assert_eq!(punycode_decode(korean_puny).as_deref(), Some(korean));
+        assert_eq!(
+            display_host("xn--my-korean-company-name-xe73h.kr"),
+            "my-korean-company-name한.kr"
+        );
+        assert_eq!(
+            crate::readable::readable_url("https://xn--my-korean-company-name-xe73h.kr/"),
+            "https://my-korean-company-name한.kr/"
+        );
+        assert_eq!(
+            host_spoof_reason("xn--my-korean-company-name-xe73h.kr"),
+            None
+        );
+        assert_eq!(
+            ascii_host("my-korean-company-name한.kr").as_deref(),
+            Some("xn--my-korean-company-name-xe73h.kr")
+        );
+
+        let han = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa龍";
+        let han_puny = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa-0677g";
+        assert_eq!(punycode_encode(han), han_puny);
+        assert_eq!(punycode_decode(han_puny).as_deref(), Some(han));
+        assert_eq!(
+            display_host("xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaa-0677g.jp"),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaa龍.jp"
+        );
+        assert_eq!(
+            host_spoof_reason("xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaa-0677g.jp"),
+            None
+        );
+        assert_eq!(
+            ascii_host("aaaaaaaaaaaaaaaaaaaaaaaaaaaa龍.jp").as_deref(),
+            Some("xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaa-0677g.jp")
+        );
+
+        assert_eq!(
+            punycode_decode("aaaaaaaaaaaaaaaaaaaa-8441t").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaa😀")
+        );
+        assert_eq!(punycode_decode("dn32g").as_deref(), Some("\u{10ffff}"));
+        assert_eq!(punycode_decode("a-h023p").as_deref(), Some("a\u{10ffff}"));
+
+        for invalid in [
+            "en32g",
+            "ib9b",
+            "zy0c",
+            "9n124498107776961m",
+            "99999999999999999p",
+            "00000000000000000000",
+        ] {
+            assert_eq!(punycode_decode(invalid), None, "{invalid}");
         }
     }
 
