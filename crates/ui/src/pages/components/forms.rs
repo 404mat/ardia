@@ -1,9 +1,9 @@
 use super::*;
-use crate::primitives::a11y::{Accessible, Role, Scale};
+use crate::primitives::a11y::Scale;
 use crate::primitives::controls::{
-    Checkbox, PopUp, RadioLook, ReadOnlyFace, ReadOnlyText, Segmented, Select, Slider, Toggle,
-    ToggleLook, field_metrics, pop_up_metrics, radio, read_only_field, search_field_box,
-    text_field, text_field_box,
+    Checkbox, PopUp, RadioLook, ReadOnlyFace, ReadOnlyText, RovingRadios, Segmented, Select,
+    Slider, Toggle, ToggleLook, field_metrics, pop_up_metrics, radio, read_only_field,
+    search_field_box, text_field, text_field_box,
 };
 use crate::primitives::text_input::{InputStyle, TextInput, multiline_text_field};
 use gpui::Entity;
@@ -161,22 +161,31 @@ impl Gallery {
             ("Compact", RadioLook::Compact),
         ];
         let examples = looks.into_iter().enumerate().map(|(i, (name, look))| {
-            let pair = row()
-                .id(("gallery-radio-pair", i))
-                .a11y(Role::RadioGroup, name)
-                .children((0..2).map(|side| {
-                    let on = self.form.choices[i] == side;
-                    PushButton::choice(
-                        ("gallery-radio", i * 2 + side),
-                        format!("{name} option {}", side + 1),
-                        on,
-                    )
-                    .child(radio(on, look, p))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+            let chosen = self.form.choices[i];
+            let pair = (0..2).fold(
+                RovingRadios::new(("gallery-radio-pair", i), Some(chosen), p)
+                    .label(name)
+                    .corner(radius::control())
+                    .flex()
+                    .items_center()
+                    .gap(px(space::M)),
+                |pair, side| {
+                    let on = chosen == side;
+                    let pick = cx.processor(move |this, side, _, cx| {
                         this.form.choices[i] = side;
                         cx.notify();
-                    }))
-                }));
+                    });
+                    pair.option(
+                        PushButton::choice(
+                            ("gallery-radio", i * 2 + side),
+                            format!("{name} option {}", side + 1),
+                            on,
+                        )
+                        .child(radio(on, look, p)),
+                        move |window, cx| pick(side, window, cx),
+                    )
+                },
+            );
             sample(name, pair, p)
         });
         group(

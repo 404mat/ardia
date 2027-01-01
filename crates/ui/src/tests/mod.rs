@@ -154,6 +154,7 @@ mod profile_swipe_backdrop;
 mod profile_swipe_layers;
 mod profile_switch_reports;
 mod profile_wheel;
+mod radio_keys;
 mod readable_address;
 mod reduced_motion;
 mod report_sheet;

@@ -1,4 +1,4 @@
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, prelude::*};
+use gpui::{AnyElement, Div, IntoElement, ParentElement, Stateful, Styled, div, prelude::*};
 use state::Action;
 use state::model::{SidebarSide, TabLayout};
 use state::settings::SettingsPatch;
@@ -7,8 +7,7 @@ use theme::tokens::{capsule, concentric, radius};
 use super::{INSET, PANEL_PAD, PersonalizeCorner};
 use crate::look::Palette;
 use crate::msg::Msg;
-use crate::primitives::a11y::Accessible;
-use crate::primitives::controls::{RadioLook, Segmented, radio};
+use crate::primitives::controls::{RadioLook, RovingRadios, Segmented, radio};
 use crate::primitives::tokens::space;
 use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
@@ -105,7 +104,7 @@ fn mini_window(
         .into_any_element()
 }
 
-fn layout_card(corner: &PersonalizeCorner, kind: TabLayout) -> AnyElement {
+fn layout_card(corner: &PersonalizeCorner, kind: TabLayout) -> Stateful<Div> {
     let (id, title, subtitle) = match kind {
         TabLayout::Sidebar => (
             "personalize-layout-sidebar",
@@ -116,7 +115,6 @@ fn layout_card(corner: &PersonalizeCorner, kind: TabLayout) -> AnyElement {
     };
     let p = &corner.p;
     let selected = corner.layout == kind;
-    let emit = corner.emit.clone();
     crate::primitives::controls::PushButton::card_tile(id, title, selected, p)
         .debug_selector(move || id.into())
         .flex_1()
@@ -124,18 +122,6 @@ fn layout_card(corner: &PersonalizeCorner, kind: TabLayout) -> AnyElement {
         .gap(px(space::ML))
         .flex()
         .flex_col()
-        .on_click(move |_, w, cx| {
-            if !selected {
-                emit.send(
-                    Msg::Store(Action::SetTabLayout {
-                        window: None,
-                        layout: kind,
-                    }),
-                    w,
-                    cx,
-                );
-            }
-        })
         .child(mini_window(kind, corner.side, corner.arrangement, p))
         .child(
             div()
@@ -162,7 +148,6 @@ fn layout_card(corner: &PersonalizeCorner, kind: TabLayout) -> AnyElement {
                         .child(subtitle),
                 ),
         )
-        .into_any_element()
 }
 
 pub(super) fn tab_position(corner: &PersonalizeCorner) -> AnyElement {
@@ -170,21 +155,34 @@ pub(super) fn tab_position(corner: &PersonalizeCorner) -> AnyElement {
     let side_on = corner.layout == TabLayout::Sidebar;
     let side_emit = corner.emit.clone();
     let side_by_side = corner.arrangement.side_by_side();
+    let kinds = [TabLayout::Sidebar, TabLayout::Top];
+    let chosen = kinds.iter().position(|kind| *kind == corner.layout);
+    let layouts = kinds.into_iter().fold(
+        RovingRadios::new("personalize-tab-layout", chosen, p)
+            .label("Tab layout")
+            .flex()
+            .when(side_by_side, |this| this.flex_1().flex_col())
+            .gap(px(space::ML)),
+        |group, kind| {
+            let emit = corner.emit.clone();
+            let chosen = corner.layout == kind;
+            group.option(layout_card(corner, kind), move |window, cx| {
+                if !chosen {
+                    let layout = Action::SetTabLayout {
+                        window: None,
+                        layout: kind,
+                    };
+                    emit.send(Msg::Store(layout), window, cx);
+                }
+            })
+        },
+    );
     div()
         .when(side_by_side, |this| this.flex_1().min_w_0())
         .flex()
         .flex_col()
         .gap(px(space::ML))
-        .child(
-            div()
-                .id("personalize-tab-layout")
-                .a11y(crate::primitives::a11y::Role::RadioGroup, "Tab layout")
-                .flex()
-                .when(side_by_side, |this| this.flex_1().flex_col())
-                .gap(px(space::ML))
-                .child(layout_card(corner, TabLayout::Sidebar))
-                .child(layout_card(corner, TabLayout::Top)),
-        )
+        .child(layouts)
         .child(
             div()
                 .flex()

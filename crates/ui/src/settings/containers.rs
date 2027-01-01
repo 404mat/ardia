@@ -13,14 +13,15 @@ use crate::icon_picker::symbols::{SymbolWeight, icon_symbol, symbol};
 use crate::icon_picker::tokens;
 use crate::icon_picker::{IconPickerEvent, IconPickerView, PickerSetup, Room, near_anchor};
 use crate::msg::Msg;
-use crate::primitives::a11y::{Accessible, Role};
-use crate::primitives::controls::{ButtonKind, IconButton, PushButton, profile_swatch, text_field};
+use crate::primitives::controls::{
+    ButtonKind, IconButton, PushButton, RovingRadios, profile_swatch, text_field,
+};
 use crate::primitives::icons::Icon;
 use crate::primitives::sheets::{Dialog, dialog_actions, dialog_title, sheet_label, sheet_message};
 use crate::primitives::text_input::{InputEvent, TextInput};
 use crate::primitives::theme_bridge::hsla;
 use crate::primitives::tokens::space;
-use crate::primitives::tokens::{SheetSize, swatch, type_size};
+use crate::primitives::tokens::{SheetSize, capsule, swatch, type_size};
 use crate::profiles::PROFILE_SYMBOLS;
 use crate::profiles::layer::{ProfilePlace, picker_actions};
 use crate::scale::px;
@@ -206,17 +207,27 @@ pub fn sheet(view: &SettingsWindowView) -> Vec<AnyElement> {
     } else {
         ("New Container", "Add")
     };
-    let colors = ProfileColor::ALL.into_iter().map(|color| {
-        let selected = sheet.color == ColorChoice::Preset(color);
-        let key = color.key().to_owned();
-        let debug = format!("container-color:{key}");
-        profile_swatch(debug.clone(), color, selected)
-            .debug_selector(move || debug)
-            .on_click(
+    let chosen = ProfileColor::ALL
+        .into_iter()
+        .position(|color| sheet.color == ColorChoice::Preset(color));
+    let colors = ProfileColor::ALL.into_iter().enumerate().fold(
+        RovingRadios::new("container-colors", chosen, &p)
+            .label("Container color")
+            .corner(capsule(swatch::SIZE))
+            .flex()
+            .flex_wrap()
+            .gap(px(space::XS)),
+        |group, (index, color)| {
+            let key = color.key();
+            let debug = format!("container-color:{key}");
+            group.option(
+                profile_swatch(debug.clone(), color, chosen == Some(index))
+                    .debug_selector(move || debug),
                 view.emit
-                    .click(Msg::Command(SharedString::from(format!("{COLOR}{key}")))),
+                    .dismiss(Msg::Command(SharedString::from(format!("{COLOR}{key}")))),
             )
-    });
+        },
+    );
     let dialog = Dialog::sheet("container-sheet", SheetSize::M, &p)
         .on_dismiss(
             view.emit
@@ -236,15 +247,7 @@ pub fn sheet(view: &SettingsWindowView) -> Vec<AnyElement> {
             ))
         })
         .child(sheet_label(&p).child(crate::i18n::t("Color")))
-        .child(
-            div()
-                .id("container-colors")
-                .a11y(Role::RadioGroup, "Container color")
-                .flex()
-                .flex_wrap()
-                .gap(px(space::XS))
-                .children(colors),
-        )
+        .child(colors)
         .child(
             div()
                 .mt(px(space::L))

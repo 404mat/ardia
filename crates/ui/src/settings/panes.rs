@@ -5,7 +5,9 @@ use std::sync::OnceLock;
 
 use crate::primitives::a11y::{Accessible, Scale};
 use crate::scale::px;
-use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*};
+use gpui::{
+    AnyElement, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, div, prelude::*,
+};
 use serde_json::Value;
 use state::commands::Command;
 use state::model::TabLayout;
@@ -18,8 +20,8 @@ use theme::SidebarTextSize;
 use crate::look::Palette;
 use crate::msg::Msg;
 use crate::primitives::controls::{
-    ButtonKind, Checkbox, CloseButton, IconButton, PopUp, PushButton, Segmented, Select, Slider,
-    Toggle,
+    ButtonKind, Checkbox, CloseButton, IconButton, PopUp, PushButton, RovingRadios, Segmented,
+    Select, Slider, Toggle,
 };
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::list::{Row as FormRow, row_description, row_metrics};
@@ -1254,21 +1256,46 @@ struct Card {
     caption: SharedString,
     show_caption: bool,
     selected: bool,
-    height: f32,
     picture: AnyElement,
     msg: Msg,
 }
 
-fn picture_card(view: &SettingsWindowView, card: Card) -> AnyElement {
+fn picture_cards(
+    view: &SettingsWindowView,
+    row: &'static Row,
+    height: f32,
+    cards: impl IntoIterator<Item = Card>,
+) -> AnyElement {
+    let cards: Vec<Card> = cards.into_iter().collect();
+    let chosen = cards.iter().position(|card| card.selected);
+    cards
+        .into_iter()
+        .fold(
+            RovingRadios::new(
+                SharedString::from(format!("cards:{}", row.id)),
+                chosen,
+                &view.look.p,
+            )
+            .ring_height(height)
+            .flex()
+            .gap(px(space::XL)),
+            |group, card| {
+                let choose = view.emit.dismiss(card.msg.clone());
+                group.option(picture_card(view, height, card), choose)
+            },
+        )
+        .into_any_element()
+}
+
+fn picture_card(view: &SettingsWindowView, height: f32, card: Card) -> Stateful<Div> {
     let Card {
         id,
         title,
         caption,
         show_caption,
         selected,
-        height,
         picture,
-        msg,
+        msg: _,
     } = card;
     let title = crate::i18n::t(title);
     let caption = crate::i18n::shared(caption);
@@ -1288,7 +1315,6 @@ fn picture_card(view: &SettingsWindowView, card: Card) -> AnyElement {
         .flex_col()
         .items_center()
         .gap(px(space::M))
-        .on_click(view.emit.click(msg))
         .child(
             div()
                 .id("picture")
@@ -1329,7 +1355,6 @@ fn picture_card(view: &SettingsWindowView, card: Card) -> AnyElement {
                     )
                 }),
         )
-        .into_any_element()
 }
 
 fn card_picture(
@@ -1396,35 +1421,27 @@ fn cards(
     };
     let top = top_tabs(&view.state);
     let right = text_value(settings, "sidebarSide") == "right";
-    let body = div()
-        .id(SharedString::from(format!("cards:{}", row.id)))
-        .role(crate::primitives::a11y::Role::RadioGroup)
-        .flex()
-        .gap(px(space::XL))
-        .children(options.iter().map(|(value, title, caption)| {
-            let picture = card_picture(view, row.id, value, top, right);
-            picture_card(
-                view,
-                Card {
-                    id: SharedString::from(format!("card:{}:{value}", row.id)),
-                    title,
-                    caption: SharedString::new_static(caption),
-                    show_caption: !matches!(
-                        row.id,
-                        "tabs.afterClosingTab"
-                            | "tabs.ctrlTab"
-                            | "tabs.tabSwitcherView"
-                            | "appearance.addressBar"
-                            | "appearance.commandBarPlacement"
-                    ),
-                    selected: *value == current,
-                    height,
-                    picture,
-                    msg: pick(value),
-                },
-            )
-        }))
-        .into_any_element();
+    let body = picture_cards(
+        view,
+        row,
+        height,
+        options.iter().map(|(value, title, caption)| Card {
+            id: SharedString::from(format!("card:{}:{value}", row.id)),
+            title,
+            caption: SharedString::new_static(caption),
+            show_caption: !matches!(
+                row.id,
+                "tabs.afterClosingTab"
+                    | "tabs.ctrlTab"
+                    | "tabs.tabSwitcherView"
+                    | "appearance.addressBar"
+                    | "appearance.commandBarPlacement"
+            ),
+            selected: *value == current,
+            picture: card_picture(view, row.id, value, top, right),
+            msg: pick(value),
+        }),
+    );
     let body = match row.id {
         "tabs.ctrlTab" => match custom_ctrl_tab_note(view) {
             Some(note) => div().child(body).child(note).into_any_element(),
@@ -1585,32 +1602,26 @@ pub fn tab_strip_modes(
 fn tab_strip_mode(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let current = text_value(&view.state.settings, "tabStripMode");
     let keys = crate::keybindings::hint(&view.state, "searchTabs");
-    let body = div()
-        .flex()
-        .gap(px(space::XL))
-        .children(tab_strip_modes(&current, keys.as_deref()).into_iter().map(
-            |(value, title, caption)| {
-                let msg = if value == current {
+    let body = picture_cards(
+        view,
+        row,
+        PICTURE_LARGE,
+        tab_strip_modes(&current, keys.as_deref())
+            .into_iter()
+            .map(|(value, title, caption)| Card {
+                id: SharedString::from(format!("card:{}:{value}", row.id)),
+                title,
+                caption: caption.into(),
+                show_caption: true,
+                selected: value == current,
+                picture: crate::settings::strip_mode_previews::preview(&view.look.p, value),
+                msg: if value == current {
                     Msg::Noop
                 } else {
                     set("tabStripMode", value)
-                };
-                picture_card(
-                    view,
-                    Card {
-                        id: SharedString::from(format!("card:{}:{value}", row.id)),
-                        title,
-                        caption: caption.into(),
-                        show_caption: true,
-                        selected: value == current,
-                        height: PICTURE_LARGE,
-                        picture: crate::settings::strip_mode_previews::preview(&view.look.p, value),
-                        msg,
-                    },
-                )
-            },
-        ))
-        .into_any_element();
+                },
+            }),
+    );
     form_field(view, row, body)
 }
 
@@ -1626,38 +1637,29 @@ fn tab_indicator(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         "glossy" => "glossy",
         _ => "tint",
     };
-    let body = div()
-        .flex()
-        .gap(px(space::XL))
-        .children(
-            CONTAINER_INDICATORS
-                .into_iter()
-                .map(|(value, title, caption)| {
-                    let msg = if value == current {
-                        Msg::Noop
-                    } else {
-                        set("containerIndicator", value)
-                    };
-                    picture_card(
-                        view,
-                        Card {
-                            id: SharedString::from(format!("card:{}:{value}", row.id)),
-                            title,
-                            caption: caption.into(),
-                            show_caption: false,
-                            selected: value == current,
-                            height: PICTURE_MEDIUM,
-                            picture: crate::settings::indicator_previews::preview(
-                                &view.look.p,
-                                state::settings::ContainerIndicator::from_key(value)
-                                    .unwrap_or_default(),
-                            ),
-                            msg,
-                        },
-                    )
-                }),
-        )
-        .into_any_element();
+    let body = picture_cards(
+        view,
+        row,
+        PICTURE_MEDIUM,
+        CONTAINER_INDICATORS
+            .into_iter()
+            .map(|(value, title, caption)| Card {
+                id: SharedString::from(format!("card:{}:{value}", row.id)),
+                title,
+                caption: caption.into(),
+                show_caption: false,
+                selected: value == current,
+                picture: crate::settings::indicator_previews::preview(
+                    &view.look.p,
+                    state::settings::ContainerIndicator::from_key(value).unwrap_or_default(),
+                ),
+                msg: if value == current {
+                    Msg::Noop
+                } else {
+                    set("containerIndicator", value)
+                },
+            }),
+    );
     form_field(view, row, body)
 }
 

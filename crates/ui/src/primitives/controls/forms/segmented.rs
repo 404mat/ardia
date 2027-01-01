@@ -157,7 +157,7 @@ impl Segmented {
     }
 }
 
-pub(super) fn keyboard_selection(
+pub(in crate::primitives::controls) fn keyboard_selection(
     key: &gpui::Keystroke,
     selected: usize,
     count: usize,

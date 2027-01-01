@@ -575,6 +575,7 @@ impl RenderOnce for Slider {
 
 mod segmented;
 mod select;
+pub(super) use segmented::keyboard_selection;
 pub use segmented::{SegmentFace, Segmented, SegmentedSize, segmented_metrics};
 pub use select::Select;
 
