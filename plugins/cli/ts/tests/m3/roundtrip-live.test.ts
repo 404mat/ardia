@@ -391,4 +391,41 @@ describe.skipIf(!CHROME)("round-trip commands against headless Chrome (plugins#1
       else expect(ua).toBe(defaultUa);
     }
   });
+
+  test("fill accepts browser-normalized datetime-local and time values with seconds and clears them", async () => {
+    expect((await browse(["open", "about:blank"])).status).toBe(0);
+    const setup = await browse(["eval", `(() => {
+      const dt = document.createElement("input");
+      dt.id = "dt";
+      dt.type = "datetime-local";
+      const tm = document.createElement("input");
+      tm.id = "tm";
+      tm.type = "time";
+      document.body.append(dt, tm);
+    })()`]);
+    expect(setup.status, setup.err).toBe(0);
+    const readValue = async (selector: string) => {
+      const read = await browse(["eval", `document.querySelector(${JSON.stringify(selector)}).value`]);
+      expect(read.status, read.err).toBe(0);
+      return JSON.parse(read.out.trim()) as string;
+    };
+    const dtZero = await browse(["fill", "#dt", "2026-11-09T14:30:00"]);
+    expect(dtZero.status, dtZero.out + dtZero.err).toBe(0);
+    expect(await readValue("#dt")).toBe("2026-11-09T14:30");
+    const dtFrac = await browse(["fill", "#dt", "2026-11-09T14:30:15.500"]);
+    expect(dtFrac.status, dtFrac.out + dtFrac.err).toBe(0);
+    expect(await readValue("#dt")).toBe("2026-11-09T14:30:15.5");
+    const tmZero = await browse(["fill", "#tm", "14:30:00"]);
+    expect(tmZero.status, tmZero.out + tmZero.err).toBe(0);
+    expect(["14:30", "14:30:00"]).toContain(await readValue("#tm"));
+    const tmFrac = await browse(["fill", "#tm", "14:30:15.500"]);
+    expect(tmFrac.status, tmFrac.out + tmFrac.err).toBe(0);
+    expect(["14:30:15.5", "14:30:15.500"]).toContain(await readValue("#tm"));
+    const dtClear = await browse(["fill", "#dt", ""]);
+    expect(dtClear.status, dtClear.out + dtClear.err).toBe(0);
+    expect(await readValue("#dt")).toBe("");
+    const tmClear = await browse(["fill", "#tm", ""]);
+    expect(tmClear.status, tmClear.out + tmClear.err).toBe(0);
+    expect(await readValue("#tm")).toBe("");
+  });
 });

@@ -1,9 +1,29 @@
 (el, value) => {
   const before = el.value;
+  if (el.disabled || el.readOnly) {
+    return { set: false, stored: before };
+  }
   el.value = value;
   const stored = el.value;
-  const same = el.type === "color" ? stored.toLowerCase() === value.toLowerCase() : stored === value;
-  if (!same && el.type !== "range") {
+  const type = el.type;
+  let same = type === "color" ? stored.toLowerCase() === value.toLowerCase() : stored === value;
+  if (!same && value !== "" && stored !== "" && (type === "datetime-local" || type === "time")) {
+    const xhtml = "http://www.w3.org/1999/xhtml";
+    const doc = el.ownerDocument;
+    if ((el.namespaceURI === undefined || el.namespaceURI === xhtml) && doc && typeof doc.createElementNS === "function") {
+      try {
+        const probe = doc.createElementNS(xhtml, "input");
+        if (probe && typeof probe.type === "string" && typeof probe.value === "string") {
+          probe.type = type;
+          probe.value = value;
+          if (probe.type === type && probe.value !== "") {
+            same = stored === probe.value;
+          }
+        }
+      } catch {}
+    }
+  }
+  if (!same && type !== "range") {
     el.value = before;
     return { set: false, stored };
   }
