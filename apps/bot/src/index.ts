@@ -61,6 +61,10 @@ async function main(): Promise<void> {
   if (!shuttingDown) void repository.warm();
 }
 
+process.on("unhandledRejection", () => {
+  console.error("[bot] unhandled rejection");
+});
+
 main().catch(async (error) => {
   console.error(error);
   await shutdownTelemetry().catch(() => undefined);

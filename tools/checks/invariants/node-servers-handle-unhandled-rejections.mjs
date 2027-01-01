@@ -22,13 +22,13 @@ test("every Node HTTP server under apps/ registers an unhandledRejection guard (
 
   const candidates = files("apps", (path) => /\.[cm]?[jt]s$/.test(path) && !SKIP_PATH.test(path));
   const servers = candidates.filter((path) => isNodeHttpServer(readCode(path)));
-  for (const required of ["apps/site/server/server.mjs", "apps/dashboard/server.mjs", "apps/vault/src/server.ts"]) {
+  for (const required of ["apps/bot/src/index.ts", "apps/site/server/server.mjs", "apps/dashboard/server.mjs", "apps/vault/src/server.ts"]) {
     assert.ok(servers.includes(required), `expected server scan to include ${required}`);
   }
   const missing = servers.filter((path) => missingGuard(readCode(path)));
   assert.deepEqual(
     missing,
-    ["apps/bot/src/index.ts"],
-    'Node HTTP servers under apps/ must register process.on("unhandledRejection", ...) so unexpected async errors do not crash the process (remaining sibling: #20471)',
+    [],
+    'Node HTTP servers under apps/ must register process.on("unhandledRejection", ...) so unexpected async errors do not crash the process',
   );
 });
