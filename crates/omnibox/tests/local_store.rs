@@ -227,6 +227,96 @@ fn a_deleted_page_is_gone_from_memory_disk_and_the_next_launch() {
 }
 
 #[test]
+fn delete_host_refuses_non_host_inputs_without_erasing_history() {
+    let initial = [
+        page("https://example.com/one", "One", 3, 1, 0),
+        page("https://www.example.com/two", "Two", 2, 0, 1),
+        page("https://sub.example.com/sub", "Sub", 2, 0, 1),
+        page("https://other.example/keep", "Keep", 2, 0, 1),
+        page("https://[::1]/local", "Loopback6", 1, 0, 0),
+        page("https://127.0.0.1/local", "Loopback4", 1, 0, 0),
+        page("https://münchen.de/place", "Munich", 1, 0, 0),
+    ];
+    let (_folder, store) = with(&initial);
+    let before = everything(&store);
+    let ticket = store.sync_ticket();
+    for bad in [
+        "example.com/only-this-page",
+        "example.com/",
+        "example.com/.",
+        "example.com/a/..",
+        "example.com?q=1",
+        "example.com?",
+        "example.com#frag",
+        "example.com#",
+        "example.com:8080",
+        "example.com:443",
+        "example.com:",
+        "example.com\\only-this-page",
+        "example.com\\@other.example",
+        "https://example.com",
+        "https://example.com/",
+        "//example.com",
+        "user@example.com",
+        "@example.com",
+        " example.com",
+        "example.com ",
+        "example.com\n",
+        "example.com\t",
+        "example.com\u{202e}",
+        "exa\u{200b}mple.com",
+        "\u{feff}example.com",
+        "exa\u{fe0f}mple.com",
+        "exa\u{034f}mple.com",
+        "exa\u{180b}mple.com",
+        "exa\u{e0100}mple.com",
+        "example.com..",
+        "example.com\u{3002}\u{3002}",
+        ".example.com",
+        "example..com",
+        "\u{3002}example.com",
+        "example\u{3002}\u{3002}com",
+        "example%2ecom",
+        "[::1]:8080",
+        "[::1]/only-this-page",
+        "",
+        ".",
+        "www.",
+    ] {
+        let result = store.delete_host(bad);
+        assert!(
+            matches!(result, Err(LocalStoreError::Refused("not a host name"))),
+            "{bad:?} -> {result:?}"
+        );
+        assert_eq!(everything(&store), before, "{bad:?}");
+    }
+    store
+        .record_history(ticket, &[])
+        .expect("refused delete_host does not invalidate sync tickets");
+
+    assert_eq!(found(&store, "example.com/one").len(), 1);
+    assert_eq!(found(&store, "www.example.com/two").len(), 1);
+    store.delete_host("WWW.Example.COM.").expect("domain host");
+    assert!(found(&store, "example.com/one").is_empty());
+    assert!(found(&store, "www.example.com/two").is_empty());
+    assert_eq!(found(&store, "sub.example.com").len(), 1);
+    assert_eq!(found(&store, "other.example").len(), 1);
+
+    assert_eq!(found(&store, "Loopback6").len(), 1);
+    store.delete_host("[::1]").expect("ipv6 host");
+    assert!(found(&store, "Loopback6").is_empty());
+
+    assert_eq!(found(&store, "Loopback4").len(), 1);
+    store.delete_host("127.0.0.1").expect("ipv4 host");
+    assert!(found(&store, "Loopback4").is_empty());
+
+    assert_eq!(found(&store, "Munich").len(), 1);
+    store.delete_host("münchen.de").expect("idn host");
+    assert!(found(&store, "Munich").is_empty());
+    assert_eq!(found(&store, "other.example").len(), 1);
+}
+
+#[test]
 fn a_bookmark_outlives_its_history_and_keeps_nothing_from_it() {
     let mut visited = page("https://a.example/", "Private page title", 7, 2, 0);
     visited.favicon_url = Some("https://a.example/visited.png".to_owned());

@@ -2,8 +2,10 @@ use super::page_use::{UNUSED_PAGE, USED_AS_BOOKMARK, page_score, recency, visit_
 use super::{Candidate, Descending, Query, best_by_key, strip_web_scheme};
 use super::{MAX_INDEXED_SHOWN, MAX_INDEXED_TITLE};
 use crate::Millis;
-use crate::safety::{LONGEST_QUERY, clamp_text, clean_label, is_clean_url};
+use crate::safety::{LONGEST_QUERY, clamp_text, clean_label, is_clean_url, is_invisible_format};
 use crate::url::{host_of, strip_trailing_path_slash};
+use icu_properties::CodePointSetData;
+use icu_properties::props::DefaultIgnorableCodePoint;
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{Connection, ErrorCode, Params, Row, ToSql, Transaction, params};
 use std::collections::BTreeMap;
@@ -98,6 +100,29 @@ fn cleaned(page: &LocalPage) -> Option<LocalPage> {
 
 fn site_of(url: &str) -> String {
     host_of(url).trim_end_matches('.').to_owned()
+}
+
+fn is_hidden_host_char(c: char) -> bool {
+    is_invisible_format(c) || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+}
+
+fn site_name(host: &str) -> Option<String> {
+    let clean = Some(host).filter(|host| {
+        host.len() <= MAX_INDEXED_SHOWN
+            && is_clean_url(host)
+            && !host.contains('%')
+            && !host.chars().any(is_hidden_host_char)
+    })?;
+    let parsed = url::Host::parse(clean).ok()?;
+    if let url::Host::Domain(domain) = &parsed {
+        let stripped = domain.strip_suffix('.').unwrap_or(domain);
+        if stripped.is_empty() || stripped.split('.').any(str::is_empty) {
+            return None;
+        }
+    }
+    let url = web_url(&format!("https://{parsed}/"))?;
+    let site = site_of(&url);
+    (!site.is_empty()).then_some(site)
 }
 
 struct Indexed {
@@ -213,9 +238,8 @@ impl LocalStore {
     }
 
     pub fn delete_host(&self, host: &str) -> Result<()> {
-        let url = web_url(&format!("https://{host}/"));
-        let url = url.ok_or(LocalStoreError::Refused("not a host name"))?;
-        self.forget("host = ?1", site_of(&url))
+        let site = site_name(host).ok_or(LocalStoreError::Refused("not a host name"))?;
+        self.forget("host = ?1", site)
     }
 
     pub fn delete_since(&self, from: Millis) -> Result<()> {
