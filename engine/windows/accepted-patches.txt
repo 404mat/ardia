@@ -156,6 +156,7 @@ chromium-page-storage-open-retry.patch
 chromium-blank-page-embedded-document.patch
 chromium-restored-form-state-until-restored.patch
 chromium-webrtc-audio-extension-renumber.patch
+chromium-back-to-opener-deferred-activation.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
 chromium-win-app-message-pump.patch

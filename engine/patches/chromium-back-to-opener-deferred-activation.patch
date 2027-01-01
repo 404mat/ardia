@@ -1,0 +1,221 @@
+--- a/chrome/browser/ui/tabs/back_to_opener/back_to_opener_controller.cc
++++ b/chrome/browser/ui/tabs/back_to_opener/back_to_opener_controller.cc
+@@ -4,13 +4,20 @@
+ 
+ #include "chrome/browser/ui/tabs/back_to_opener/back_to_opener_controller.h"
+ 
++#include <memory>
++#include <utility>
++
+ #include "base/check.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/favicon/favicon_utils.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "components/strings/grit/components_strings.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/favicon_status.h"
+@@ -120,6 +127,125 @@
+   MarkCloseCancelled();
+ }
+ 
++namespace {
++
++class PendingOpenerActivation : public TabStripModelObserver {
++ public:
++  PendingOpenerActivation(
++      TabStripModel* opener_strip,
++      base::WeakPtr<content::WebContents> opener_web_contents,
++      base::WeakPtr<BrowserWindowInterface> window_at_close,
++      bool had_window_at_close,
++      base::WeakPtr<content::WebContents> active_at_close,
++      bool had_active_at_close)
++      : opener_web_contents_(std::move(opener_web_contents)),
++        window_at_close_(std::move(window_at_close)),
++        had_window_at_close_(had_window_at_close),
++        active_at_close_(std::move(active_at_close)),
++        had_active_at_close_(had_active_at_close) {
++    opener_strip->AddObserver(this);
++  }
++
++  ~PendingOpenerActivation() override {
++    TabStripModelObserver::StopObservingAll(this);
++  }
++
++  void OnTabStripModelChanged(
++      TabStripModel* tab_strip_model,
++      const TabStripModelChange& change,
++      const TabStripSelectionChange& selection) override {
++    if (!selection.active_tab_changed()) {
++      return;
++    }
++    const bool matches_initial =
++        had_active_at_close_
++            ? (active_at_close_ &&
++               selection.new_contents == active_at_close_.get())
++            : selection.new_contents == nullptr;
++    if (!matches_initial) {
++      selection_changed_ = true;
++    }
++  }
++
++  void Run() {
++    TabStripModelObserver::StopObservingAll(this);
++    if (selection_changed_) {
++      return;
++    }
++
++    content::WebContents* opener = opener_web_contents_.get();
++    if (!opener || opener->IsBeingDestroyed()) {
++      return;
++    }
++
++    tabs::TabInterface* opener_tab =
++        tabs::TabInterface::MaybeGetFromContents(opener);
++    if (!opener_tab) {
++      return;
++    }
++
++    BrowserWindowInterface* opener_window =
++        opener_tab->GetBrowserWindowInterface();
++    if (!opener_window ||
++        (had_window_at_close_ &&
++         (!window_at_close_ || opener_window != window_at_close_.get()))) {
++      return;
++    }
++
++    TabStripModel* opener_strip = opener_window->GetTabStripModel();
++    if (!opener_strip || opener_strip->closing_all()) {
++      return;
++    }
++
++    int opener_index = opener_strip->GetIndexOfWebContents(opener);
++    if (opener_index == TabStripModel::kNoTab ||
++        !opener_strip->ContainsIndex(opener_index)) {
++      return;
++    }
++
++    content::WebContents* current_active = opener_strip->GetActiveWebContents();
++    const bool selection_unchanged =
++        had_active_at_close_
++            ? (active_at_close_ && current_active == active_at_close_.get())
++            : current_active == nullptr;
++    if (!selection_unchanged) {
++      return;
++    }
++
++    if (opener_strip->active_index() != opener_index) {
++      opener_strip->ActivateTabAt(opener_index);
++    }
++
++    if (!opener_web_contents_ || opener_web_contents_->IsBeingDestroyed()) {
++      return;
++    }
++    opener_tab =
++        tabs::TabInterface::MaybeGetFromContents(opener_web_contents_.get());
++    opener_window =
++        opener_tab ? opener_tab->GetBrowserWindowInterface() : nullptr;
++    if (!opener_window ||
++        (had_window_at_close_ &&
++         (!window_at_close_ || opener_window != window_at_close_.get()))) {
++      return;
++    }
++
++    ui::BaseWindow* window = opener_window->GetWindow();
++    if (window && !window->IsActive()) {
++      window->Activate();
++    }
++  }
++
++ private:
++  base::WeakPtr<content::WebContents> opener_web_contents_;
++  base::WeakPtr<BrowserWindowInterface> window_at_close_;
++  bool had_window_at_close_ = false;
++  base::WeakPtr<content::WebContents> active_at_close_;
++  bool had_active_at_close_ = false;
++  bool selection_changed_ = false;
++};
++
++}
++
+ void TabCloseObserver::WebContentsDestroyed() {
+   if (close_was_cancelled_) {
+     return;
+@@ -130,16 +256,11 @@
+   base::UmaHistogramLongTimes(
+       "Navigation.BackToOpener.DestinationTabCloseDuration", close_duration);
+ 
+-  // Activate the opener tab/window if it still exists.
+-  // Use WeakPtr to safely access the opener WebContents. If the opener was
+-  // closed before the destination tab finished closing (e.g., due to an
+-  // unload prompt), we won't activate it.
+   content::WebContents* opener_web_contents = opener_web_contents_.get();
+-  if (!opener_web_contents) {
+-    return;
+-  }
+-
+-  // Look up the opener's current location
++  if (!opener_web_contents || opener_web_contents->IsBeingDestroyed()) {
++    return;
++  }
++
+   tabs::TabInterface* opener_tab =
+       tabs::TabInterface::MaybeGetFromContents(opener_web_contents);
+   if (!opener_tab) {
+@@ -153,22 +274,35 @@
+   }
+ 
+   TabStripModel* opener_strip = opener_window->GetTabStripModel();
+-  if (!opener_strip) {
+-    return;
+-  }
+-
+-  // Activate opener tab/window now that the destination tab is closed.
++  if (!opener_strip || opener_strip->closing_all()) {
++    return;
++  }
++
+   int opener_index = opener_strip->GetIndexOfWebContents(opener_web_contents);
+-  if (opener_index != TabStripModel::kNoTab) {
+-    // Verify the index is still valid before activating.
+-    if (opener_strip->ContainsIndex(opener_index)) {
+-      opener_strip->ActivateTabAt(opener_index);
+-    }
+-    ui::BaseWindow* window = opener_window->GetWindow();
+-    if (window && !window->IsActive()) {
+-      window->Activate();
+-    }
+-  }
++  if (opener_index == TabStripModel::kNoTab ||
++      !opener_strip->ContainsIndex(opener_index)) {
++    return;
++  }
++
++  if (!base::SequencedTaskRunner::HasCurrentDefault()) {
++    return;
++  }
++
++  base::WeakPtr<BrowserWindowInterface> window_at_close =
++      opener_window->GetWeakPtr();
++  const bool had_window_at_close = static_cast<bool>(window_at_close);
++  content::WebContents* active_web_contents =
++      opener_strip->GetActiveWebContents();
++  base::WeakPtr<content::WebContents> active_at_close =
++      active_web_contents ? active_web_contents->GetWeakPtr() : nullptr;
++  const bool had_active_at_close = active_web_contents != nullptr;
++
++  auto pending = std::make_unique<PendingOpenerActivation>(
++      opener_strip, std::move(opener_web_contents_), std::move(window_at_close),
++      had_window_at_close, std::move(active_at_close), had_active_at_close);
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&PendingOpenerActivation::Run, std::move(pending)));
+ }
+ 
+ void TabCloseObserver::MarkCloseCancelled() {

@@ -13,6 +13,7 @@
     "chromium-ardia-linux-layer.patch": {"class": "permanent-core", "area": "layer", "why": "Links Ardia's Linux layer; its app start half goes in phase 4"},
     "chromium-auto-pip-global-switch.patch": {"class": "permanent-core", "area": "picture-in-picture", "why": "The global switch wins over site settings"},
     "chromium-autofill-address-bubble-window.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Address bubbles look up their handler on the wrong window"},
+    "chromium-back-to-opener-deferred-activation.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Activating the opener synchronously in TabCloseObserver::WebContentsDestroyed re-enters TabStripModel"},
     "chromium-background-instance-no-default-handlers.patch": {"class": "permanent-core", "area": "data-safety", "why": "Hidden test instances never change system defaults"},
     "chromium-blank-page-embedded-document.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "A blank page with an embedded document stops the browser"},
     "chromium-blink-memory-monitor-off.patch": {"class": "permanent-core", "area": "performance", "why": "Idle renderer wakeups"},
