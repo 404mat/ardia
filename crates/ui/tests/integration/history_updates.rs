@@ -34,6 +34,10 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
+pub(crate) fn allocated_bytes() -> usize {
+    ALLOCATED.get()
+}
+
 const NOW: i64 = 1_795_000_000_000;
 const PAGES: usize = 20_000;
 const MOST_BYTES: usize = 16 * 1024;

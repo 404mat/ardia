@@ -387,6 +387,10 @@ impl<'a> DownloadRows<'a> {
         self.0.iter().map(Arc::as_ref as _)
     }
 
+    pub fn shared(self) -> std::slice::Iter<'a, Arc<Download>> {
+        self.0.iter()
+    }
+
     pub fn len(self) -> usize {
         self.0.len()
     }
@@ -554,7 +558,11 @@ impl DownloadList {
     }
 
     pub fn get(&self, id: &str) -> Option<&Download> {
-        self.items.iter().find(|d| d.id == id).map(Arc::as_ref)
+        self.get_shared(id).map(Arc::as_ref)
+    }
+
+    pub fn get_shared(&self, id: &str) -> Option<&Arc<Download>> {
+        self.items.iter().find(|d| d.id == id)
     }
 
     pub fn upsert(&mut self, download: Download) {
@@ -1092,6 +1100,34 @@ mod tests {
             !legacy.adopts_from_engine(&engine_row(G1, DEFAULT, 8)),
             "nor an ended one"
         );
+    }
+
+    #[test]
+    fn shared_rows_keep_the_same_arc_for_unchanged_downloads() {
+        let mut list = DownloadList::default();
+        let row = |id: &str, state, start_time: f64, received: f64| {
+            let mut d: Download = serde_json::from_value(real_row()).unwrap();
+            d.id = DownloadId::new(id);
+            d.state = state;
+            d.start_time = Some(start_time);
+            d.received = received;
+            d
+        };
+        list.upsert(row("old", DownloadState::Finished, 1_000.0, 10.0));
+        list.upsert(row("active", DownloadState::Downloading, 2_000.0, 1.0));
+        list.upsert(row("new", DownloadState::Finished, 3_000.0, 10.0));
+        let new_before = Arc::clone(list.get_shared("new").unwrap());
+        let active_before = Arc::clone(list.get_shared("active").unwrap());
+        let old_before = Arc::clone(list.get_shared("old").unwrap());
+        list.upsert(row("active", DownloadState::Downloading, 2_000.0, 2.0));
+        let shared: Vec<&Arc<Download>> = list.items().shared().collect();
+        assert_eq!(shared.len(), 3);
+        assert!(Arc::ptr_eq(shared[0], &new_before));
+        assert!(Arc::ptr_eq(list.get_shared("new").unwrap(), &new_before));
+        assert!(!Arc::ptr_eq(shared[1], &active_before));
+        assert!(Arc::ptr_eq(shared[2], &old_before));
+        assert!(Arc::ptr_eq(list.get_shared("old").unwrap(), &old_before));
+        assert_eq!(list.get_shared("active").unwrap().received, 2.0);
     }
 }
 

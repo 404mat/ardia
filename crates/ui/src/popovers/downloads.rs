@@ -243,7 +243,7 @@ pub(crate) enum FileDrag {
     LeavesSidebarAlone,
 }
 
-fn row(c: &Chrome, download: &Download, drag: FileDrag) -> AnyElement {
+fn row(c: &Chrome, download: &Arc<Download>, drag: FileDrag) -> AnyElement {
     let p = c.p;
     let id = download.id.to_string();
     let exists = file_exists(download);
@@ -294,7 +294,7 @@ fn row(c: &Chrome, download: &Download, drag: FileDrag) -> AnyElement {
         .on_mouse_down(gpui::MouseButton::Right, {
             let emit = c.emit.clone();
             let id = id.clone();
-            let pressed = download.clone();
+            let pressed = Arc::clone(download);
             move |event, window, cx| {
                 cx.stop_propagation();
                 let (emit, id, at) = (emit.clone(), id.clone(), event.position);

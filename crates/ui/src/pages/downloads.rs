@@ -88,7 +88,7 @@ fn window_scope(state: &BrowserState, window: &WindowId) -> Option<WindowScope> 
 #[derive(Clone)]
 pub struct ShownDownloads {
     pub held: bool,
-    pub items: Rc<[Download]>,
+    pub items: Rc<[Arc<Download>]>,
     pub keys: Rc<[SharedString]>,
     pub revision: u64,
 }
@@ -113,11 +113,11 @@ pub fn shown_downloads(state: &BrowserState, window: &WindowId) -> ShownDownload
         {
             return memo.shown.clone();
         }
-        let items: Rc<[Download]> = if scope.is_some() {
+        let items: Rc<[Arc<Download>]> = if scope.is_some() {
             state
                 .downloads
                 .items()
-                .iter()
+                .shared()
                 .filter(|download| download_visible_in(state, download, window))
                 .cloned()
                 .collect()
@@ -129,7 +129,7 @@ pub fn shown_downloads(state: &BrowserState, window: &WindowId) -> ShownDownload
             .map(|download| SharedString::from(download.id.to_string()))
             .collect();
         let shown = ShownDownloads {
-            held: items.iter().any(awaits_keep),
+            held: items.iter().any(|download| awaits_keep(download)),
             items,
             keys,
             revision: virtual_list::next_revision(),
@@ -162,7 +162,7 @@ pub use super::download_files::{
 };
 use super::download_files::{known_file, recheck_when_finished_changed};
 
-pub fn newest_draggable_download(state: &BrowserState, window: &WindowId) -> Option<Download> {
+pub fn newest_draggable_download(state: &BrowserState, window: &WindowId) -> Option<Arc<Download>> {
     shown_downloads(state, window)
         .items
         .first()
@@ -536,7 +536,7 @@ impl RenderOnce for DownloadsPage {
     }
 }
 
-fn download_card(ctx: &Ctx, download: &Download, index: usize) -> AnyElement {
+fn download_card(ctx: &Ctx, download: &Arc<Download>, index: usize) -> AnyElement {
     let p = ctx.p;
     let exists = file_exists(download);
     let done = download.state == DownloadState::Finished && exists;
@@ -570,7 +570,7 @@ fn download_card(ctx: &Ctx, download: &Download, index: usize) -> AnyElement {
         },
         CARD_ICON,
     );
-    let menu_download = download.clone();
+    let menu_download = Arc::clone(download);
     let menu = ctx.clone();
     let mut buttons: Vec<AnyElement> = Vec::new();
     if blocked {
@@ -793,13 +793,13 @@ fn open_download_menu(ctx: &Ctx, download: &Download, at: Point<Pixels>, cx: &mu
                 && super::InternalPage::of(&tab.url)
                     .is_some_and(|page| page.kind() == super::PageKind::Downloads)
         });
-        if still_here && let Some(shown) = state.downloads.get(id.as_str()) {
+        if still_here && let Some(shown) = state.downloads.get_shared(id.as_str()) {
             show_download_menu(&ctx, shown, at, cx)
         }
     });
 }
 
-fn show_download_menu(ctx: &Ctx, download: &Download, at: Point<Pixels>, cx: &mut App) {
+fn show_download_menu(ctx: &Ctx, download: &Arc<Download>, at: Point<Pixels>, cx: &mut App) {
     let items = download_menu(
         download,
         file_exists(download),
@@ -807,7 +807,7 @@ fn show_download_menu(ctx: &Ctx, download: &Download, at: Point<Pixels>, cx: &mu
     );
     if let Some(answer) = ctx.host.show_menu(items) {
         let run = ctx.clone();
-        let chosen = download.clone();
+        let chosen = Arc::clone(download);
         let consent = telemetry::counts::consent_in_scope();
         cx.spawn(async move |cx: &mut gpui::AsyncApp| {
             if let Ok(Some(choice)) = answer.await
@@ -828,7 +828,7 @@ fn show_download_menu(ctx: &Ctx, download: &Download, at: Point<Pixels>, cx: &mu
     });
 }
 
-fn download_menu_popover(ctx: &Ctx, download: &Download, at: Point<Pixels>) -> AnyElement {
+fn download_menu_popover(ctx: &Ctx, download: &Arc<Download>, at: Point<Pixels>) -> AnyElement {
     let p = ctx.p;
     let exists = file_exists(download);
     let mut rows: Vec<AnyElement> = Vec::new();
@@ -846,7 +846,7 @@ fn download_menu_popover(ctx: &Ctx, download: &Download, at: Point<Pixels>) -> A
             continue;
         };
         let run = ctx.clone();
-        let shown = download.clone();
+        let shown = Arc::clone(download);
         let glyph = match item {
             DownloadMenuItem::WhenDone => None,
             DownloadMenuItem::Keep => Some(Icon::Check),
