@@ -133,6 +133,11 @@ Desktop persistence lives in `crates/state` (with schema-versioned JSON document
 - **Shell scripts that run on a Mac** get bash 3.2. There, replacing or cutting text of any length with `${text//a/b}`,
   `${text#./}` or `${text%%;*}` takes far longer as the text grows: 109 seconds for a 13,656 character command (#18750). Use
   `tr` or `awk` for text without a known small size. Matching it with `=~` or `==` is fast.
+- **Node code starts `pwsh` through `scripts/lib/pwsh.mjs`** (`pwshOutput`, `runPwsh`, `spawnPwsh`), which
+  `tools/checks/invariants/tests-start-pwsh-through-the-helper.mjs` checks. Every `pwsh` of a user reads and rewrites one
+  startup profile without a lock, and off Windows a start that reads a torn one crashes (#20370, dotnet/runtime#121977).
+  The helper sets `DOTNET_MultiCoreJitMinNumCpus=FFFF`, which turns that profile off for the process and its children.
+  A cache folder for each call would still be shared by the children. Drop the setting once PowerShell ships a .NET with the fix.
 
 ## Names
 

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { SCENARIOS, UsageError, buildSessionSeed, checkAppPath } from "./film-flow-lib.mjs";
+import { noPwsh, spawnPwsh } from "../../lib/pwsh.mjs";
 import { FILMING, checkPublishedSum, filmsMainWindow, onHostedRunner, prepareData, realSteps, windowOnDesktop, windowsDeps } from "./film-flow-windows.mjs";
 
 const recorder = readFileSync(new URL("../film-windows.ps1", import.meta.url), "utf8");
@@ -73,7 +73,7 @@ test("only a swipe is refused, because Windows has none to film", () => {
   assert.deepEqual(refused, ["profile-switch", "swipe-history"]);
 });
 
-test("the recorder refuses a data folder that could be a real profile, and sharing that could leave the machine", { skip: spawnSync("pwsh", ["-v"]).error && "needs pwsh" }, async (t) => {
+test("the recorder refuses a data folder that could be a real profile, and sharing that could leave the machine", { skip: noPwsh }, async (t) => {
   const [root, other] = [scratch(t), scratch(t)];
   const [temp, app] = [join(root, "temp"), join(root, "app")];
   const made = (path) => (mkdirSync(path, { recursive: true }), path);
@@ -83,7 +83,7 @@ test("the recorder refuses a data folder that could be a real profile, and shari
   writeFileSync(join(root, "steps.txt"), 'setting appearance "light"\n');
   const refusal = (data, endpoint = "", runnerTemp = temp) => {
     const args = ["-NoProfile", "-File", fileURLToPath(new URL("../film-windows.ps1", import.meta.url)), "-App", app, "-Plan", join(root, "plan.json"), "-Scenario", join(root, "steps.txt"), "-Side", "before", "-Out", join(root, "out"), "-Data", data];
-    const child = spawn("pwsh", args, { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: own, TMP: own, TEMP: own, RUNNER_TEMP: runnerTemp, ARDIA_TEST_TELEMETRY_ENDPOINT: endpoint } });
+    const child = spawnPwsh(args, { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: own, TMP: own, TEMP: own, RUNNER_TEMP: runnerTemp, ARDIA_TEST_TELEMETRY_ENDPOINT: endpoint } });
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
     return new Promise((resolve, reject) => child.once("error", reject).once("close", (status) => {

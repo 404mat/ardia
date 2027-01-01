@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { connectControlSocket } from "../dev/agent/film-flow-lib.mjs";
 import { waitStarted } from "../dev/verify-packaged-features.mjs";
 import { START_LIMIT_MS, waitForStart } from "./control-start.mjs";
+import { noPwsh, pwshOutput } from "./pwsh.mjs";
 
 const NOT_IN_TIME = Object.assign(new Error("control method hello failed: failed - Ardia didn't answer in time; the request may still run."), { code: "failed" });
 const HELLO = { app: "Ardia", version: "0.2.53" };
@@ -130,10 +130,7 @@ test("every Windows script waits for the first frame before it opens a tab", () 
   assert.deepEqual(early, ["dev/film-windows.ps1"], "only film-windows.ps1 may still open a tab without waiting; once it waits, drop it from this list");
 });
 
-test("the Windows first-frame wait bounds every query and rejects late frames", (t) => {
+test("the Windows first-frame wait bounds every query and rejects late frames", { skip: noPwsh }, () => {
   const script = fileURLToPath(new URL("../build/windows/first-frame.test.ps1", import.meta.url));
-  const result = spawnSync("pwsh", ["-NoProfile", "-File", script], { encoding: "utf8", timeout: 15_000 });
-  if (result.error?.code === "ENOENT") return t.skip("needs pwsh");
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stderr);
+  pwshOutput(["-NoProfile", "-File", script], { timeout: 15_000 });
 });

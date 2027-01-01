@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { isAlive } from "../lib/pid.mjs";
+import { noPwsh, runPwsh } from "../lib/pwsh.mjs";
 import { STUCK } from "../lib/stuck.mjs";
 import { workflows } from "./workflows.mjs";
 
@@ -14,7 +14,7 @@ const fetchStep = packaging.steps.find(({ run }) => run?.includes("fetch-engine.
 const packageStep = packaging.steps.find(({ name }) => name === "Assemble and create installers");
 const RUNNER = "scripts/build/windows/side-by-side.ps1";
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const pwsh = { skip: spawnSync("pwsh", ["-v"]).error && "needs pwsh" };
+const pwsh = { skip: noPwsh };
 
 const meet = (name) => `
 Set-Content "${name}-$Cpu.here" ""
@@ -59,8 +59,8 @@ function runStep(t, step, broken = {}) {
   }
   write("version.env", "ARDIA_VERSION=1.0.0\nARDIA_BUILD=42\n");
   write("step.ps1", `$ErrorActionPreference = 'stop'\n${step.run}\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $LASTEXITCODE }\n`);
-  const result = spawnSync("pwsh", ["-NoProfile", "-Command", ". ./step.ps1"], {
-    cwd: dir, encoding: "utf8", timeout: STUCK, env: { ...process.env, VERSION: "1.0.0", UBO: "ubo dir", GH_TOKEN: "token" },
+  const result = runPwsh(["-NoProfile", "-Command", ". ./step.ps1"], {
+    cwd: dir, timeout: STUCK, env: { ...process.env, VERSION: "1.0.0", UBO: "ubo dir", GH_TOKEN: "token" },
   });
   return { ...result, dir, output: result.stdout + result.stderr };
 }

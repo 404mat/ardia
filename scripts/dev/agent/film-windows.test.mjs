@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { noPwsh, pwshOutput, runPwsh } from "../../lib/pwsh.mjs";
 import "../../lib/scratch-git.mjs";
 
 const script = fileURLToPath(new URL("./film-windows", import.meta.url));
@@ -30,7 +31,6 @@ const scratch = (t) => {
 };
 const TRUSTED = "trusted engine-dev-win-x64 extension.tar.gz film-windows/long/ second-display.ps1";
 const windows = process.platform === "win32";
-const noPwsh = spawnSync("pwsh", ["-v"]).error && "needs pwsh";
 const MANIFEST = JSON.stringify({ manifest_version: 3, name: "Probe", version: "1.0" });
 const parse = (scenario) => {
   const code = `
@@ -193,15 +193,14 @@ test("the workflow stops a normal film after 25 minutes and a long one soon afte
   const dir = scratch(t);
   mkdirSync(join(dir, "film-windows"));
   writeFileSync(join(dir, "cases.json"), JSON.stringify(cases.map(([ref, plan]) => ({ ref, plan: JSON.stringify(plan) }))));
-  const done = spawnSync("pwsh", ["-NoProfile", "-Command", `
+  const said = pwshOutput(["-NoProfile", "-Command", `
 $ErrorActionPreference = "Stop"
 foreach ($case in Get-Content -Raw cases.json | ConvertFrom-Json) {
   Set-Content film-windows/plan.json $case.plan; Set-Content output "" -NoNewline
   $env:GITHUB_REF_NAME = $case.ref; $env:GITHUB_OUTPUT = "output"
   try { & { ${step} }; Write-Output ((Get-Content output) -join " ") } catch { Write-Output "refused" }
-}`], { cwd: dir, encoding: "utf8" });
-  assert.equal(done.status, 0, done.stderr);
-  assert.deepEqual(done.stdout.trim().split(/\r?\n/).map((said, at) => [...cases[at].slice(0, 2), said]), cases);
+}`], { cwd: dir });
+  assert.deepEqual(said.trim().split(/\r?\n/).map((line, at) => [...cases[at].slice(0, 2), line]), cases);
 });
 
 test("the film workflow's job and film step have those limits, whatever branch starts it", () => {
@@ -211,7 +210,7 @@ test("the film workflow's job and film step have those limits, whatever branch s
 
 const waiting = (seconds, { cut = true, closesAfter = 1e9 } = {}) => {
   const made = driver.slice(driver.indexOf("function Wait-Step"), driver.indexOf("$recorder = $null\n$parts"));
-  const done = spawnSync("pwsh", ["-NoProfile", "-Command", `
+  const said = pwshOutput(["-NoProfile", "-Command", `
 $ErrorActionPreference = "Stop"
 $CutLongWaits = $${cut}; $script:now = [datetime]"2026-01-01"; $first = $script:now; $script:filmed = 0; $script:filming = $true
 $script:proc = [pscustomobject]@{ HasExited = $false }
@@ -224,9 +223,8 @@ function Start-Recorder { $script:filming = $true; Rest 1500 }
 ${made}
 try { Wait-Step ${seconds} } catch { Write-Output "threw: $_" }
 Write-Output "took $([int]($script:now - $first).TotalSeconds) filmed $($script:filmed) ms, filming $($script:filming)"
-`], { encoding: "utf8" });
-  assert.equal(done.status, 0, done.stderr);
-  return done.stdout.trim().split(/\r?\n/);
+`]);
+  return said.trim().split(/\r?\n/);
 };
 
 test("a long wait takes its full time, shows only its ends, and stops when Ardia closes", { skip: noPwsh }, () => {
@@ -304,7 +302,7 @@ test("a second display is added before the driver measures the screen, and never
 
 test("the script for a second display stops at once anywhere else", { skip: noPwsh }, (t) => {
   for (const place of ["", "self-hosted"]) {
-    const done = spawnSync("pwsh", ["-NoProfile", "-File", secondDisplay], { encoding: "utf8", env: { ...process.env, RUNNER_ENVIRONMENT: place, RUNNER_TEMP: scratch(t) } });
+    const done = runPwsh(["-NoProfile", "-File", secondDisplay], { env: { ...process.env, RUNNER_ENVIRONMENT: place, RUNNER_TEMP: scratch(t) } });
     assert.notEqual(done.status, 0);
     assert.match(done.stderr, /only runs on GitHub's own/, place);
   }
@@ -464,11 +462,10 @@ test("the film starts only after the running Ardia showed the engine and the ext
   assert.match(workflow, /windows-script\.ps1 assemble\) -Engine \$engine /);
 });
 
-test("the driver works out an extension's id from its key as Chromium does", { skip: spawnSync("pwsh", ["-v"]).error && "needs pwsh" }, () => {
+test("the driver works out an extension's id from its key as Chromium does", { skip: noPwsh }, () => {
   const settings = fileURLToPath(new URL("../../../crates/app/resources/extensions/ublock-lite-settings", import.meta.url));
   const made = driver.slice(driver.indexOf("function Get-UnpackedId"), driver.indexOf("function Confirm-Extension"));
-  const done = spawnSync("pwsh", ["-NoProfile", "-Command", `${made}; Get-UnpackedId '${settings}'`], { encoding: "utf8" });
-  assert.equal(done.stdout.trim(), "bnjeokpoejhioagiokhkhmdogkhbnbki", done.stderr);
+  assert.equal(pwshOutput(["-NoProfile", "-Command", `${made}; Get-UnpackedId '${settings}'`]).trim(), "bnjeokpoejhioagiokhkhmdogkhbnbki");
 });
 
 test("a Windows film gets the pinned ffmpeg, checked, or the same version from Chocolatey, and stops with any other", { skip: windows && "drives bash stubs" }, (t) => {
@@ -665,8 +662,7 @@ test("the driver writes the whole scene, and a setting step wins over the scene'
   writeFileSync(file, JSON.stringify({ ...scene, settings: { ...scene.settings, peekModifier: "alt" } }));
   const body = driver.slice(driver.indexOf("$settings = @{"), driver.indexOf("if (-not (Test-Path -LiteralPath $sessionFile))"));
   const made = `$Session = '${file}'; $screen = @{ Width = 1024; Height = 768 }; $strip = 64; $steps = @(, @("setting", 'peekModifier "shift"')); ${body}; $seed | ConvertTo-Json -Depth 20 -Compress`;
-  const done = spawnSync("pwsh", ["-NoProfile", "-Command", made], { encoding: "utf8" });
-  const { settings, ...seed } = JSON.parse(done.stdout);
+  const { settings, ...seed } = JSON.parse(pwshOutput(["-NoProfile", "-Command", made]));
   for (const [key, value] of Object.entries({ ...scene, windows })) if (key !== "settings") assert.deepEqual(seed[key], value, key);
   assert.deepEqual([settings.peekModifier, settings.shareTabsAcrossWindows, settings.cliControl], ["shift", true, true]);
 });
