@@ -19,6 +19,21 @@ test("origins parse scheme, host and port and refuse non-web schemes", () => {
   }
 });
 
+test("origins parse bracketed IPv6 literals, end at backslashes and reject malformed brackets", () => {
+  assert.deepEqual(parseOrigin("http://[::1]:3000"), { scheme: "http", host: "[::1]", port: 3000, origin: "http://[::1]:3000" });
+  assert.deepEqual(parseOrigin("https://[2001:DB8::1]/login"), { scheme: "https", host: "[2001:db8::1]", port: 443, origin: "https://[2001:db8::1]" });
+  assert.deepEqual(parseOrigin("http://user:pass@[::1]:8080/a"), { scheme: "http", host: "[::1]", port: 8080, origin: "http://[::1]:8080" });
+  assert.deepEqual(parseOrigin("https://[::ffff:192.0.2.1]:8443/path"), { scheme: "https", host: "[::ffff:192.0.2.1]", port: 8443, origin: "https://[::ffff:192.0.2.1]:8443" });
+  assert.deepEqual(parseOrigin("https://example.com\\login"), { scheme: "https", host: "example.com", port: 443, origin: "https://example.com" });
+  assert.deepEqual(parseOrigin("https://[::1]\\login"), { scheme: "https", host: "[::1]", port: 443, origin: "https://[::1]" });
+  assert.deepEqual(parseOrigin("http://[::1]:3000\\login"), { scheme: "http", host: "[::1]", port: 3000, origin: "http://[::1]:3000" });
+  assert.deepEqual(parseOrigin("https://evil.example\\@good.example/x"), { scheme: "https", host: "evil.example", port: 443, origin: "https://evil.example" });
+  for (const bad of ["http://[::1", "http://[::1]evil.com", "https://[::1\\@good.example/", "http://[]/login", "http://[dead]/login", "http://[:]/login"]) {
+    assert.equal(parseOrigin(bad), null, bad);
+  }
+  assert.equal(matchTier("http://[::1]:3000", "http://[::1]:3000/login"), "exact");
+});
+
 test("origin mode fills the exact site, its www twin and an http-to-https upgrade only", () => {
   assert.equal(matchTier("https://github.com", "https://github.com/login"), "exact");
   assert.equal(matchTier("https://www.github.com", "https://github.com"), "host");
