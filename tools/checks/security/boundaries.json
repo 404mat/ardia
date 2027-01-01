@@ -31,6 +31,7 @@
     "snapshot-files": "the tab snapshot files in Ardia's own data folder, read back at launch, which a crash, a full disk or another program could have cut short or changed",
     "search-engine": "the reply body of the chosen search engine's suggestion endpoint, fetched by the app's URLSession",
     "engine-process": "the separate Chromium engine process the shell starts, which a compromised or crashing engine could make send anything",
+    "feedback-report": "a problem report sent to the feedback service for public issue creation",
     "telemetry-upload": "any client on the internet posting to the telemetry endpoint with the app's public ingest key, which can name any event, field, value, version or system"
   },
   "customEvents": {
@@ -121,6 +122,18 @@
         "crates/ui/src/press_telemetry/dead_click.rs#private_windows_report_as_private_and_missing_windows_stay_quiet",
         "crates/ui/src/press_telemetry/dead_click.rs#real_clicks_wait_for_delayed_effects_recheck_consent_and_limit_reports",
         "scripts/perf/fps-drops.test.mjs#untrusted labels, misleading numeric strings and terminal escapes cannot reach the reporter"
+      ],
+      "detected": false
+    },
+    {
+      "id": "feedback-report:public-home-paths",
+      "source": "feedback-report",
+      "guard": "The feedback service replaces POSIX and Windows home directory names (drive-qualified, escaped, verbatim, UNC, and file://) in report titles and descriptions before filing a public issue.",
+      "checks": [
+        "apps/site/server/lib/service.mjs#scrubForIssue(report.description)",
+        "apps/site/server/lib/service.mjs#scrubForIssue(report.title)",
+        "apps/site/server/lib/scrub.mjs#redactWindowsHomePaths",
+        "apps/site/server/test/unit.test.mjs#scrubText removes Windows home names"
       ],
       "detected": false
     },
