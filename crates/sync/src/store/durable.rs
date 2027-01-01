@@ -167,7 +167,7 @@ fn read_open(file: std::fs::File, declared: u64, cap: u64, path: &Path) -> io::R
         ));
     }
     let mut bytes = Vec::with_capacity(declared as usize);
-    file.take(cap + 1).read_to_end(&mut bytes)?;
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > cap {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
@@ -428,6 +428,26 @@ mod tests {
         let read = read_open(file, declared, 16, &path);
         assert!(read.as_ref().is_err_and(too_large), "{read:?}");
         assert_eq!(read_capped(&path, 1024).unwrap().unwrap().len(), 105);
+    }
+
+    #[test]
+    fn a_read_with_max_u64_cap_reads_the_file_without_overflowing() {
+        let at = tempfile::tempdir().unwrap();
+        let path = at.path().join("sync-state.nns");
+        std::fs::write(&path, b"sync-payload").unwrap();
+        assert_eq!(
+            read_capped(&path, u64::MAX).unwrap().as_deref(),
+            Some(b"sync-payload".as_slice())
+        );
+        assert_eq!(
+            read_regular_capped(&path, u64::MAX).unwrap().as_deref(),
+            Some(b"sync-payload".as_slice())
+        );
+        assert_eq!(
+            read_capped(&path, 12).unwrap().as_deref(),
+            Some(b"sync-payload".as_slice())
+        );
+        assert!(read_capped(&path, 11).as_ref().is_err_and(too_large));
     }
 
     #[cfg(unix)]
