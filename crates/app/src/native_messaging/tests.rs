@@ -534,6 +534,67 @@ fn adguard_host_is_registered_when_installed_with_its_expected_origins() {
 }
 
 #[test]
+fn strongbox_host_is_registered_when_installed_with_its_expected_origin() {
+    let hosts = known_hosts();
+    let strongbox = hosts
+        .iter()
+        .find(|host| host.name == "com.markmcguill.strongbox")
+        .expect("Strongbox host in known_hosts");
+    assert_eq!(
+        strongbox.description,
+        "Strongbox Browser AutoFill Extension"
+    );
+    assert_eq!(
+        strongbox.path,
+        "/Applications/Strongbox.app/Contents/MacOS/afproxy"
+    );
+    assert_eq!(
+        strongbox.origins,
+        vec!["chrome-extension://mnilpkfepdibngheginihjpknnopchbn/"]
+    );
+
+    let mut s = scratch();
+    let rel = strongbox
+        .path
+        .strip_prefix("/Applications/")
+        .expect("under /Applications");
+    let mut local_strongbox = strongbox.clone();
+    local_strongbox.path = s.apps.join(rel).to_string_lossy().into_owned();
+    install(&local_strongbox.path, 0o755);
+    s.places.known = vec![local_strongbox.clone()];
+    s.places.system_registered.clear();
+
+    let probe = sync_hosts(&s.data, &s.places);
+    assert_eq!(
+        probe,
+        Probe {
+            found: 1,
+            registered: 1,
+            ..Probe::default()
+        }
+    );
+    assert_eq!(
+        manifest(&s, "com.markmcguill.strongbox"),
+        Some(built_in_manifest(&local_strongbox))
+    );
+
+    std::fs::set_permissions(
+        &local_strongbox.path,
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .expect("non-exec");
+    let probe = sync_hosts(&s.data, &s.places);
+    assert_eq!(
+        probe,
+        Probe {
+            unusable: 1,
+            ..Probe::default()
+        }
+    );
+    assert_eq!(manifest(&s, "com.markmcguill.strongbox"), None);
+}
+
+#[test]
 fn known_hosts_are_well_formed_and_cover_every_expected_host() {
     let hosts = known_hosts();
     let names: Vec<&str> = hosts.iter().map(|host| host.name.as_str()).collect();
@@ -545,6 +606,7 @@ fn known_hosts_are_well_formed_and_cover_every_expected_host() {
             "org.keepassxc.keepassxc_browser",
             "me.proton.pass.nm",
             "com.adguard.browser_extension_host.nm",
+            "com.markmcguill.strongbox",
         ]
     );
     assert_eq!(SYSTEM_REGISTERED, &["com.apple.passwordmanager"]);

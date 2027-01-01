@@ -87,6 +87,12 @@ pub fn known_hosts() -> Vec<KnownHost> {
                 "calilkfbhgibagenlbchfbiafnacldki",
             ],
         ),
+        known(
+            "com.markmcguill.strongbox",
+            "Strongbox Browser AutoFill Extension",
+            "/Applications/Strongbox.app/Contents/MacOS/afproxy",
+            &["mnilpkfepdibngheginihjpknnopchbn"],
+        ),
     ]
 }
 
