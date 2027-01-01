@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    Bounds, Context, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, Render,
-    Styled, TestAppContext, VisualTestContext, Window, px, size,
+    AnyWindowHandle, Bounds, Context, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, px, size,
 };
 use state::model::TabLayout;
 use state::platform::Platform;
@@ -15,12 +15,13 @@ use state::{Action, BrowserState};
 use theme::ProfileColor;
 
 use super::support::{Browser, DrawnPlatform, OpenWindow, bounds, settings_window};
+use crate::host_data::ImportBrowser;
 use crate::look::{Look, Palette};
 use crate::mock::MockUiHost;
 use crate::primitives::controls::{PushButton, RovingRadios};
 use crate::settings::panes::text_value;
 use crate::settings::rows;
-use crate::{UiHost, bind_global_keybindings};
+use crate::{UiHost, bind_global_keybindings, open_import_window};
 
 const TAB_LIMIT: usize = 80;
 
@@ -246,6 +247,71 @@ fn container_colors_follow_the_arrow_keys(cx: &mut TestAppContext) {
         start,
         &mut picked.clone(),
     );
+}
+
+#[gpui::test]
+fn import_sources_follow_the_arrow_keys(cx: &mut TestAppContext) {
+    cx.update(bind_global_keybindings);
+    let host = host();
+    let browsers = ["chrome", "arc", "zen"].map(|id| ImportBrowser {
+        id: id.into(),
+        name: id.to_uppercase(),
+        kinds: vec!["bookmarks".into()],
+        ..Default::default()
+    });
+    host.set_import_browsers(Some(browsers.to_vec()));
+    let shared: Arc<dyn UiHost> = host;
+    let window: AnyWindowHandle = cx
+        .update(|cx| open_import_window(shared, cx))
+        .expect("import opens");
+    let handle = window
+        .downcast::<crate::import::ImportWindowView>()
+        .expect("an import window");
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.run_until_parked();
+    walks(
+        &mut v,
+        "import-source:",
+        &["chrome", "arc", "zen"],
+        0,
+        &mut |v| {
+            handle
+                .update(v, |view, _, _| view.chosen().map(|found| found.id.clone()))
+                .expect("import is open")
+                .expect("a source")
+        },
+    );
+}
+
+#[gpui::test]
+fn tab_goes_on_after_an_import_step_replaces_the_focused_button(cx: &mut TestAppContext) {
+    cx.update(bind_global_keybindings);
+    let host = host();
+    host.set_import_browsers(Some(vec![ImportBrowser {
+        id: "safari".into(),
+        name: "Safari".into(),
+        kinds: vec!["bookmarks".into()],
+        ..Default::default()
+    }]));
+    let shared: Arc<dyn UiHost> = host;
+    let window = cx
+        .update(|cx| open_import_window(shared, cx))
+        .expect("import opens");
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.run_until_parked();
+    tab_to(&mut v, "tab", "import-start");
+    for (key, next) in [("enter", "import-back"), ("space", "import-start")] {
+        let keystroke = Keystroke::parse(key).expect("a key");
+        v.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        v.simulate_event(KeyUpEvent { keystroke });
+        v.run_until_parked();
+        assert!(ring(&mut v).is_none(), "{key} leaves the old step");
+        tab_to(&mut v, "tab", next);
+    }
 }
 
 #[gpui::test]

@@ -19,5 +19,7 @@ impl ImportWindowView {
             view.sync(Topics::SETTINGS, window, cx)
         })
         .detach();
+        cx.on_focus_lost(window, |view, window, cx| window.focus(&view.focus, cx))
+            .detach();
     }
 }

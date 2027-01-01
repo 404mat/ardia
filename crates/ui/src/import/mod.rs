@@ -3,6 +3,7 @@ mod quiet;
 mod request;
 mod shortcuts;
 mod shortfall;
+mod sources;
 pub mod steps;
 mod window_events;
 
@@ -33,10 +34,9 @@ use crate::host_data::{
 use crate::keybindings::Dismiss;
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
-use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{
-    ButtonKind, Checkbox, MenuRow, Notice, NoticeTone, PopUp, PushButton, RadioLook,
-    pop_up_metrics, popover, radio, spinner,
+    ButtonKind, Checkbox, MenuRow, Notice, NoticeTone, PopUp, PushButton, pop_up_metrics, popover,
+    spinner,
 };
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::pop_up_menu::{self, PopUpChoice};
@@ -47,7 +47,6 @@ use crate::window::backdrop::BackdropDriver;
 use theme::tokens::{TypeSize, popover_width, space};
 
 pub const IMPORT_SIZE: [f32; 2] = [640.0, 600.0];
-pub const BROWSER_ROW: f32 = 52.0;
 pub const AVATAR: f32 = 28.0;
 pub const LOADING_TOP: f32 = 80.0;
 pub const CHOOSE_TITLE: &str = "Import from Another Browser";
@@ -886,53 +885,6 @@ fn command(text: String) -> Msg {
     Msg::Command(SharedString::from(text))
 }
 
-fn browser_row(view: &ImportWindowView, browser: &ImportBrowser) -> gpui::AnyElement {
-    let p = view.look.p;
-    let selected = view.source.as_deref() == Some(browser.id.as_str());
-    let detail = browser.detail();
-    let key = browser.id.clone();
-    PushButton::card_row(
-        SharedString::from(format!("import-source:{}", browser.id)),
-        browser.name.clone(),
-        selected,
-        &p,
-    )
-    .debug_selector(move || format!("import-source:{key}"))
-    .h(px(BROWSER_ROW))
-    .flex()
-    .items_center()
-    .gap(px(space::L))
-    .on_click(
-        view.emit
-            .click(command(format!("import:source:{}", browser.id))),
-    )
-    .child(radio(selected, RadioLook::Form, &p))
-    .child(
-        div()
-            .size(px(32.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(steps::app_icon(view, &browser.id, 32.)),
-    )
-    .child(
-        TextRole::TitleEmphasis
-            .apply(div())
-            .flex_1()
-            .min_w_0()
-            .child(SharedString::from(browser.name.clone())),
-    )
-    .when(!detail.is_empty(), |this| {
-        this.child(
-            div()
-                .text_size(px(TypeSize::Small.points()))
-                .text_color(p.text_secondary)
-                .child(SharedString::from(detail)),
-        )
-    })
-    .into_any_element()
-}
-
 fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
     let p = view.look.p;
     let Some(browsers) = view.browsers.as_ref() else {
@@ -963,14 +915,7 @@ fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
                 .child(crate::platform_copy::NO_BROWSERS_TO_IMPORT)
                 .into_any_element()
         } else {
-            div()
-                .id("import-sources")
-                .a11y(Role::RadioGroup, CHOOSE_TITLE)
-                .flex()
-                .flex_col()
-                .gap(px(space::S))
-                .children(browsers.iter().map(|browser| browser_row(view, browser)))
-                .into_any_element()
+            sources::list(view, browsers).into_any_element()
         })
         .when_some(
             chosen.filter(|b| !b.needs_full_disk_access),
@@ -1907,6 +1852,7 @@ impl Render for ImportWindowView {
             .text_color(p.text)
             .map(|root| crate::window::app_shortcuts::listen(root, cx))
             .on_action(cx.listener(Self::on_dismiss))
+            .on_key_down(cx.listener(Self::tab_through))
             .bg(canvas)
             .child(crate::primitives::sheets::window_scroll_body(
                 "import-body",
