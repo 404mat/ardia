@@ -34,7 +34,11 @@ pub fn site_host(input: &str) -> Option<String> {
     let text = if typed.contains("://") {
         url::Url::parse(&typed).ok()?.host_str()?.to_owned()
     } else {
-        typed.split(['/', '?', '#']).next().unwrap_or("").to_owned()
+        typed
+            .split(['/', '\\', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .to_owned()
     };
     let text = text
         .strip_prefix("*.")
@@ -602,6 +606,21 @@ mod tests {
         assert_eq!(site_host("*.example.com/x"), Some("example.com".into()));
         assert_eq!(site_host("bad host"), None);
         assert_eq!(site_host(""), None);
+    }
+
+    #[test]
+    fn site_host_ends_at_backslash_like_slash() {
+        assert_eq!(
+            site_host("evil.example\\@good.example"),
+            Some("evil.example".into())
+        );
+        assert_eq!(site_host("evil.example.\\x"), Some("evil.example".into()));
+        assert_eq!(site_host("*.example.com\\x"), Some("example.com".into()));
+        assert_eq!(
+            site_host("https://evil.example\\@good.example/x"),
+            Some("evil.example".into())
+        );
+        assert_eq!(site_host("\\evil.example"), None);
     }
 
     #[test]
