@@ -3572,6 +3572,19 @@
       "detected": false
     },
     {
+      "id": "import:firefox-key4-der",
+      "source": "import",
+      "guard": "GPUI Firefox and Zen password import parses key4.db DER PBE structures with a depth cap of 16, explicit length bounds and checked numeric decoding: Node::integer requires tag 0x02, 1 to 9 bytes (MAX_INTEGER_BYTES), a clear sign bit and checked base-256 accumulation; Node::oid requires tag 0x06, 1 to 64 bytes (MAX_OID_BYTES), no trailing continuation byte, no non-minimal leading 0x80 subidentifier byte and checked base-128 accumulation; PBES2 rejects malformed parameters before key derivation and caps iterations at MAX_PBKDF2_ITERATIONS with key length 32",
+      "checks": [
+        "crates/import-readers/src/firefox_logins.rs#fn oid(&self) -> Option<String>",
+        "crates/import-readers/src/firefox_logins.rs#fn integer(&self) -> Option<u64>",
+        "crates/import-readers/src/firefox_logins.rs#fn decrypt_pbe(",
+        "crates/import-readers/src/firefox_logins.rs#malformed_pbes2_numbers_are_refused",
+        "tools/checks/invariants/firefox-key4-der-bounds.mjs"
+      ],
+      "detected": false
+    },
+    {
       "id": "native:linux-secret-service-items",
       "source": "native",
       "guard": "GPUI on Linux reads connected accounts, plugin secrets and the sync key from Secret Service items any same-user process could write (schemas dev.ardia.linux.ConnectedAccount and dev.ardia.linux.SyncKey, matched by xdg:schema and account): a secret over 256 KiB is refused, connected-account and plugin values must be UTF-8, the sync key must be even-length hex that decodes to exactly 32 bytes before it is used, and a missing Secret Service is an error, never an empty or plaintext store",

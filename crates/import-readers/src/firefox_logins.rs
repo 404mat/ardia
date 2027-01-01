@@ -17,6 +17,8 @@ const CKA_ID: [u8; 16] = [0xF8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01];
 const LOGINS_DATABASE_LABEL: &[u8] = b"as-logins-key";
 pub const WRONG_PASSWORD: &str = "Wrong Firefox primary password";
 const MAX_PBKDF2_ITERATIONS: u64 = 1_000_000;
+const MAX_OID_BYTES: usize = 64;
+const MAX_INTEGER_BYTES: usize = 9;
 
 type Bytes = Zeroizing<Vec<u8>>;
 
@@ -81,14 +83,20 @@ struct Node {
 
 impl Node {
     fn oid(&self) -> Option<String> {
-        if self.tag != 0x06 {
+        if self.tag != 0x06 || self.content.len() > MAX_OID_BYTES {
             return None;
         }
         let first = *self.content.first()?;
+        if self.content.last()? & 0x80 != 0 {
+            return None;
+        }
         let mut parts = vec![(first / 40) as u64, (first % 40) as u64];
         let mut value = 0u64;
         for byte in &self.content[1..] {
-            value = (value << 7) | u64::from(byte & 0x7F);
+            if value == 0 && *byte == 0x80 {
+                return None;
+            }
+            value = value.checked_mul(128)? | u64::from(byte & 0x7F);
             if byte & 0x80 == 0 {
                 parts.push(value);
                 value = 0;
@@ -103,10 +111,16 @@ impl Node {
         )
     }
 
-    fn integer(&self) -> u64 {
+    fn integer(&self) -> Option<u64> {
+        if self.tag != 0x02
+            || self.content.len() > MAX_INTEGER_BYTES
+            || self.content.first()? & 0x80 != 0
+        {
+            return None;
+        }
         self.content
             .iter()
-            .fold(0u64, |acc, b| acc.wrapping_shl(8) | u64::from(*b))
+            .try_fold(0u64, |acc, b| Some(acc.checked_mul(256)? | u64::from(*b)))
     }
 
     fn child(&self, index: usize) -> Option<&Node> {
@@ -207,8 +221,8 @@ fn decrypt_pbe(node: &Node, global_salt: &[u8], password: &[u8]) -> Result<Bytes
                 .filter(|k| k.children.len() >= 3)
                 .ok_or_else(bad)?;
             let salt = &kdf.children[0].content;
-            let iterations = kdf.children[1].integer();
-            let key_length = kdf.children[2].integer();
+            let iterations = kdf.children[1].integer().ok_or_else(bad)?;
+            let key_length = kdf.children[2].integer().ok_or_else(bad)?;
             let iv_tail = &params
                 .child(1)
                 .and_then(|p| p.child(1))
@@ -724,6 +738,65 @@ mod tests {
                 .as_deref(),
             Some("Unsupported PBES2 key size")
         );
+    }
+
+    #[test]
+    fn malformed_pbes2_numbers_are_refused() {
+        fn kdf(node: &mut Node) -> &mut Node {
+            &mut node.children[0].children[1].children[0]
+        }
+        let problem = |change: &dyn Fn(&mut Node)| {
+            let mut node = der(&pbes2(10_000)).unwrap();
+            change(kdf(&mut node));
+            decrypt_pbe(&node, b"salt", b"").err()
+        };
+        let bad = Some("Unexpected PBES2 parameters".to_owned());
+        assert_eq!(problem(&|_| {}), None);
+        assert_eq!(
+            problem(&|kdf| kdf.children[1].children[1].content = vec![0, 0x80]),
+            None
+        );
+        for number in [
+            &[1, 0, 0, 0, 0, 0, 0, 0, 1][..],
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+            &[0xFF],
+            &[],
+        ] {
+            assert_eq!(
+                problem(&|kdf| kdf.children[1].children[1].content = number.to_vec()),
+                bad,
+                "{number:?}"
+            );
+        }
+        assert_eq!(problem(&|kdf| kdf.children[1].children[1].tag = 0x04), bad);
+        assert_eq!(problem(&|kdf| kdf.children[1].children[2].tag = 0x04), bad);
+        assert_eq!(problem(&|kdf| kdf.children[0].content.push(0x81)), bad);
+        let wraps_to_the_right_id = |kdf: &mut Node| {
+            let last = kdf.children[0].content.pop().unwrap();
+            kdf.children[0].content.push(0x81);
+            kdf.children[0].content.extend([0x80; 9]);
+            kdf.children[0].content.push(last);
+        };
+        assert_eq!(problem(&wraps_to_the_right_id), bad);
+        let non_minimal_id = |kdf: &mut Node| {
+            let last = kdf.children[0].content.pop().unwrap();
+            kdf.children[0].content.push(0x80);
+            kdf.children[0].content.push(last);
+        };
+        assert_eq!(problem(&non_minimal_id), bad);
+        let mid_zero_id = Node {
+            tag: 0x06,
+            content: vec![0x2A, 0x81, 0x80, 0x00],
+            children: Vec::new(),
+        };
+        assert_eq!(mid_zero_id.oid().as_deref(), Some("1.2.16384"));
+        let id_of = |length| Node {
+            tag: 0x06,
+            content: vec![0x2A; length],
+            children: Vec::new(),
+        };
+        assert!(id_of(64).oid().is_some());
+        assert!(id_of(65).oid().is_none());
     }
 
     #[test]
