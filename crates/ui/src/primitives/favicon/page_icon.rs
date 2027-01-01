@@ -47,7 +47,7 @@ pub(super) fn page_icon(url: &str) -> Option<Icon> {
     if !scheme.eq_ignore_ascii_case("ardia") {
         return None;
     }
-    let host = address.split(['/', '?', '#']).next()?;
+    let host = address.split(['/', '\\', '?', '#']).next()?;
     Some(match host.to_ascii_lowercase().as_str() {
         "history" => PageKind::History.icon(),
         "bookmarks" => PageKind::Bookmarks.icon(),

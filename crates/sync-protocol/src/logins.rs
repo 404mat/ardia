@@ -12,8 +12,11 @@ pub fn login_origin(realm: &str) -> Option<String> {
     let rest = origin
         .strip_prefix("https://")
         .or_else(|| origin.strip_prefix("http://"))?;
-    (!rest.is_empty() && !rest.chars().any(|c| c == '/' || c.is_whitespace()))
-        .then(|| origin.to_owned())
+    (!rest.is_empty()
+        && !rest
+            .chars()
+            .any(|c| matches!(c, '/' | '\\') || c.is_whitespace()))
+    .then(|| origin.to_owned())
 }
 
 fn is_base64_body(s: &str) -> bool {
@@ -114,6 +117,7 @@ mod tests {
             Some("http://localhost:8080".into())
         );
         assert_eq!(login_origin("https://a.com/path"), None);
+        assert_eq!(login_origin("https://evil.com\\x"), None);
         assert_eq!(login_origin("android://x"), None);
 
         assert!(is_seal("c3RhbGU="));

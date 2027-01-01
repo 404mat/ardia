@@ -62,8 +62,7 @@ pub fn developer_host(url: &str) -> Option<String> {
     let rest = lower
         .strip_prefix("https://")
         .or_else(|| lower.strip_prefix("http://"))?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
+    let (authority, _) = state::omnibox::url::split_authority(rest.trim_start_matches(['/', '\\']));
     let host = authority.rsplit('@').next().unwrap_or(authority);
     let host = if host.starts_with('[') {
         host.split(']').next().map(|h| format!("{h}]"))?
@@ -89,7 +88,7 @@ pub fn is_loopback_host(host: &str) -> bool {
         !name.is_empty()
             && !name
                 .chars()
-                .any(|c| matches!(c, '/' | '?' | '#' | ':' | '@') || c.is_whitespace())
+                .any(|c| matches!(c, '/' | '\\' | '?' | '#' | ':' | '@') || c.is_whitespace())
     });
     host == "localhost"
         || named_localhost
@@ -171,9 +170,10 @@ fn without_user_info(url: &str) -> String {
     if !valid || scheme_end == 0 {
         return url.to_owned();
     }
-    let rest = &url[scheme_end + 3..];
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    match rest[..end].rfind('@') {
+    let rest =
+        state::omnibox::url::trim_scheme_separators(&url[..scheme_end], &url[scheme_end + 3..]);
+    let (authority, _) = state::omnibox::url::split_scheme_authority(&url[..scheme_end], rest);
+    match authority.rfind('@') {
         Some(at) => format!("{}{}", &url[..scheme_end + 3], &rest[at + 1..]),
         None => url.to_owned(),
     }
@@ -512,6 +512,14 @@ mod tests {
             Some("example.com")
         );
         assert_eq!(developer_host("file:///tmp/a"), None);
+        assert_eq!(
+            developer_host("https://evil.com\\@localhost:3000/x").as_deref(),
+            Some("evil.com")
+        );
+        assert_eq!(
+            developer_host("http://\\user@localhost:3000/x").as_deref(),
+            Some("localhost")
+        );
         let mut state = BrowserState::default();
         std::sync::Arc::make_mut(&mut state.settings)
             .developer_mode_sites
@@ -620,6 +628,22 @@ mod tests {
         assert_eq!(
             without_user_info("https://site.test/"),
             "https://site.test/"
+        );
+        assert_eq!(
+            without_user_info("https://evil.com\\@trusted.com/x"),
+            "https://evil.com\\@trusted.com/x"
+        );
+        assert_eq!(
+            without_user_info("https://\\user:pw@site.test/a"),
+            "https://site.test/a"
+        );
+        assert_eq!(
+            without_user_info("sftp://DOMAIN\\alice:secret@server.example/x"),
+            "sftp://server.example/x"
+        );
+        assert_eq!(
+            without_user_info("file://server\\@trusted.com/x"),
+            "file://server\\@trusted.com/x"
         );
     }
 

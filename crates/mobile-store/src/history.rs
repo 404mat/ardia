@@ -280,7 +280,10 @@ fn site_of(url: &str) -> String {
     if !keeps_url(url) {
         return String::new();
     }
-    let after_scheme = url.split_once("://").map_or("", |(_, rest)| rest);
+    let after_scheme = url
+        .split_once("://")
+        .map_or("", |(_, rest)| rest)
+        .trim_start_matches(['/', '\\']);
     let authority = after_scheme.split(['/', '?', '#', '\\']).next();
     let authority = authority.unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or_default();

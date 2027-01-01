@@ -661,7 +661,7 @@ pub fn keyword_scope_with_hosts(
 ) -> Option<SearchScope> {
     let bare = without_scheme(text.trim());
     let bare = bare.strip_suffix('/').unwrap_or(bare);
-    if bare.contains(['/', '?', '#', ':', '@']) {
+    if bare.contains(['/', '\\', '?', '#', ':', '@']) {
         return None;
     }
     let scope = find_scope_with_hosts(text, sources, known)?;

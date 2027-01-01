@@ -302,8 +302,8 @@ pub fn origin_host(url: &str) -> Option<String> {
     {
         return None;
     }
-    let rest = &url[scheme_end + 3..];
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (authority, _) =
+        crate::omnibox::url::split_scheme_authority(&url[..scheme_end], &url[scheme_end + 3..]);
     let host = authority.rsplit('@').next().unwrap_or("");
     let host = match host.rfind(':') {
         Some(at) if host[at + 1..].chars().all(|c| c.is_ascii_digit()) && !host.ends_with(']') => {
@@ -368,10 +368,10 @@ const BADGE_TOKENS: &[&str] = &[
 fn file_name_of(url: &str) -> &str {
     let path = url.split(['?', '#']).next().unwrap_or("");
     let path = path.find("://").map_or(path, |at| {
-        let rest = &path[at + 3..];
-        rest.find('/').map_or("", |slash| &rest[slash..])
+        let rest = crate::omnibox::url::trim_scheme_separators(&path[..at], &path[at + 3..]);
+        rest.find(['/', '\\']).map_or("", |slash| &rest[slash..])
     });
-    path.rsplit('/').next().unwrap_or("")
+    path.rsplit(['/', '\\']).next().unwrap_or("")
 }
 
 pub fn favicon_is_badge_named(url: &str) -> bool {
@@ -516,6 +516,21 @@ mod tests {
             origin_host("https://user@Mail.Example.com:8080/x"),
             Some("mail.example.com".to_owned())
         );
+        assert_eq!(
+            origin_host("https://evil.example\\@slack.com/x"),
+            Some("evil.example".to_owned())
+        );
+        assert_eq!(
+            origin_host("https://\\user@mail.example.com:8080/x"),
+            Some("mail.example.com".to_owned())
+        );
+        assert_eq!(
+            origin_host("https:///mail.example.com/x"),
+            Some("mail.example.com".to_owned())
+        );
+        assert_eq!(origin_host("https://\\"), None);
+        assert_eq!(origin_host("file:///Users/me/inbox.html"), None);
         assert_eq!(origin_host("about:blank"), None);
+        assert!(favicon_is_badge_named("https://x.com\\favicon-unread.ico"));
     }
 }

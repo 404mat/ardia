@@ -119,12 +119,8 @@ pub fn page_key(url: &str) -> String {
     if !valid_scheme {
         return url.to_owned();
     }
-    let after = scheme_end + 3;
-    let authority_end = cleaned[after..]
-        .find(['/', '?', '#'])
-        .map_or(cleaned.len(), |at| after + at);
-    let authority = &cleaned[after..authority_end];
-    let rest = &cleaned[authority_end..];
+    let (authority, rest) =
+        state::omnibox::url::split_scheme_authority(scheme, &cleaned[scheme_end + 3..]);
     let scheme = format!("{}://", scheme.to_ascii_lowercase());
     let (user, host) = match authority.rfind('@') {
         Some(at) => (&authority[..=at], &authority[at + 1..]),
@@ -134,7 +130,7 @@ pub fn page_key(url: &str) -> String {
     let rest = if rest.starts_with('/') {
         rest.to_owned()
     } else {
-        format!("/{rest}")
+        format!("/{}", rest.strip_prefix('\\').unwrap_or(rest))
     };
     format!("{scheme}{host}{}", fragment::without_empty_fragment(&rest))
 }

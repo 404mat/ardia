@@ -976,17 +976,15 @@ fn origin_of(url: &str) -> Option<String> {
     if !scheme_ok {
         return None;
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    (!host.is_empty()).then(|| {
-        format!(
-            "{}://{}",
-            scheme.to_ascii_lowercase(),
-            host.to_ascii_lowercase()
-        )
-    })
+    let scheme = scheme.to_ascii_lowercase();
+    let rest = if matches!(scheme.as_str(), "http" | "https" | "ws" | "wss" | "ftp") {
+        rest.trim_start_matches(['/', '\\'])
+    } else {
+        rest
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    (!host.is_empty()).then(|| format!("{scheme}://{}", host.to_ascii_lowercase()))
 }
 
 struct DesktopShared {
@@ -4665,6 +4663,15 @@ mod tests {
             origin_of("HTTPS://X.Test:8443/p"),
             Some("https://x.test:8443".into())
         );
+        assert_eq!(
+            origin_of("https://evil.example\\@good.example/x"),
+            Some("https://evil.example".into())
+        );
+        assert_eq!(
+            origin_of("https://\\user@Example.com:8443/p"),
+            Some("https://example.com:8443".into())
+        );
+        assert_eq!(origin_of("https://\\"), None);
         assert_eq!(origin_of("file:///etc/hosts"), None);
         assert_eq!(origin_of("1http://x/"), None);
         assert_eq!(origin_of("blob:https://x.test/1"), None);

@@ -61,7 +61,7 @@ fn web_url(raw: &str) -> Option<String> {
     let rest = lower
         .strip_prefix("http://")
         .or_else(|| lower.strip_prefix("https://"))?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() || authority.contains('@') || !authority.is_ascii() {
         return None;
     }

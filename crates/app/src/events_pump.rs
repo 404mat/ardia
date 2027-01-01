@@ -198,7 +198,7 @@ fn is_extension_page(url: &str) -> bool {
 
 fn extension_of(url: &str) -> Option<&str> {
     let rest = url.get(19..).filter(|_| is_extension_page(url))?;
-    let id = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let id = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
     (!id.is_empty()).then_some(id)
 }
 
@@ -3494,7 +3494,7 @@ fn trusted_webui_source(url: &str) -> bool {
     let Some(after) = trimmed[scheme.len() + 1..].strip_prefix("//") else {
         return false;
     };
-    let host_end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let host_end = after.find(['/', '\\', '?', '#']).unwrap_or(after.len());
     let host = &after[..host_end];
     !host.is_empty() && !host.contains('@')
 }
@@ -3506,7 +3506,7 @@ fn allowlisted_engine_app_url(url: &str) -> bool {
             let Some(rest) = url.strip_prefix("ardia://") else {
                 return false;
             };
-            let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let host_end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
             let host = rest[..host_end].to_ascii_lowercase();
             ALLOWED_APP_WEBUI_HOSTS.contains(&host.as_str())
         }
@@ -3845,6 +3845,20 @@ mod close_trim_tests {
         assert!(
             !trims_after_close(false, true),
             "nothing trims while quitting"
+        );
+    }
+}
+
+#[cfg(test)]
+mod backslash_host_tests {
+    use super::{extension_of, trusted_webui_source};
+
+    #[test]
+    fn webui_and_extension_authorities_end_at_backslash() {
+        assert!(!trusted_webui_source("chrome://\\foo"));
+        assert_eq!(
+            extension_of("chrome-extension://abcdef\\page.html"),
+            Some("abcdef")
         );
     }
 }

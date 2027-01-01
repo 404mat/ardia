@@ -799,10 +799,15 @@ mod tests {
             NewTabChoice::without_extensions(&custom),
             NewTabChoice::default()
         );
+        assert!(
+            extension_address_id("chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa\\app.html")
+                .is_none()
+        );
         for malformed in [
             "chrome-extension://short/app.html",
             "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz/app.html",
             "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoax/app.html",
+            "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa\\app.html",
             "chrome-extension://",
         ] {
             let set = settings(SettingsPatch::new().set("newTabUrl", malformed));

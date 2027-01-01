@@ -281,7 +281,7 @@ fn custom_new_tab_url(settings: &Settings) -> bool {
         return rest
             .chars()
             .next()
-            .is_some_and(|c| !matches!(c, '/' | '?' | '#'));
+            .is_some_and(|c| !matches!(c, '/' | '\\' | '?' | '#'));
     }
     !url.is_empty()
         && !url.contains(char::is_whitespace)

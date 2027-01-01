@@ -25,7 +25,7 @@ pub(super) fn plain_fragment(url: &str) -> &str {
 
 pub fn with_root_slash(url: &str) -> String {
     match crate::url::web_origin(url) {
-        Some((origin, tail)) if !tail.starts_with('/') => format!("{origin}/{tail}"),
+        Some((origin, tail)) if !tail.starts_with(['/', '\\']) => format!("{origin}/{tail}"),
         _ => url.to_owned(),
     }
 }

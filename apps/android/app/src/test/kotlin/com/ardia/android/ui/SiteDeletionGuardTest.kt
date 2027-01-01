@@ -31,7 +31,7 @@ class SiteDeletionGuardTest {
     fun aSiteDeletionTakesExactlyTheRowsThatShowTheSameHost() = withHistory { history ->
         val pages = listOf(
             "https://news.example/", "http://www.news.example/a?b#c", "https://www.www.news.example/", "https://news.example:8443/",
-            "https://NEWS.example./", "https://me:secret@news.example/", "https://news.example\\@evil.example/", "https://evil.example\\@news.example/",
+            "https://NEWS.example./", "https://me:secret@news.example/", "https://\\news.example/", "https://\\www.news.example/", "https://\\me:secret@news.example/", "https://news.example\\@evil.example/", "https://evil.example\\@news.example/",
             "https://news.example@evil.example/", "https://mail.news.example/", "https://evil.example/https://news.example/",
             "https://[::1]:8080/", "http://[::1]/", "http://localhost:3000/", "http://localhost:4000/", "https://www.example/", "https://example/",
             "https://www./", "https://www/", "https://www.www./",

@@ -246,3 +246,8 @@ fn equal_last_visits_order_by_url_and_limits_clamp_to_the_summary_limit() {
         }
     }
 }
+
+#[test]
+fn site_of_trims_leading_backslash_and_slash_separators() {
+    assert_eq!(site_of("https://\\user@example.com/x"), "example.com");
+}

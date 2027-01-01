@@ -95,7 +95,7 @@ pub fn web_origin(origin: Option<&str>) -> Option<&str> {
     let rest = origin
         .strip_prefix("https://")
         .or_else(|| origin.strip_prefix("http://"))?;
-    (!rest.is_empty() && !rest.contains('/')).then_some(origin)
+    (!rest.is_empty() && !rest.contains(['/', '\\'])).then_some(origin)
 }
 
 pub fn allowed(settings: &Value) -> bool {

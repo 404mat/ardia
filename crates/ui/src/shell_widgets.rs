@@ -86,9 +86,14 @@ pub fn web_origin(url: &str) -> Option<WebOrigin> {
         return None;
     }
     let authority = rest.strip_prefix("//")?;
-    let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+    let end = authority
+        .find(['/', '\\', '?', '#'])
+        .unwrap_or(authority.len());
+    if authority.as_bytes().get(end) == Some(&b'\\') {
+        return None;
+    }
     let authority = &authority[..end];
-    if authority.is_empty() || authority.contains(['@', '\\', '%']) {
+    if authority.is_empty() || authority.contains(['@', '%']) {
         return None;
     }
     let (host, port) = match authority.strip_prefix('[') {
@@ -2082,5 +2087,10 @@ mod tests {
             assert!(overdamped.current >= -1.0 && overdamped.current <= 105.0);
         }
         assert!((overdamped.current - 100.0).abs() <= 0.1);
+    }
+
+    #[test]
+    fn web_origin_rejects_backslash_in_authority() {
+        assert_eq!(web_origin("https://example.com\\@evil.com"), None);
     }
 }

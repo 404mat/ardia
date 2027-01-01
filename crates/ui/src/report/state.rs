@@ -160,21 +160,24 @@ pub fn resolve_url(base: &str, path: &str) -> String {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return path.to_owned();
     }
-    let origin_end = base
-        .find("://")
-        .map(|i| i + 3)
-        .and_then(|start| base[start..].find(['/', '?', '#']).map(|e| start + e))
-        .unwrap_or(base.len());
-    let origin = &base[..origin_end];
+    let Some((scheme, rest)) = base.split_once("://") else {
+        if path.starts_with('/') {
+            return format!("{base}{path}");
+        }
+        let clean = base.split(['?', '#']).next().unwrap_or(base);
+        return format!("{clean}/{path}");
+    };
+    let (authority, tail) = state::omnibox::url::split_scheme_authority(scheme, rest);
+    let origin = format!("{scheme}://{authority}");
     if path.starts_with('/') {
         return format!("{origin}{path}");
     }
-    let clean = base.split(['?', '#']).next().unwrap_or(base);
-    let dir = clean
-        .rfind('/')
-        .filter(|i| *i >= origin_end)
-        .map_or(clean, |i| &clean[..i]);
-    format!("{dir}/{path}")
+    let clean = tail.split(['?', '#']).next().unwrap_or(tail);
+    let dir = clean.rfind(['/', '\\']).map_or("", |i| &clean[..i]);
+    match dir.strip_prefix('\\') {
+        Some(sub) => format!("{origin}/{sub}/{path}"),
+        None => format!("{origin}{dir}/{path}"),
+    }
 }
 
 pub fn report_path(endpoint: &str, id: &str, suffix: &str) -> String {
@@ -551,6 +554,22 @@ mod tests {
         assert_eq!(
             resolve_url("https://a.dev/api/feedback", "https://s3/x"),
             "https://s3/x"
+        );
+        assert_eq!(
+            resolve_url("https://\\example.test/api/feedback", "/uploads/a"),
+            "https://example.test/uploads/a"
+        );
+        assert_eq!(
+            resolve_url("https://\\example.test/api/feedback", "uploads/a"),
+            "https://example.test/api/uploads/a"
+        );
+        assert_eq!(
+            resolve_url("https://example.test\\api/feedback", "/uploads/a"),
+            "https://example.test/uploads/a"
+        );
+        assert_eq!(
+            resolve_url("https://example.test\\api/feedback", "uploads/a"),
+            "https://example.test/api/uploads/a"
         );
         let files = vec![ReportFile {
             name: "recording.mp4".into(),

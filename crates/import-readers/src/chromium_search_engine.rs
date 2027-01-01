@@ -160,10 +160,10 @@ fn comparable(url: &str) -> String {
     if !valid {
         return trimmed.to_owned();
     }
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host = rest[..end].to_lowercase();
+    let (authority, tail) = state::omnibox::url::split_scheme_authority(scheme, rest);
+    let host = authority.to_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
-    format!("{}://{host}{}", scheme.to_lowercase(), &rest[end..])
+    format!("{}://{host}{tail}", scheme.to_lowercase())
 }
 
 fn on_host(host: &str, engine: &SearchEngine) -> bool {
@@ -398,5 +398,17 @@ mod tests {
         assert_eq!(read(dir.path()), None);
         std::fs::write(dir.path().join("Preferences"), "{not json").unwrap();
         assert_eq!(read(dir.path()), None);
+    }
+
+    #[test]
+    fn comparable_ends_host_at_backslash_and_trims_leading_separators() {
+        assert_eq!(
+            comparable("https://WWW.Google.com\\search?q=%s"),
+            "https://google.com\\search?q=%s"
+        );
+        assert_eq!(
+            comparable("https://\\www.google.com/search?q=%s"),
+            "https://google.com/search?q=%s"
+        );
     }
 }

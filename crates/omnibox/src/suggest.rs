@@ -277,7 +277,7 @@ impl Candidate {
         let title_lower = clip(title, MAX_INDEXED_TITLE).to_lowercase();
         let host_lower = shown
             .lower
-            .split(['/', '?', '#'])
+            .split(['/', '\\', '?', '#'])
             .next()
             .unwrap_or("")
             .to_owned();
@@ -516,7 +516,7 @@ fn inline_target(q: &str, c: &Candidate) -> (String, String) {
     let host = c
         .shown
         .display
-        .split(['/', '?', '#'])
+        .split(['/', '\\', '?', '#'])
         .next()
         .unwrap_or("")
         .to_owned();
@@ -560,7 +560,8 @@ fn typed_end(text: &str, q: &str) -> Option<usize> {
 }
 
 fn address_break(text: &str) -> Option<usize> {
-    text.bytes().position(|b| matches!(b, b'/' | b'?' | b'#'))
+    text.bytes()
+        .position(|b| matches!(b, b'/' | b'\\' | b'?' | b'#'))
 }
 
 fn path_start(display: &str) -> Option<usize> {
@@ -3216,6 +3217,15 @@ mod tests {
     fn keys_normalize_root_slashes_and_routes() {
         assert_eq!(with_root_slash("https://a.com"), "https://a.com/");
         assert_eq!(with_root_slash("https://a.com?x"), "https://a.com/?x");
+        assert_eq!(
+            with_root_slash("https://a.com\\dir/page"),
+            "https://a.com\\dir/page"
+        );
+        assert_eq!(with_root_slash("https://a.com\\"), "https://a.com\\");
+        assert_eq!(
+            crate::typed_redirects::normalized_url("https://a.com\\dir/page"),
+            "https://a.com\\dir/page"
+        );
         assert_eq!(with_root_slash("ftp://a"), "ftp://a");
         assert_eq!(
             page_key("https://a.com/x/#/route"),
@@ -3558,5 +3568,19 @@ mod tests {
                 "{typed}: the host, not the saved #grid"
             );
         }
+    }
+
+    #[test]
+    fn backslash_host_never_inline_completes_as_the_spoofed_host() {
+        let history = vec![saved(
+            "https://evil.example\\@github.com/login",
+            "Login",
+            None,
+        )];
+        let spoof = suggest_from("github.co", history.clone(), vec![]);
+        assert_eq!(spoof.completion, "");
+        let actual = suggest_from("evil.ex", history, vec![]);
+        assert_eq!(actual.completion, "ample");
+        assert_eq!(page(&actual.items[0]).0, "https://evil.example/");
     }
 }

@@ -1111,3 +1111,41 @@ fn operas_own_folders_land_under_their_names_beside_the_bar() {
     );
     assert_eq!(p.other(), landed);
 }
+
+#[test]
+fn page_key_ends_host_at_backslash_and_keeps_file_urls() {
+    assert_eq!(
+        page_key("https://Evil.Example:443\\@Good.Example:443"),
+        "https://evil.example/@Good.Example:443"
+    );
+    assert_eq!(
+        page_key("https://\\Example.com:443/a"),
+        "https://example.com/a"
+    );
+    assert_eq!(
+        page_key("https://example.com\\foo"),
+        "https://example.com/foo"
+    );
+    assert_eq!(
+        page_key("https://example.com/\\foo"),
+        "https://example.com/\\foo"
+    );
+    assert_eq!(page_key("file:///tmp/a"), "file:///tmp/a");
+}
+
+#[test]
+fn importing_backslash_and_slash_backslash_bookmarks_keeps_both() {
+    let mut p = Profile::start(&[]);
+    let bar = vec![
+        link("Direct", "https://example.com\\foo"),
+        link("Slashed", "https://example.com/\\foo"),
+    ];
+    assert_eq!(p.import(dia(bar, vec![]), "Chrome"), 2);
+    assert_eq!(
+        p.bar(),
+        vec![
+            u("https://example.com\\foo"),
+            u("https://example.com/\\foo"),
+        ]
+    );
+}

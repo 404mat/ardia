@@ -135,12 +135,7 @@ fn web(url: &str) -> bool {
 }
 
 fn host(url: &str) -> Option<String> {
-    let rest = url.split_once("://")?.1;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
+    let host = state::omnibox::url::host_of(url);
     (!host.is_empty()).then_some(host)
 }
 
@@ -853,5 +848,13 @@ mod tests {
             "https://a.example/y"
         ));
         assert!(!leaves_site("about:blank", "https://a.example/"));
+        assert!(leaves_site(
+            "https://evil.example\\@a.example/x",
+            "https://a.example/"
+        ));
+        assert!(!leaves_site(
+            "https://\\user@a.example/x",
+            "https://a.example/"
+        ));
     }
 }

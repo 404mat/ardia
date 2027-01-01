@@ -193,7 +193,7 @@ pub fn url_parts(href: &str) -> Option<UrlParts> {
     let web = scheme == "http" || scheme == "https";
     let (authority_text, after) = match rest.strip_prefix("//") {
         Some(tail) => {
-            let end = tail.find(['/', '?', '#']).unwrap_or(tail.len());
+            let end = tail.find(['/', '\\', '?', '#']).unwrap_or(tail.len());
             (Some(&tail[..end]), &tail[end..])
         }
         None => (None, rest),

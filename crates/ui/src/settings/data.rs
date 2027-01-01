@@ -753,8 +753,11 @@ pub fn site_pattern_label(site: &str) -> String {
 }
 
 pub fn host_label(origin: &str) -> String {
-    let rest = origin.split_once("://").map_or(origin, |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let (authority, _) = match origin.split_once("://") {
+        Some((scheme, rest)) => state::omnibox::url::split_scheme_authority(scheme, rest),
+        None => state::omnibox::url::split_authority(origin),
+    };
+    let host = authority.rsplit('@').next().unwrap_or(authority);
     state::omnibox::url::display_host(host.strip_prefix("www.").unwrap_or(host))
 }
 
@@ -1200,6 +1203,14 @@ mod tests {
             Some("Saved “Bookmarks.html” to “Documents”.")
         );
         assert_eq!(host_label("https://www.github.com/login"), "github.com");
+        assert_eq!(
+            host_label("https://evil.com\\@github.com/login"),
+            "evil.com"
+        );
+        assert_eq!(
+            host_label("https://\\user@www.github.com/login"),
+            "github.com"
+        );
     }
 
     #[test]

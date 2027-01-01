@@ -39,8 +39,6 @@ static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
     rx(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)")
 });
 static OPAQUE: LazyLock<Regex> = LazyLock::new(|| rx(r"[A-Za-z0-9_+/=-]{24,}"));
-static USER_INFO: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)^([a-z][a-z0-9+.-]*://)[^/?#\s]*@"));
-static ORIGIN: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)^([a-z][a-z0-9+.-]*://)([^/]*)"));
 static HEX: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)^[0-9a-f]+$"));
 static SLUG: LazyLock<Regex> = LazyLock::new(|| rx(r"^[a-z]+(?:[-_][a-z0-9]+)+$"));
 static CREDENTIAL_SCHEME: LazyLock<Regex> =
@@ -119,11 +117,23 @@ fn trailing_prose(c: char) -> bool {
     matches!(c, '.' | ',' | ';' | ':' | '!' | '?')
 }
 
-fn user_info_end(text: &[char], from: usize) -> usize {
+fn split_url_scheme(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let first = scheme.as_bytes().first()?;
+    (first.is_ascii_alphabetic() && scheme.chars().all(scheme_char)).then_some((scheme, rest))
+}
+
+fn user_info_end(text: &[char], from: usize, trim_leading: bool, slash_stops: bool) -> usize {
+    let mut start = from;
+    if trim_leading {
+        while start < text.len() && matches!(text[start], '/' | '\\') {
+            start += 1;
+        }
+    }
     let (mut round, mut square) = (0usize, 0usize);
     let mut at = None;
-    for (i, &c) in text.iter().enumerate().skip(from) {
-        if stops_url(c) || matches!(c, '/' | '?' | '#') {
+    for (i, &c) in text.iter().enumerate().skip(start) {
+        if stops_url(c) || matches!(c, '/' | '?' | '#') || (slash_stops && c == '\\') {
             break;
         }
         match c {
@@ -140,9 +150,9 @@ fn user_info_end(text: &[char], from: usize) -> usize {
     at.map_or(from, |at| at + 1)
 }
 
-fn url_end(text: &[char], from: usize) -> usize {
+fn url_end(text: &[char], from: usize, trim_leading: bool, slash_stops: bool) -> usize {
     let (mut round, mut square) = (0usize, 0usize);
-    let mut i = user_info_end(text, from);
+    let mut i = user_info_end(text, from, trim_leading, slash_stops);
     while i < text.len() {
         let c = text[i];
         if stops_url(c) {
@@ -199,7 +209,10 @@ fn redact_urls_in(text: &str, clipped: bool) -> String {
         let Some(start) = start.filter(|s| *s >= last) else {
             continue;
         };
-        let end = url_end(&chars, after);
+        let scheme: String = chars[start..sep].iter().collect();
+        let web = state::omnibox::url::is_web_authority_scheme(&scheme);
+        let slash_stops = web || scheme.eq_ignore_ascii_case("file");
+        let end = url_end(&chars, after, web, slash_stops);
         if end <= after {
             continue;
         }
@@ -259,42 +272,62 @@ fn valid_port(port: &str) -> bool {
         && port.parse::<u32>().is_ok_and(|p| p <= 65535)
 }
 
+fn strip_userinfo(authority: &str) -> &str {
+    let prefix = authority
+        .find(char::is_whitespace)
+        .map_or(authority, |ws| &authority[..ws]);
+    prefix
+        .rfind('@')
+        .map_or(authority, |at| &authority[at + 1..])
+}
+
+fn redact_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for piece in path.split_inclusive(['/', '\\']) {
+        let (seg, sep) = match piece.strip_suffix(['/', '\\']) {
+            Some(seg) => (seg, &piece[seg.len()..]),
+            None => (piece, ""),
+        };
+        out.push_str(if !seg.is_empty() && secret_segment(seg) {
+            REDACTED
+        } else {
+            seg
+        });
+        out.push_str(sep);
+    }
+    out
+}
+
 pub fn redact_url(url: &str, clipped: bool) -> String {
     if url.is_empty() {
         return String::new();
     }
     let minimized = crate::control_decide::minimized_url(url);
-    let bare = USER_INFO.replace(minimized, "$1").into_owned();
-    let origin_match = ORIGIN.captures(&bare);
-    let origin = origin_match
-        .as_ref()
-        .and_then(|c| c.get(0))
-        .map_or("", |m| m.as_str())
-        .to_owned();
-    let path = &bare[origin.len()..];
-    if let Some(found) = &origin_match {
-        let scheme = found.get(1).map_or("", |m| m.as_str());
-        let authority = found.get(2).map_or("", |m| m.as_str());
-        if !authority.starts_with('[')
-            && let Some(colon) = authority.find(':')
-        {
-            let after = &authority[colon + 1..];
-            if !valid_port(after) || (clipped && path.is_empty()) {
-                return format!("{scheme}{REDACTED}");
+    let (origin, path) = match split_url_scheme(minimized) {
+        Some((scheme, rest)) => {
+            let (authority, tail) = state::omnibox::url::split_scheme_authority(scheme, rest);
+            let empty_path = tail.is_empty();
+            let host_and_port = strip_userinfo(authority);
+            let (host_and_port, path) = match host_and_port.find('\\') {
+                Some(at) => (
+                    &host_and_port[..at],
+                    &rest[rest.len() - tail.len() - host_and_port.len() + at..],
+                ),
+                None => (host_and_port, tail),
+            };
+            if !host_and_port.starts_with('[')
+                && let Some(colon) = host_and_port.find(':')
+            {
+                let after = &host_and_port[colon + 1..];
+                if !valid_port(after) || (clipped && empty_path) {
+                    return format!("{scheme}://{REDACTED}");
+                }
             }
+            (format!("{scheme}://{host_and_port}"), path)
         }
-    }
-    let shown: Vec<&str> = path
-        .split('/')
-        .map(|segment| {
-            if !segment.is_empty() && secret_segment(segment) {
-                REDACTED
-            } else {
-                segment
-            }
-        })
-        .collect();
-    format!("{origin}{}", shown.join("/"))
+        None => (String::new(), minimized),
+    };
+    format!("{origin}{}", redact_path(path))
 }
 
 fn group<'a>(caps: &'a Captures, index: usize) -> Option<&'a str> {
@@ -449,5 +482,88 @@ mod tests {
             let _ = redact_text(text, false);
             let _ = redact_url(text, true);
         }
+    }
+
+    #[test]
+    fn backslash_ends_authority_before_userinfo_stripping() {
+        for (input, expected) in [
+            (
+                "https://evil.example\\@trusted.example/x",
+                "https://evil.example\\@trusted.example/x",
+            ),
+            (
+                "https://\\alice:secret@example.com/x",
+                "https://example.com/x",
+            ),
+            (
+                "https://///alice:secret@example.com/x",
+                "https://example.com/x",
+            ),
+            (
+                "https://\\alice:secret@evil.example\\@trusted.example/x",
+                "https://evil.example\\@trusted.example/x",
+            ),
+            ("custom://alice\\name:pw@host/x", "custom://host/x"),
+            ("https://\\host:abc/x", "https://[redacted]"),
+            (
+                "file://server\\AbCdEf0123456789AbCdEf0123/x",
+                "file://server\\[redacted]/x",
+            ),
+            (
+                "file://server\\dir\\AbCdEf0123456789AbCdEf0123\\x",
+                "file://server\\dir\\[redacted]\\x",
+            ),
+            (
+                "file:///C:/dir/AbCdEf0123456789AbCdEf0123/x",
+                "file:///C:/dir/[redacted]/x",
+            ),
+            (
+                "app://store\\9a8f7e6d5c4b3a2918z0y7x6w5v/u",
+                "app://store\\[redacted]/u",
+            ),
+            (
+                "custom://alice\\name:pw@host\\AbCdEf0123456789AbCdEf0123/x",
+                "custom://host\\[redacted]/x",
+            ),
+            (
+                "https://example.com\\AbCdEf0123456789AbCdEf0123/x",
+                "https://example.com\\[redacted]/x",
+            ),
+        ] {
+            assert_eq!(redact_url(input, false), expected, "url {input}");
+            assert_eq!(redact_text(input, false), expected, "text {input}");
+        }
+        assert_eq!(
+            redact_text("see (https://\\alice:secret@example.com/x)", false),
+            "see (https://example.com/x)"
+        );
+        assert_eq!(
+            redact_text("https://\\alice:(pw)@example.com/x", false),
+            "https://example.com/x"
+        );
+        assert_eq!(
+            redact_url("custom://alice:123\\456", true),
+            "custom://[redacted]"
+        );
+        assert_eq!(
+            redact_text("custom://alice:123\\456", true),
+            "custom://[redacted]"
+        );
+        for clipped in [false, true] {
+            assert_eq!(
+                redact_url("custom://alice:123\\AbCdEf0123456789AbCdEf0123/x", clipped),
+                "custom://alice:123\\[redacted]/x",
+                "url clipped={clipped}"
+            );
+            assert_eq!(
+                redact_text("custom://alice:123\\AbCdEf0123456789AbCdEf0123/x", clipped),
+                "custom://alice:123\\[redacted]/x",
+                "text clipped={clipped}"
+            );
+        }
+        assert_eq!(
+            redact_url("app://store\\9a8f7e6d5c4b3a2918z0y7x6w5v/u", true),
+            "app://store\\[redacted]/u"
+        );
     }
 }

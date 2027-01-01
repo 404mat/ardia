@@ -6,8 +6,12 @@ import Testing
 struct ComponentTokenTests {
   @Test func `monogram host, letter and tint follow the reference`() {
     #expect(Monogram.host(of: "https://www.GitHub.com/ardia") == "github.com")
+    #expect(Monogram.host(of: "https://\\www.GitHub.com/ardia") == "github.com")
+    #expect(Monogram.host(of: "https://evil.com\\@trusted.com/x") == "evil.com")
     #expect(Monogram.host(of: "https://user:pw@Example.org:8080/x") == "example.org")
     #expect(Monogram.host(of: "http://[::1]:80/") == "[::1]")
+    #expect(Monogram.host(of: "https://\\") == nil)
+    #expect(Monogram.host(of: "file:///tmp/a") == nil)
     #expect(Monogram.host(of: "not a url") == nil)
     #expect(Monogram.host(of: nil) == nil)
     #expect(Monogram.letter(of: "github.com") == "G")

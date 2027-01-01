@@ -10,8 +10,9 @@ pub(super) fn exact_http_origin(url: &str) -> Option<(&'static str, String, Opti
     } else {
         return None;
     };
-    let rest = &trimmed[scheme.len() + 3..];
-    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let (authority, _) = state::omnibox::url::split_authority(
+        trimmed[scheme.len() + 3..].trim_start_matches(['/', '\\']),
+    );
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
     if host_port.is_empty()
         || host_port

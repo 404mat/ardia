@@ -40,7 +40,7 @@ fn page_name(text: &str) -> Option<&str> {
 }
 
 fn segment_end(text: &str) -> usize {
-    text.find(['/', '?', '#']).unwrap_or(text.len())
+    text.find(['/', '\\', '?', '#']).unwrap_or(text.len())
 }
 
 pub fn webui_page(url: &str) -> Option<String> {
@@ -56,7 +56,7 @@ pub fn webui_page(url: &str) -> Option<String> {
         return Some("plugin".into());
     }
     let second = rest[host_end..]
-        .strip_prefix('/')
+        .strip_prefix(['/', '\\'])
         .and_then(|after| page_name(&after[..segment_end(after)]));
     let page = match second {
         Some(second) => format!("{host}/{second}"),

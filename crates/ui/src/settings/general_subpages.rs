@@ -166,7 +166,7 @@ pub fn filter_list_address(typed: &str) -> Option<String> {
     if scheme != "https" && scheme != "http" {
         return None;
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (authority, path) = state::omnibox::url::split_scheme_authority(&scheme, rest);
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host)
@@ -177,7 +177,6 @@ pub fn filter_list_address(typed: &str) -> Option<String> {
     if host.is_empty() || (!host.contains('.') && host != "localhost") {
         return None;
     }
-    let path = &rest[authority.len()..];
     Some(format!(
         "{scheme}://{}{}",
         authority.to_ascii_lowercase(),
@@ -1628,6 +1627,15 @@ mod tests {
         assert_eq!(filter_list_address("ftp://x.com/a"), None);
         assert_eq!(filter_list_address("not a url"), None);
         assert_eq!(filter_list_address("intranet"), None);
+        assert_eq!(
+            filter_list_address("https://badhost\\@good.com/list.txt"),
+            None
+        );
+        assert_eq!(
+            filter_list_address("https://\\example.com/list.txt").as_deref(),
+            Some("https://example.com/list.txt")
+        );
+        assert_eq!(filter_list_address("https://\\"), None);
         assert_eq!(
             filter_list_label("https://lists.dev/a.txt", "https://lists.dev/a.txt"),
             "lists.dev/a.txt"

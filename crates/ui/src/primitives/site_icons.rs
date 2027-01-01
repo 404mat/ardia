@@ -66,8 +66,7 @@ pub fn site_icon(url: &str) -> Option<SiteIcon> {
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
+    let (authority, tail) = state::omnibox::url::split_scheme_authority(scheme, rest);
     if authority.contains('@') {
         return None;
     }
@@ -81,10 +80,9 @@ pub fn site_icon(url: &str) -> Option<SiteIcon> {
     if host.is_empty() {
         return None;
     }
-    let tail = &rest[authority_end..];
     let segment = tail
-        .strip_prefix('/')
-        .map(|path| &path[..path.find(['/', '?', '#']).unwrap_or(path.len())])
+        .strip_prefix(['/', '\\'])
+        .map(|path| state::omnibox::url::split_authority(path).0)
         .unwrap_or("");
     icon_for(&format!("{host}/{segment}")).or_else(|| icon_for(&host))
 }
@@ -170,6 +168,9 @@ mod tests {
             "a userinfo prefix never borrows a known site's icon"
         );
         assert_eq!(site_icon("https://github.com:evil/"), None);
+        assert_eq!(site_icon("https://github.com\\x"), Some(SiteIcon::Github));
+        assert_eq!(site_icon("https://evil.com\\@github.com"), None);
+        assert_eq!(site_icon("https://\\github.com/x"), Some(SiteIcon::Github));
     }
 
     #[test]

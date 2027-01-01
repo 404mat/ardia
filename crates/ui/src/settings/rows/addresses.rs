@@ -12,18 +12,29 @@ pub fn keep_active_site_of(typed: &str) -> String {
         }
         _ => (String::new(), text),
     };
-    let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (host, tail) = rest.split_at(split);
-    let tail = if tail == "/" { "" } else { tail };
+    let rest = if scheme.is_empty() {
+        rest
+    } else {
+        state::omnibox::url::trim_scheme_separators(scheme.trim_end_matches("://"), rest)
+    };
+    let (host, tail) = state::omnibox::url::split_authority(rest);
+    let tail = if tail == "/" || tail == "\\" {
+        ""
+    } else {
+        tail
+    };
     format!("{scheme}{}{tail}", host.to_lowercase())
 }
 
 pub fn keep_active_site_valid(site: &str) -> bool {
-    if site.is_empty() || site.chars().any(char::is_whitespace) {
+    if site.is_empty() || site.chars().any(char::is_whitespace) || site.contains('\\') {
         return false;
     }
-    let host = site.split("://").last().unwrap_or(site);
-    let host = host.split(['/', '?', '#', ':']).next().unwrap_or("");
+    let (authority, _) = match site.split_once("://") {
+        Some((scheme, rest)) => state::omnibox::url::split_scheme_authority(scheme, rest),
+        None => state::omnibox::url::split_authority(site),
+    };
+    let host = authority.split(':').next().unwrap_or("");
     let host = host.trim_start_matches("[*.]").trim_start_matches("*.");
     !host.is_empty()
         && (host.contains('.') || host == "localhost")

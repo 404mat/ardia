@@ -15,9 +15,8 @@ pub fn site_origin(url: &str) -> Option<String> {
     } else {
         return None;
     };
-    let rest = &url[scheme_len..];
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
+    let (authority, _) =
+        state::omnibox::url::split_authority(url[scheme_len..].trim_start_matches(['/', '\\']));
     let host = authority.rsplit('@').next().unwrap_or(authority);
     (!host.is_empty()).then(|| {
         format!(
@@ -589,6 +588,15 @@ mod tests {
         );
         assert_eq!(site_origin("ardia://settings"), None);
         assert_eq!(site_origin("file:///tmp/x"), None);
+        assert_eq!(
+            site_origin("https://evil.com\\@bank.com/x").as_deref(),
+            Some("https://evil.com")
+        );
+        assert_eq!(
+            site_origin("https://\\user@example.com/x").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(site_origin("https://\\"), None);
     }
 
     #[test]

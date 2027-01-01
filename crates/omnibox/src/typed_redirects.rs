@@ -63,7 +63,7 @@ fn on_search_results(url: &str, engines: &[SearchEngine]) -> bool {
         let host_end = prefix.find("://").map(|at| at + 3).and_then(|start| {
             prefix
                 .get(start..)?
-                .find(['/', '?', '#'])
+                .find(['/', '\\', '?', '#'])
                 .map(|end| start + end)
         });
         host_end.is_some() && lower.len() > prefix.len() && lower.starts_with(&prefix)

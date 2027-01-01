@@ -428,7 +428,7 @@ pub fn web_url(raw: &str) -> Option<String> {
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (authority, _) = state::omnibox::url::split_scheme_authority(scheme, rest);
     let host = authority.rsplit('@').next().unwrap_or_default();
     let host = match host.strip_prefix('[') {
         Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
@@ -2588,6 +2588,9 @@ mod tests {
             Some("https://user@[::1]:8080/x".into())
         );
         assert_eq!(web_url("https://a b.com"), None);
+        assert_eq!(web_url("https://\\"), None);
+        assert_eq!(web_url("https://user@\\good.com"), None);
+        assert!(web_url("https://\\example.com/x").is_some());
     }
 
     fn scratch_dir(name: &str) -> std::path::PathBuf {

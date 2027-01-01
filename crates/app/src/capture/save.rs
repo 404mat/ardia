@@ -82,7 +82,7 @@ fn taken_at(at_ms: i64, zone: TimeZone) -> String {
 }
 
 fn safe_base(name: &str) -> String {
-    name.replace('/', "-").replace(':', ".")
+    name.replace(['/', '\\'], "-").replace(':', ".")
 }
 
 pub fn write_unique(folder: &Path, name: &str, png: &[u8]) -> std::io::Result<PathBuf> {
@@ -330,6 +330,29 @@ mod tests {
         assert_eq!(first.file_name().unwrap(), "Capture a-b at 1.2.png");
         assert_eq!(second.file_name().unwrap(), "Capture a-b at 1.2 2.png");
         assert_eq!(std::fs::read(&second).unwrap(), vec![2]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn backslashes_in_capture_names_stay_inside_the_folder() {
+        assert_eq!(
+            safe_base("Capture a\\..\\..\\evil at 1:2"),
+            "Capture a-..-..-evil at 1.2"
+        );
+        let name = capture_file_name("ardia://a\\..\\..\\evil/x", 0);
+        assert!(name.starts_with("Capture a "), "{name}");
+        assert!(!name.contains('\\'), "{name}");
+        let folder = std::env::temp_dir().join(format!(
+            "ardia-capture-save-backslash-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        let written = write_unique(&folder, "Capture a\\..\\..\\evil at 1:2", &[1]).unwrap();
+        assert_eq!(written.parent(), Some(folder.as_path()));
+        assert_eq!(
+            written.file_name().unwrap(),
+            "Capture a-..-..-evil at 1.2.png"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

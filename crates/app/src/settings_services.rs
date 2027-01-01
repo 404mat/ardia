@@ -124,7 +124,7 @@ pub fn origin_of_login(url: &str) -> String {
     let Some((scheme, rest)) = absolute.split_once("://") else {
         return String::new();
     };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, _) = state::omnibox::url::split_scheme_authority(scheme, rest);
     if host.is_empty() {
         return String::new();
     }
@@ -1333,6 +1333,14 @@ mod tests {
         );
         assert_eq!(origin_of_login("//cdn.site"), "https://cdn.site");
         assert_eq!(origin_of_login("   "), "");
+        assert_eq!(
+            origin_of_login("https://evil.com\\@good.com/login"),
+            "https://evil.com"
+        );
+        assert_eq!(
+            origin_of_login("https://\\github.com/login"),
+            "https://github.com"
+        );
     }
 
     #[test]

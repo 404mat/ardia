@@ -20,7 +20,12 @@ nonisolated public struct Monogram: Hashable, Sendable {
     guard let first = scheme.first, first.isASCII, first.isLetter,
       scheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+.-".contains($0)) })
     else { return nil }
-    var authority = text[schemeEnd.upperBound...].prefix { !"/?#".contains($0) }
+    let lowerScheme = scheme.lowercased()
+    var rest = text[schemeEnd.upperBound...]
+    if lowerScheme == "http" || lowerScheme == "https" || lowerScheme == "ws" || lowerScheme == "wss" || lowerScheme == "ftp" {
+      rest = rest.drop { $0 == "/" || $0 == "\\" }
+    }
+    var authority = rest.prefix { !"/?#\\".contains($0) }
     if let at = authority.lastIndex(of: "@") { authority = authority[authority.index(after: at)...] }
     let host: Substring =
       if authority.hasPrefix("[") { authority.prefix { $0 != "]" } + (authority.contains("]") ? "]" : "") }

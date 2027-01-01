@@ -57,8 +57,12 @@ pub fn test_endpoint(isolated: bool, value: Option<&str>) -> Option<String> {
         return None;
     }
     let rest = value.strip_prefix("http://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.contains(['@', '\\']) {
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    if rest.as_bytes().get(end) == Some(&b'\\') {
+        return None;
+    }
+    let authority = rest.get(..end)?;
+    if authority.contains('@') {
         return None;
     }
     let host = if let Some((host, port)) = authority.split_once(':') {

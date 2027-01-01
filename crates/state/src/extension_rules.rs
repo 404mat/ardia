@@ -121,8 +121,12 @@ pub fn extension_site_pattern(typed: &str) -> Option<String> {
     }
     let wildcard = rest.starts_with("*.");
     let rest = if wildcard { &rest[2..] } else { rest };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() || authority.contains(['@', '%', '\\']) {
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    if rest.as_bytes().get(end) == Some(&b'\\') {
+        return None;
+    }
+    let authority = &rest[..end];
+    if authority.is_empty() || authority.contains(['@', '%']) {
         return None;
     }
     let port = port_of(authority);
@@ -597,5 +601,14 @@ mod tests {
             vec!["Read and change your data on a number of websites"]
         );
         assert!(permission_warnings(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn extension_site_pattern_rejects_backslash_in_authority() {
+        assert_eq!(
+            extension_site_pattern("https://example.com\\@evil.com"),
+            None
+        );
+        assert_eq!(extension_site_pattern("https://example.com\\foo"), None);
     }
 }

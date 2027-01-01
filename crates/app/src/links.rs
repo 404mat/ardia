@@ -489,7 +489,7 @@ fn admit_app_url(given: &str) -> Option<String> {
         &crate::sync_engine::adapters::from_legacy_url(given),
     ));
     let rest = url.strip_prefix("ardia://")?;
-    let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
     if host.is_empty() {
         return None;
     }

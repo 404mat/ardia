@@ -424,17 +424,17 @@ impl MockState {
 }
 
 fn title_for(url: &str) -> String {
-    url.split("://")
-        .nth(1)
-        .and_then(|rest| rest.split(['/', '?', '#']).next())
-        .filter(|host| !host.is_empty())
-        .unwrap_or(url)
-        .to_owned()
+    let origin = origin_of(url).unwrap_or_default();
+    origin.split_once("://").map_or(url, |(_, h)| h).to_owned()
 }
 
 fn origin_of(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
-    let host = rest.split(['/', '?', '#']).next()?;
+    let rest = match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => rest.trim_start_matches(['/', '\\']),
+        _ => rest,
+    };
+    let host = rest.split(['/', '\\', '?', '#']).next()?;
     (!host.is_empty()).then(|| format!("{scheme}://{host}"))
 }
 

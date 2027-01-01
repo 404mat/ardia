@@ -1,7 +1,11 @@
 use std::borrow::Cow;
 mod app_route;
+mod authority;
 
 pub use app_route::{AppRoute, app_url_route};
+pub use authority::{
+    is_web_authority_scheme, split_authority, split_scheme_authority, trim_scheme_separators,
+};
 
 use crate::go_link::is_go_link;
 use crate::local_file::file_url_of_path;
@@ -181,12 +185,6 @@ pub(crate) fn web_tail(url: &str) -> Option<&str> {
     strip_prefix_ci(url, "https://").or_else(|| strip_prefix_ci(url, "http://"))
 }
 
-pub(crate) fn split_authority(rest: &str) -> (&str, &str) {
-    rest.find(['/', '?', '#'])
-        .and_then(|at| rest.split_at_checked(at))
-        .unwrap_or((rest, ""))
-}
-
 pub(crate) fn web_origin(url: &str) -> Option<(&str, &str)> {
     let (_, tail) = split_authority(web_tail(url)?);
     url.split_at_checked(url.len() - tail.len())
@@ -324,8 +322,13 @@ fn spaced_address(input: &str) -> Option<Spaced> {
     if !input.contains(' ') || input.chars().any(|c| c.is_whitespace() && c != ' ') {
         return None;
     }
-    let end = input.find(['/', '?', '#'])?;
-    if end == 0 || input.get(..end)?.contains(' ') || input.get(end..)?.starts_with("/ ") {
+    let (head, tail) = split_authority(input);
+    if head.is_empty()
+        || tail.is_empty()
+        || head.contains(' ')
+        || tail.starts_with("/ ")
+        || tail.starts_with("\\ ")
+    {
         return None;
     }
     let host = match_host(input)?;
@@ -683,20 +686,21 @@ pub fn site_origin(url: &str) -> Option<String> {
 }
 
 pub fn host_of(url: &str) -> String {
-    let Some(scheme) = scheme_of(url.trim()) else {
+    let trimmed = url.trim();
+    let Some(scheme) = scheme_of(trimmed) else {
         return String::new();
     };
-    let Some(rest) = url
-        .trim()
+    let Some(rest) = trimmed
         .strip_prefix(scheme)
         .and_then(|rest| rest.strip_prefix("://"))
     else {
         return String::new();
     };
-    let (authority, _) = split_authority(rest);
+    let (authority, _) = split_scheme_authority(scheme, rest);
     let authority = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
+    let authority = authority.split('\\').next().unwrap_or("");
     let host = if authority.starts_with('[') {
         authority.split_inclusive(']').next().unwrap_or(authority)
     } else {
@@ -725,17 +729,15 @@ pub fn url_for_display(url: &str) -> String {
         return app;
     }
     let rest = scheme_of(url)
-        .and_then(|scheme| url.strip_prefix(scheme))
-        .and_then(|tail| tail.strip_prefix("://"))
-        .map_or(url, |after| {
-            let (authority, _) = split_authority(after);
-            authority
-                .rfind('@')
-                .and_then(|at| after.get(at + 1..))
-                .unwrap_or(after)
-        });
+        .and_then(|scheme| {
+            let after = url.strip_prefix(scheme)?.strip_prefix("://")?;
+            let trimmed = trim_scheme_separators(scheme, after);
+            let at = split_scheme_authority(scheme, trimmed).0.rfind('@');
+            Some(at.and_then(|at| trimmed.get(at + 1..)).unwrap_or(trimmed))
+        })
+        .unwrap_or(url);
     let (host, tail) = rest
-        .find(['/', '?', '#', ':'])
+        .find(['/', '\\', '?', '#', ':'])
         .and_then(|at| rest.split_at_checked(at))
         .unwrap_or((rest, ""));
     let shown = format!("{}{tail}", display_host(host));
@@ -1401,6 +1403,103 @@ mod tests {
     }
 
     #[test]
+    fn backslash_terminates_host_and_preserves_file_urls() {
+        for (url, host, shown, displayed) in [
+            (
+                "https://evil.com\\@trusted.com/login",
+                "evil.com",
+                "evil.com\\@trusted.com/login",
+                "evil.com\\@trusted.com/login",
+            ),
+            (
+                "https://evil.com\\@trusted.com",
+                "evil.com",
+                "evil.com\\@trusted.com",
+                "evil.com\\@trusted.com",
+            ),
+            (
+                "https://trusted.com\\path",
+                "trusted.com",
+                "trusted.com\\path",
+                "trusted.com\\path",
+            ),
+            (
+                "https://user:pw@evil.com\\@trusted.com/login",
+                "evil.com",
+                "evil.com\\@trusted.com/login",
+                "evil.com\\@trusted.com/login",
+            ),
+            (
+                "https://\\user:pw@www.example.com/a?b",
+                "example.com",
+                "example.com/a?b",
+                "example.com/a?b",
+            ),
+            (
+                "https:///www.example.com/",
+                "example.com",
+                "example.com/",
+                "example.com",
+            ),
+            (
+                "https://xn--mnchen-3ya.de\\path",
+                "xn--mnchen-3ya.de",
+                "münchen.de\\path",
+                "münchen.de\\path",
+            ),
+            (
+                "http://[::1]:3000\\a",
+                "[::1]",
+                "[::1]:3000\\a",
+                "[::1]:3000\\a",
+            ),
+            ("https://\\", "", "", ""),
+            ("https:///", "", "", ""),
+            (
+                "file:///Users/me/doc.pdf",
+                "",
+                "/Users/me/doc.pdf",
+                "/Users/me/doc.pdf",
+            ),
+            (
+                "file:///Users/me/a@b.pdf",
+                "",
+                "/Users/me/a@b.pdf",
+                "/Users/me/a@b.pdf",
+            ),
+        ] {
+            assert_eq!(host_of(url), host, "host_of({url})");
+            assert_eq!(url_for_display(url), shown, "url_for_display({url})");
+            assert_eq!(display_url(url), displayed, "display_url({url})");
+        }
+    }
+
+    #[test]
+    fn display_keeps_non_special_userinfo_and_stops_special_hosts_at_backslash() {
+        for (url, expected) in [
+            (
+                "sftp://DOMAIN\\alice:secret@server.example/x",
+                "server.example/x",
+            ),
+            (
+                "sftp://DOMAIN\\alice:secret@server.example\\x",
+                "server.example\\x",
+            ),
+            (
+                "https://evil.example\\@trusted.example/x",
+                "evil.example\\@trusted.example/x",
+            ),
+            (
+                "file://server\\@trusted.example/x",
+                "server\\@trusted.example/x",
+            ),
+        ] {
+            assert_eq!(url_for_display(url), expected, "url_for_display({url})");
+            assert_eq!(display_url(url), expected, "display_url({url})");
+        }
+    }
+
+    #[test]
     fn display_url_trims_only_a_final_path_slash() {
         for (url, expected) in [
             ("https://a.example/", "a.example"),
@@ -1670,6 +1769,17 @@ mod tests {
             email_domain_url(&format!("a@{longest}.com")),
             Some(format!("https://{longest}.com"))
         );
+    }
+
+    #[test]
+    fn host_of_never_returns_backslash_for_non_special_schemes() {
+        assert_eq!(host_of("ardia://a\\..\\..\\evil/x"), "a");
+        assert_eq!(
+            host_of("sftp://DOMAIN\\alice:secret@server.example\\x"),
+            "server.example"
+        );
+        assert_eq!(host_of("ardia://[::1]\\..\\evil/x"), "[::1]");
+        assert_eq!(host_of("custom://alice\\name:pw@host\\evil/x"), "host");
     }
 
     proptest! {

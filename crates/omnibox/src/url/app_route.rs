@@ -21,7 +21,7 @@ pub fn app_url_route(url: &str) -> Option<AppRoute> {
     let url = &crate::new_tab::app_new_tab_address(url.to_owned());
     let rest = url
         .strip_prefix("ardia://")
-        .filter(|r| !r.is_empty() && !r.starts_with(['/', '?', '#']))?;
+        .filter(|r| !r.is_empty() && !r.starts_with(['/', '\\', '?', '#']))?;
     let (host, path) = super::split_authority(rest);
     let host = host.to_lowercase();
     if let Some(page) = APP_PAGES.iter().find(|p| **p == host) {

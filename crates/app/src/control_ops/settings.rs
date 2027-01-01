@@ -189,7 +189,7 @@ fn web_prefix(url: &str) -> bool {
         .strip_prefix("https://")
         .or_else(|| lower.strip_prefix("http://"));
     rest.and_then(|r| r.chars().next())
-        .is_some_and(|c| !"/?#".contains(c) && !c.is_whitespace())
+        .is_some_and(|c| !"/?#\\".contains(c) && !c.is_whitespace())
 }
 
 fn rule(

@@ -1782,7 +1782,7 @@ impl UtilityWindowKind {
     pub fn from_app_url(url: &str) -> Option<Self> {
         let page = url
             .strip_prefix("ardia://")?
-            .split(['/', '?', '#'])
+            .split(['/', '\\', '?', '#'])
             .next()?;
         match page {
             "import" => Some(Self::Import),

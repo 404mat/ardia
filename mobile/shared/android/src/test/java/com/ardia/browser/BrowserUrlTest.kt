@@ -14,6 +14,9 @@ class BrowserUrlTest {
         assertEquals("www.example.com", BrowserUrl.rawHost("https://www.example.com"))
         assertEquals("[::1]", BrowserUrl.host("http://[::1]:8080/"))
         assertEquals("example.com", BrowserUrl.host("https://example.com."))
+        assertEquals("example.com", BrowserUrl.host("https://\\user:pw@example.com/x"))
+        assertEquals("example.com", BrowserUrl.host("https://///example.com/x"))
+        assertEquals("evil.com", BrowserUrl.host("https://evil.com\\@trusted.com/x"))
     }
 
     @Test
@@ -21,6 +24,8 @@ class BrowserUrlTest {
         assertNull(BrowserUrl.host("mailto:a@b.c"))
         assertNull(BrowserUrl.host("about:blank"))
         assertNull(BrowserUrl.host("https://"))
+        assertNull(BrowserUrl.host("https://\\"))
+        assertNull(BrowserUrl.host("file:///tmp/a"))
         assertNull(BrowserUrl.host("example.com"))
     }
 
@@ -36,6 +41,8 @@ class BrowserUrlTest {
     @Test
     fun pathStopsAtQueryAndFragment() {
         assertEquals("/store/apps/details", BrowserUrl.path("https://play.google.com/store/apps/details?id=x#y"))
+        assertEquals("/store/apps/details", BrowserUrl.path("https://\\play.google.com/store/apps/details?id=x"))
+        assertEquals("/store/apps/details", BrowserUrl.path("https://play.google.com\\store/apps/details?id=x"))
         assertEquals("/", BrowserUrl.path("https://example.com"))
         assertEquals("/", BrowserUrl.path("https://example.com?q=1"))
         assertEquals("", BrowserUrl.path("tel:123"))

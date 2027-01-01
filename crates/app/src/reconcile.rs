@@ -51,7 +51,7 @@ pub(crate) fn engine_restore_url(url: &str) -> String {
     let target = state::omnibox::url::to_engine_url(url);
     let lower = target.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("chrome://") {
-        let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+        let (host, _) = state::omnibox::url::split_authority(rest.trim_start_matches(['/', '\\']));
         if BLOCKED_RESTORE_CHROME_HOSTS.contains(&host) {
             return String::new();
         }
@@ -10103,6 +10103,9 @@ mod tests {
             "ardia://restart",
             "ARDIA://Restart/now",
             "chrome://restart",
+            "chrome://crash\\x",
+            "chrome://\\crash",
+            "chrome:///crash",
             "about:restart",
             "ardia://quit",
             "ardia://crash",

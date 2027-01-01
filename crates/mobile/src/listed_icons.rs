@@ -23,8 +23,19 @@ struct ShownRows {
 
 fn site_of(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
-    let host = rest.split(['/', '?', '#', '\\']).next()?;
-    Some(format!("{scheme}://{host}"))
+    let rest = if scheme.eq_ignore_ascii_case("http")
+        || scheme.eq_ignore_ascii_case("https")
+        || scheme.eq_ignore_ascii_case("ws")
+        || scheme.eq_ignore_ascii_case("wss")
+        || scheme.eq_ignore_ascii_case("ftp")
+    {
+        rest.trim_start_matches(['/', '\\'])
+    } else {
+        rest
+    };
+    let authority = rest.split(['/', '?', '#', '\\']).next()?;
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    (!host.is_empty()).then(|| format!("{scheme}://{host}"))
 }
 
 impl ShownRows {
@@ -94,5 +105,23 @@ impl History {
             })
         };
         self.inner.worker.run(work).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::site_of;
+
+    #[test]
+    fn site_of_trims_leading_separators_for_web_schemes() {
+        assert_eq!(
+            site_of("https://\\user@example.com/x").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            site_of("https://evil.com\\@good.com/x").as_deref(),
+            Some("https://evil.com")
+        );
+        assert_eq!(site_of("https://\\"), None);
     }
 }
