@@ -11,6 +11,7 @@ import { defaultPath } from "../media/paths.ts";
 import type { Listener } from "../state/state.ts";
 import { activate, captureOf, releaseClaim, removeListener, type Tracing } from "./store.ts";
 import { namedError } from "../errors.ts";
+import { splitCsv, trimSpace } from "../../util/space.ts";
 
 export const TRACE_EVENT_LIMIT = 2_000_000;
 export const TRACE_END_WAIT = 60;
@@ -47,10 +48,19 @@ function within<T>(work: Promise<T>, seconds: number): Promise<T> {
 }
 
 export function traceConfig(categories: readonly string[]): Record<string, unknown> {
-  return {
-    includedCategories: categories.filter((category) => !category.startsWith("-")),
-    excludedCategories: categories.filter((category) => category.startsWith("-") && category !== "-*").map((category) => category.slice(1)),
-  };
+  const includedCategories: string[] = [];
+  const excludedCategories: string[] = [];
+  for (const raw of categories) {
+    const category = trimSpace(raw);
+    if (!category) continue;
+    if (category.startsWith("-")) {
+      const excluded = trimSpace(category.slice(1));
+      if (excluded && excluded !== "*") excludedCategories.push(excluded);
+    } else {
+      includedCategories.push(category);
+    }
+  }
+  return { includedCategories, excludedCategories };
 }
 
 export async function tracing(ctx: Ctx, argv: string[], kind: string): Promise<Result> {
@@ -60,7 +70,10 @@ export async function tracing(ctx: Ctx, argv: string[], kind: string): Promise<R
   const capture = captureOf(ctx.state);
   if (args[0] === "start") {
     if (capture.tracing !== null) throw new BrowseError("A trace is already recording; stop it first");
-    const categories = options["categories"] ? (options["categories"] as string).split(",") : DEFAULT_CATEGORIES;
+    const given = typeof options["categories"] === "string"
+      ? splitCsv(options["categories"]).filter((category) => !category.startsWith("-") || trimSpace(category.slice(1)) !== "")
+      : [];
+    const categories = given.length > 0 ? given : DEFAULT_CATEGORIES;
     let finish = () => {};
     const done = new Promise<void>((resolve) => {
       finish = resolve;

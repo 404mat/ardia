@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { auditLines, axeSource, AXE_MISSING } from "../../src/browse/capture/audit.ts";
+import { auditLines, axeSource, AXE_MISSING, cmdA11y } from "../../src/browse/capture/audit.ts";
 import { closeCaptures } from "../../src/browse/capture/close.ts";
 import { cmdConsole, cmdErrors } from "../../src/browse/capture/console.ts";
 import { cmdNetwork, credentialsFor, enableCredentials, handlePaused, requestRow, statusMatches } from "../../src/browse/capture/network.ts";
@@ -220,6 +220,34 @@ describe("network", () => {
     await expect(cmdNetwork(ctx, ["har", "stop"])).rejects.toThrow("No HAR recording is running");
   });
 
+  test("type and resource-type filters drop empty items and treat blank lists as unfiltered", async () => {
+    const { ctx, state } = rig();
+    const page = await state.page();
+    await cmdNetwork(ctx, ["requests"]);
+    emit(state, page, "Network.requestWillBeSent", { requestId: "R1", type: "Fetch", request: { url: "http://x/data.json", method: "GET", headers: {} }, wallTime: 1 });
+    emit(state, page, "Network.requestWillBeSent", { requestId: "R2", type: "", request: { url: "http://x/empty", method: "GET", headers: {} }, wallTime: 2 });
+    expect((await cmdNetwork(ctx, ["requests", "--type", "fetch, "])).text).toBe("[R1] GET http://x/data.json (Fetch) pending");
+    expect((await cmdNetwork(ctx, ["requests", "--type", " , "])).text).toBe("[R1] GET http://x/data.json (Fetch) pending\n[R2] GET http://x/empty (Other) pending");
+
+    const routed = rig();
+    const routedPage = await routed.state.page();
+    await cmdNetwork(routed.ctx, ["route", "*", "--abort", "--resource-type", "image, "]);
+    await handlePaused(routed.ctx, routedPage, { requestId: "I1", resourceType: "Image", request: { url: "http://x/a.png" } });
+    await handlePaused(routed.ctx, routedPage, { requestId: "E1", resourceType: "", request: { url: "http://x/empty" } });
+    expect(routed.browser.sent.filter((entry) => entry.method.startsWith("Fetch.") && entry.method !== "Fetch.enable").map((entry) => entry.method)).toEqual([
+      "Fetch.failRequest",
+      "Fetch.continueRequest",
+    ]);
+
+    const blankRoute = rig();
+    const blankPage = await blankRoute.state.page();
+    await cmdNetwork(blankRoute.ctx, ["route", "*", "--abort", "--resource-type", " , "]);
+    await handlePaused(blankRoute.ctx, blankPage, { requestId: "F1", resourceType: "Fetch", request: { url: "http://x/data.json" } });
+    expect(blankRoute.browser.sent.filter((entry) => entry.method.startsWith("Fetch.") && entry.method !== "Fetch.enable").map((entry) => entry.method)).toEqual([
+      "Fetch.failRequest",
+    ]);
+  });
+
   test("HAR stop preserves postData.mimeType regardless of Content-Type header case", async () => {
     const { ctx, state } = rig((method) => (method === "Network.getResponseBody" ? { body: "", base64Encoded: false } : undefined));
     const page = await state.page();
@@ -297,6 +325,37 @@ describe("network", () => {
 describe("trace", () => {
   test("categories split into included and excluded like Python", () => {
     expect(traceConfig(["-*", "a", "-b"])).toEqual({ includedCategories: ["a"], excludedCategories: ["b"] });
+    expect(traceConfig([" -* ", " a ", " -b ", "", " ", "-", " - ", "- c", "- *"])).toEqual({ includedCategories: ["a"], excludedCategories: ["b", "c"] });
+    expect(traceConfig(["-", " - ", "", " "])).toEqual({ includedCategories: [], excludedCategories: [] });
+  });
+
+  test("--categories trims spaces, drops empty entries and lone dashes, and keeps -* explicit", async () => {
+    const started = async (kind: "trace" | "profiler", ...flags: string[]) => {
+      const { browser, ctx } = rig();
+      await tracing(ctx, ["start", ...flags], kind);
+      return browser.sent.find((entry) => entry.method === "Tracing.start")?.params["traceConfig"];
+    };
+    const plain = { includedCategories: ["v8.execute", "devtools.timeline"], excludedCategories: ["toplevel"] };
+    const samples = [
+      "v8.execute,devtools.timeline,-toplevel",
+      "v8.execute, devtools.timeline, -toplevel",
+      " v8.execute ,\tdevtools.timeline,,-toplevel, ",
+      "v8.execute, devtools.timeline, - toplevel",
+      "v8.execute, -, - , devtools.timeline, -toplevel",
+    ];
+    for (const kind of ["trace", "profiler"] as const) {
+      for (const given of samples) {
+        expect(await started(kind, "--categories", given)).toEqual(plain);
+      }
+    }
+    expect(await started("trace", "--categories", "-*, blink.console")).toEqual({ includedCategories: ["blink.console"], excludedCategories: [] });
+    for (const given of ["-*", " -* ", "- *"]) {
+      expect(await started("trace", "--categories", given)).toEqual({ includedCategories: [], excludedCategories: [] });
+    }
+    const defaults = await started("trace");
+    for (const given of ["", " ", ",", " , ", "-", " - ", " - , - , "]) {
+      expect(await started("trace", "--categories", given)).toEqual(defaults);
+    }
   });
 
   test("stop waits for tracingComplete and writes ASCII-escaped spaced JSON", async () => {
@@ -417,6 +476,30 @@ describe("a11y", () => {
       incomplete: [],
     };
     expect(auditLines(data)).toEqual(["violations: 1  incomplete: 0  passes: 3", "Violations:", "  [n/a] x: Help (1 node)", "    http://h", "    - #a > ['#host', 'b']"]);
+  });
+
+  test("cmdA11y trims --tags and drops empty entries", async () => {
+    const seenTags: unknown[] = [];
+    const { ctx, state } = rig((method, params) => {
+      if (method !== "Runtime.callFunctionOn") return undefined;
+      const fn = String(params["functionDeclaration"]);
+      if (fn.includes("typeof axe !== 'undefined'")) return { result: { type: "boolean", value: true } };
+      const args = (params["arguments"] as { value: unknown }[] | undefined) ?? [];
+      seenTags.push(args[1]?.value);
+      return {
+        result: {
+          type: "object",
+          value: { counts: { violations: 0, incomplete: 0, passes: 1, inapplicable: 0 }, violations: [], incomplete: [] },
+        },
+      };
+    });
+    const page = await state.page();
+    page.mainFrame = "F1";
+    page.frames.set("F1", { id: "F1", parent: null, url: "https://a.example/", origin: "https://a.example", loader: "L1", name: "" });
+    page.worlds.set("F1", ["L1", 1, "OBJ1"]);
+    await cmdA11y(ctx, ["--tags", " wcag2a , , wcag2aa , "]);
+    await cmdA11y(ctx, ["--tags", " , "]);
+    expect(seenTags).toEqual([["wcag2a", "wcag2aa"], []]);
   });
 });
 

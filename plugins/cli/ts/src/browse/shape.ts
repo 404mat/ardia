@@ -1,6 +1,6 @@
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { BrowseError, Usage } from "./daemon-errors.ts";
-import { trimSpace } from "../util/space.ts";
+import { splitCsv, trimSpace } from "../util/space.ts";
 import { codePointCount, codePoints } from "../util/codepoints.ts";
 import { TypedError } from "../util/exceptions.ts";
 import { parseIntText } from "../util/numbers.ts";
@@ -27,7 +27,7 @@ function partition(text: string, separator: string): [string, string, string] {
 
 export function parseShape(fields?: string | null, where?: readonly string[] | null, limit?: string | bigint | number | null): Shape {
   const shape = new Shape();
-  if (fields) shape.fields = fields.split(",").map((name) => trimSpace(name)).filter((name) => name);
+  if (fields) shape.fields = splitCsv(fields);
   for (const clause of where ?? []) {
     const [name, sep, value] = partition(clause, "=");
     if (!sep || !trimSpace(name)) throw new Usage(`--where takes field=value (case-insensitive contains), not ${reprText(clause)}`);

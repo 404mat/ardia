@@ -17,7 +17,7 @@ import { Log, type LogSink } from "./log.ts";
 import { type Hook, HooksError, HookValueError, makeHook, MIN_IDLE, parseDuration, readHooks } from "./model.ts";
 import { HooksWatch, LAUNCH_STATE, Service, watchHooks } from "./service.ts";
 import { osErrorText, strerrorOr } from "../util/os-errors.ts";
-import { splitlines, trimSpace } from "../util/space.ts";
+import { splitCsv, splitlines, trimSpace } from "../util/space.ts";
 
 const NO_WINDOWS_SERVICE = "Windows has no background service for hooks yet: they run while `ardia hooks run` is open in a terminal";
 
@@ -349,7 +349,7 @@ export async function cmdOn(io: CommandIo, args: OnArgs): Promise<number> {
   let hook: Hook;
   try {
     const idle = idleSeconds(args.idle);
-    hook = makeHook("on", args.events.split(",").filter((event) => event !== ""), args.match, args.program, args.timeout, idle, args.fullUrls);
+    hook = makeHook("on", splitCsv(args.events), args.match, args.program, args.timeout, idle, args.fullUrls);
   } catch (error) {
     if (!(error instanceof HookValueError)) throw error;
     io.err(`ardia on: ${error.message}`);

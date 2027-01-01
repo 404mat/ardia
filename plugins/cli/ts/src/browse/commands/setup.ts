@@ -11,6 +11,7 @@ import { startConsole } from "../capture/console.ts";
 import { addInitScript } from "./pagejs.ts";
 import { TypedError } from "../../util/exceptions.ts";
 import { reprText } from "../../util/repr.ts";
+import { splitCsv, trimSpace } from "../../util/space.ts";
 
 export const INSTANT_MOTION_RATE = 1000;
 
@@ -296,7 +297,7 @@ function list(value: unknown): string[] {
 
 export function takeOpenOptions(ctx: Ctx, options: Record<string, unknown>): void {
   const enable = list(ctx.options["enable"]);
-  for (const value of list(options["enable"])) enable.push(...value.split(","));
+  for (const value of list(options["enable"])) enable.push(...splitCsv(value));
   ctx.options["enable"] = enable;
   ctx.options["init_scripts"] = [...list(ctx.options["init_scripts"]), ...list(options["init_script"])];
   if (options["capture_console"]) ctx.options["capture_console"] = true;
@@ -325,7 +326,9 @@ export async function withOpenModes<T>(ctx: Ctx, page: Page, work: () => Promise
 }
 
 export async function applyOpenOptions(ctx: Ctx, page: Page): Promise<void> {
-  for (const feature of list(ctx.options["enable"])) {
+  for (const raw of list(ctx.options["enable"])) {
+    const feature = trimSpace(raw);
+    if (!feature) continue;
     if (feature !== "react-devtools") throw new BrowseError(`Unknown --enable feature: ${feature} (react-devtools)`);
     if (![...page.initScripts.values()].includes("react")) await addInitScript(ctx.state, page, REACT_HOOK, "react");
   }

@@ -10,6 +10,7 @@ import type { Listener } from "../state/state.ts";
 import { record } from "../state/records.ts";
 import { askArdia, askArdiaAboutTab } from "./inspect.ts";
 import { activate, removeListener } from "./store.ts";
+import { splitCsv } from "../../util/space.ts";
 
 export const ISSUE_SETTLE = 0.3;
 export const ISSUE_LIMIT = 500;
@@ -204,9 +205,10 @@ async function computedStyles(page: Page, session: string | null, nodeId: unknow
   return out;
 }
 
-function wantedProperties(given: unknown): Set<string> | null {
+export function wantedProperties(given: unknown): Set<string> | null {
   if (typeof given !== "string") return null;
-  return new Set(given.split(",").map((name) => name.trim()).filter(Boolean));
+  const names = splitCsv(given);
+  return names.length > 0 ? new Set(names) : null;
 }
 
 export async function cmdStyles(ctx: Ctx, argv: string[]): Promise<Result> {
@@ -387,8 +389,10 @@ export function kindKey(kind: string): string {
   return kind.trim().toLowerCase().replace(/-content$/u, "").replaceAll("-", "").replaceAll("_", "");
 }
 
-function kindsOf(given: unknown): Set<string> | null {
-  return typeof given === "string" ? new Set(given.split(",").map(kindKey).filter(Boolean)) : null;
+export function kindsOf(given: unknown): Set<string> | null {
+  if (typeof given !== "string") return null;
+  const kinds = splitCsv(given).map(kindKey).filter(Boolean);
+  return kinds.length > 0 ? new Set(kinds) : null;
 }
 
 function kindOfAnswered(issue: Record<string, unknown>): string {

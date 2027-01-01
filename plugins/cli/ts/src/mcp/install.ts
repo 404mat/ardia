@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { WINDOWS } from "../paths.ts";
 import { isBareName, savedCommand } from "./command.ts";
+import { splitCsv } from "../util/space.ts";
 
 export type Client = "claude" | "codex" | "cursor";
 export const CLIENTS: readonly Client[] = ["claude", "codex", "cursor"];
@@ -63,7 +64,9 @@ export function parseManage(argv: readonly string[]): ManageArgs | { error: stri
       const given = value();
       if (given === null) return { error: "--client needs claude, codex, cursor or all" };
       const picked: Client[] = [];
-      for (const part of given.split(",").map((item) => item.trim().toLowerCase())) {
+      const parts = splitCsv(given).map((item) => item.toLowerCase());
+      if (parts.length === 0) return { error: "--client needs claude, codex, cursor or all" };
+      for (const part of parts) {
         if (part === "all") picked.push(...CLIENTS);
         else if ((CLIENTS as readonly string[]).includes(part)) picked.push(part as Client);
         else return { error: `--client takes claude, codex, cursor or all, not ${part}` };

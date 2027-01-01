@@ -14,7 +14,7 @@ export { CDP_FLAGS, CDP_METHOD, CDP_SUBCOMMAND_FLAGS, CDP_SUBCOMMAND_USAGE, CDP_
 import { CDP_FLAGS, CDP_METHOD, CDP_SUBCOMMAND_FLAGS, CDP_SUBCOMMAND_USAGE, CDP_SUBCOMMANDS, CDP_USAGE, type CdpSubcommand, cdpSubcommand, missingOperand } from "./cdp-args.ts";
 import { need, parse } from "./parse.ts";
 import { noteRawThrottle } from "../changes/throttle.ts";
-import { trimSpace } from "../../util/space.ts";
+import { splitCsv, trimSpace } from "../../util/space.ts";
 
 const WAIT_TIMEOUT = 10;
 
@@ -99,7 +99,7 @@ export function checkCdpArgs(argv: readonly string[]): CdpParsed {
 }
 
 function eventPattern(pattern: string): string {
-  if (pattern === "") throw new Usage("The event pattern is empty; give Domain.event, Domain.* or Domain, * for every event, or leave --match out");
+  if (splitCsv(pattern).length === 0) throw new Usage("The event pattern is empty; give Domain.event, Domain.* or Domain, * for every event, or leave --match out");
   try {
     raw.eventMatcher(pattern);
   } catch (error) {

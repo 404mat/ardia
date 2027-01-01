@@ -72,6 +72,10 @@ export function trimSpaceEnd(text: string): string {
   return end === text.length ? text : text.slice(0, end);
 }
 
+export function splitCsv(text: string): string[] {
+  return text.split(",").map((item) => trimSpace(item)).filter(Boolean);
+}
+
 export function joinedWords(text: string): string {
   const words: string[] = [];
   let index = 0;

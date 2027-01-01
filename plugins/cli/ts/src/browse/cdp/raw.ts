@@ -3,6 +3,7 @@ import type { State } from "../state/state.ts";
 import type { Browser, CdpResult } from "./browser.ts";
 import { Cancelled, currentSignal, later } from "./cancel.ts";
 import { timerMs } from "./link.ts";
+import { splitCsv } from "../../util/space.ts";
 
 export const BROWSER = "browser";
 export const SESSION_GONE = ["Session with given id not found", "No session with given id", "no attached session has that sessionId"];
@@ -26,7 +27,7 @@ export const TOTAL_CHARS = 32 * 1024 * 1024;
 export const READ_LIMIT = 100;
 export const DETACH_TIMEOUT = 5;
 export const PATTERN_CHARS = 256;
-const EVENT_PATTERN = /^[A-Za-z0-9_.*-]+(,[A-Za-z0-9_.*-]+)*$/u;
+const EVENT_TOKEN = /^[A-Za-z0-9_.*-]+$/u;
 
 export type RawEvent = { seq: number; method: string; sessionId: string | null; text: string };
 export type ChildSession = { sessionId: string; parent: string | null; targetId: string | null; type: string | null; url: string | null };
@@ -397,10 +398,15 @@ function globMatches(parts: readonly string[], method: string): boolean {
 
 export function eventMatcher(pattern: string | null | undefined): (method: string) => boolean {
   if (pattern === null || pattern === undefined || pattern === "" || pattern === "*") return () => true;
-  if (pattern.length > PATTERN_CHARS || !EVENT_PATTERN.test(pattern)) {
+  if (pattern.length > PATTERN_CHARS) {
     throw new BrowseError(`${pattern.slice(0, 80)} isn't an event pattern; give Domain.event, Domain.* or Domain (commas between several)`, null, "usage");
   }
-  const tests = pattern.split(",").map((one): ((method: string) => boolean) => {
+  const items = splitCsv(pattern);
+  if (items.length === 0 || items.some((one) => !EVENT_TOKEN.test(one))) {
+    throw new BrowseError(`${pattern.slice(0, 80)} isn't an event pattern; give Domain.event, Domain.* or Domain (commas between several)`, null, "usage");
+  }
+  if (items.includes("*")) return () => true;
+  const tests = items.map((one): ((method: string) => boolean) => {
     if (!one.includes(".") && !one.includes("*")) return (method) => method.startsWith(`${one}.`);
     if (!one.includes("*")) return (method) => method === one;
     const parts = one.split("*");
