@@ -12,6 +12,8 @@ const FUNCTIONS: [&str; 23] = [
     "ln", "log", "log2", "log10", "exp", "floor", "ceil", "round", "min", "max", "pow",
 ];
 
+const MULTI_ARG_FUNCTIONS: [&str; 4] = ["log", "min", "max", "pow"];
+
 fn constant(id: &str) -> Option<f64> {
     match id {
         "pi" | "π" => Some(PI),
@@ -85,7 +87,7 @@ const OPERATORS: [(&str, &str); 19] = [
     ("τ", "τ"),
 ];
 
-fn number_len(text: &str) -> usize {
+fn number_len(text: &str, allow_grouping: bool) -> usize {
     let bytes = text.as_bytes();
     let digits = |from: usize| {
         bytes
@@ -96,6 +98,11 @@ fn number_len(text: &str) -> usize {
     };
     let mut at = digits(0);
     if at > 0 {
+        if allow_grouping && (1..=3).contains(&at) && bytes.first() != Some(&b'0') {
+            while bytes.get(at) == Some(&b',') && digits(at + 1) == 3 {
+                at += 4;
+            }
+        }
         if bytes.get(at) == Some(&b'.') {
             at += 1 + digits(at + 1);
         }
@@ -116,6 +123,7 @@ fn number_len(text: &str) -> usize {
 
 fn tokenize(source: &str) -> Option<Vec<Token>> {
     let mut tokens = Vec::new();
+    let mut argument_lists: Vec<bool> = Vec::new();
     let mut rest = source;
     while !rest.is_empty() {
         let trimmed = rest.trim_start();
@@ -123,19 +131,22 @@ fn tokenize(source: &str) -> Option<Vec<Token>> {
             rest = trimmed;
             continue;
         }
-        let n = number_len(rest);
+        let n = number_len(rest, argument_lists.last() != Some(&true));
         if n > 0 {
-            let text = rest.get(..n)?.replace(".e", ".0e").replace(".E", ".0E");
-            let text = if text.ends_with('.') {
-                format!("{text}0")
-            } else {
-                text
-            };
+            let text = rest.get(..n)?.replace(',', "");
             tokens.push(Token::Num(text.parse().ok()?));
             rest = rest.get(n..)?;
             continue;
         }
         if let Some((text, op)) = OPERATORS.iter().find(|(text, _)| rest.starts_with(text)) {
+            if *op == "(" {
+                argument_lists.push(matches!(
+                    tokens.last(),
+                    Some(Token::Id(id)) if MULTI_ARG_FUNCTIONS.contains(&id.as_str())
+                ));
+            } else if *op == ")" {
+                argument_lists.pop()?;
+            }
             match *op {
                 "π" | "τ" => tokens.push(Token::Id((*op).to_owned())),
                 op => tokens.push(Token::Op(op)),
@@ -324,41 +335,8 @@ fn factorial(n: f64) -> f64 {
     (2..=n as u32).fold(1.0, |acc, k| acc * f64::from(k))
 }
 
-fn without_thousands(expression: &str) -> String {
-    let chars: Vec<char> = expression.chars().collect();
-    let mut out = String::with_capacity(expression.len());
-    for (i, &c) in chars.iter().enumerate() {
-        let separator = c == ','
-            && i > 0
-            && chars.get(i - 1).is_some_and(char::is_ascii_digit)
-            && chars
-                .get(i + 1..i + 4)
-                .is_some_and(|d| d.iter().all(char::is_ascii_digit))
-            && !chars.get(i + 4).is_some_and(char::is_ascii_digit);
-        if !separator {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn calls_function(expression: &str) -> bool {
-    let lower = expression.to_ascii_lowercase();
-    lower.char_indices().any(|(i, c)| {
-        c.is_ascii_alphabetic()
-            && lower
-                .get(i + c.len_utf8()..)
-                .is_some_and(|rest| rest.trim_start().starts_with('('))
-    })
-}
-
 pub fn evaluate(expression: &str) -> Option<f64> {
-    let source = if calls_function(expression) {
-        expression.to_owned()
-    } else {
-        without_thousands(expression)
-    };
-    let tokens = tokenize(&source)?;
+    let tokens = tokenize(expression)?;
     if tokens.is_empty() {
         return None;
     }
@@ -838,5 +816,145 @@ mod tests {
         assert_eq!(format_number(2.5e-7, 12), "2.5e-7");
         assert_eq!(format_number(123_456_789.0, 12), "123456789");
         assert_eq!(format_number(-0.000_001, 12), "-0.000001");
+    }
+
+    #[test]
+    fn multi_arg_functions_match_call_arity() {
+        let multi: Vec<&str> = FUNCTIONS
+            .iter()
+            .copied()
+            .filter(|name| call(name, &[2.0, 3.0]).is_some())
+            .collect();
+        assert_eq!(multi, MULTI_ARG_FUNCTIONS);
+    }
+
+    #[test]
+    fn thousands_separators_and_argument_commas_can_share_an_expression() {
+        for (text, expected) in [
+            ("1,000 + max(2, 3)", "1003"),
+            ("2 x (1,000 + max(2, 3))", "2006"),
+            ("sqrt(16) + 1,000", "1004"),
+            ("1,000 + max(2, 3) m to km", "1.003 km"),
+            ("1,000,000 - max(1,234, 56)", "999766"),
+            ("min(pow(2,003), 100) + 1,000.5", "1008.5"),
+            ("1,000 + MAX (1,000, 5)", "1005"),
+            ("max((1,000), 2,003)", "1000"),
+            ("min(sqrt(1,024) + 1,003)", "3"),
+            ("log(100,010) + 1,000", "1002"),
+            ("log10(1,000) + max(2, 3)", "6"),
+            ("1 + 1,000.", "1001"),
+            ("1,000. m in km", "1 km"),
+            ("1,000.e2 + 1", "100001"),
+        ] {
+            assert_eq!(shown(text).as_deref(), Some(expected), "{text}");
+        }
+        assert_eq!(
+            evaluate("1,000. + 1").map(|v| format_number(v, 12)),
+            Some("1001".into())
+        );
+        assert_eq!(
+            evaluate("1,000.e2 + 1").map(|v| format_number(v, 12)),
+            Some("100001".into())
+        );
+        assert_eq!(evaluate("1."), Some(1.0));
+        assert_eq!(evaluate("1.e2"), Some(100.0));
+        assert_eq!(evaluate("1,000."), Some(1000.0));
+        assert_eq!(evaluate("1,000.e2"), Some(100_000.0));
+        assert_eq!(evaluate("1,000)"), None);
+        assert_eq!(evaluate(")1,000"), None);
+    }
+
+    #[test]
+    fn only_valid_integer_thousands_separators_are_accepted() {
+        for text in [
+            "1.2,345 * 2",
+            "1.2,345 + 0",
+            "2 * 1.2,345",
+            "1,234.5,678 + 1",
+            "1.2,345,678 + 1",
+            ".5,000 * 2",
+            "1.2,345 km to m",
+            "log10(1.2,345)",
+            "1e0,002 * 2",
+            "1.5E+0,002 * 2",
+            "1.5e-1,000 + 1",
+            "1.2,345×2",
+            "1,5 + 1",
+            "1,2345 + 1",
+            "1,00 + max(2, 3)",
+            "1.2,345 + sqrt(4)",
+            "1e0,002 + sqrt(4)",
+            "1234,567 + 1",
+            "0,100 + 1",
+            "0,000 + 1",
+            "01,000 + 1",
+        ] {
+            assert_eq!(shown(text), None, "{text}");
+        }
+        for (text, expected) in [
+            ("1,234.5 * 2", "2469"),
+            ("1,234,567 + 1", "1234568"),
+            ("1,000 + 1.5", "1001.5"),
+            ("1.5+1,000", "1001.5"),
+            ("1,234.5 + 1,234.5", "2469"),
+            ("1,234.5 km to m", "1234500 m"),
+            ("1,000e2 + 1,000", "101000"),
+            ("1,000×2", "2000"),
+            ("e+1,000", "1002.71828183"),
+            ("2e + 1,000", "1005.43656366"),
+            ("max(1,000, 5)", "5"),
+            ("max(1.5,200)", "200"),
+        ] {
+            assert_eq!(shown(text).as_deref(), Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn thousands_separators_count_in_brackets_after_operator_words_and_constants() {
+        for (text, expected) in [
+            ("2 x (1,000 + 5)", "2010"),
+            ("20% of (1,000 + 500)", "300"),
+            ("2 X (1,000 + 5)", "2010"),
+            ("2x(1,000+5)", "2010"),
+            ("20%of(1,000+500)", "300"),
+            ("2 x ((1,000 + 5) x 2)", "4020"),
+            ("2 x (1,000.5 + 1)", "2003"),
+            ("-2 x (-1,000 - 5)", "2010"),
+            ("10% of (1,000)", "100"),
+            ("2,000 mod (1,000 + 5)", "995"),
+            ("pi (1,000 - 999)", "3.14159265359"),
+            ("pi(1,000) + 0", "3141.59265359"),
+            ("tau(1,000) + 0", "6283.18530718"),
+            ("2 x (1,000) m to km", "2 km"),
+            ("2 x max(1,000, 5)", "10"),
+            ("log10(1,000)", "3"),
+            ("2 x (log10(1,000))", "6"),
+            ("2 x log(8, 2)", "6"),
+        ] {
+            assert_eq!(shown(text).as_deref(), Some(expected), "{text}");
+        }
+        assert_eq!(
+            evaluate("pi(1,000)").map(|v| format_number(v, 12)),
+            Some("3141.59265359".into())
+        );
+        assert_eq!(
+            evaluate("tau(1,000)").map(|v| format_number(v, 12)),
+            Some("6283.18530718".into())
+        );
+        assert_eq!(shown("pi(1,000)"), None);
+        assert_eq!(shown("tau(1,000)"), None);
+        for word in [
+            " x ", "x", " X ", " × ", " of ", "of", " mod ", " ", " pi ", " e ", " tau ",
+        ] {
+            let grouped = evaluate(&format!("3{word}(1,000 + 5)"));
+            assert!(grouped.is_some(), "{word}");
+            assert_eq!(grouped, evaluate(&format!("3{word}(1000 + 5)")), "{word}");
+        }
+        for text in [
+            "pizza places (chicago, il) x 2",
+            "population of (1,000 islands)",
+        ] {
+            assert_eq!(shown(text), None, "{text}");
+        }
     }
 }

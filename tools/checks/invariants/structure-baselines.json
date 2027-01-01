@@ -339,7 +339,7 @@
     "productionLines": 725
   },
   "crates/omnibox/src/calc.rs": {
-    "productionLines": 699
+    "productionLines": 672
   },
   "crates/omnibox/src/host_idn.rs": {
     "productionLines": 852
