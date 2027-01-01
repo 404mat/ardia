@@ -810,8 +810,10 @@ export async function appActiveTarget(state: AppTabState, timeout = WINDOWS_TIME
 }
 
 export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 2, listed?: (rows: readonly AppRow[]) => void): Promise<Map<string, string>> {
+  const signal = currentSignal();
   const deadline = monotonic() + timeout;
   const windows = await appWindows(state, timeout);
+  if (signal?.aborted) throw new Cancelled();
   if (windows === null) return new Map();
   const rows = appTabRows(windows);
   listed?.(rows);
@@ -831,8 +833,11 @@ export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 
           });
         }
       }
-    } catch {}
+    } catch (error) {
+      if (error instanceof Cancelled || signal?.aborted) throw error instanceof Cancelled ? error : new Cancelled();
+    }
   }
+  if (signal?.aborted) throw new Cancelled();
   for (const [target, entry] of paired) {
     state.appTabs.set(target, entry.app);
     state.appGenerations.set(target, entry.generation);

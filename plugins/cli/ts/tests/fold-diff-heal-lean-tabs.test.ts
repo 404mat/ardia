@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import * as cancel from "../src/browse/cdp/cancel.ts";
 import { arrival } from "../src/browse/changes/observe.ts";
 import { entry, foldSameOriginChrome, markRowChrome, type Row, type View } from "../src/browse/changes/report.ts";
 import { Node } from "../src/browse/snapshot/tree.ts";
@@ -20,33 +21,86 @@ import { BrowseError, CdpError, Gated, StaleRef } from "../src/browse/daemon-err
 import { tabNamed } from "../src/browse/daemon/lanes.ts";
 import { Result } from "../src/browse/daemon/render.ts";
 import { begin } from "../src/browse/metrics.ts";
+import { dropSpare, resetSpares, stopSpares } from "../src/browse/script/host.ts";
 import { cmdScript } from "../src/browse/script/script.ts";
+import { appTabMap, resetControlPool } from "../src/browse/state/apptabs.ts";
 import { COMMAND_FLAGS } from "../src/browse/tables.ts";
 import { COMMANDS } from "../src/browse/help-text.ts";
 import type { Page } from "../src/browse/state/page.ts";
-import { targetScope } from "../src/browse/state/state.ts";
+import { type State, targetScope } from "../src/browse/state/state.ts";
 import { SOCKET_FILE } from "../src/browse/daemon/announce.ts";
 import { cleanup, emit, rig } from "./m3/capture-helpers.ts";
+import { MAIN, type Script } from "./m3/core-helpers.ts";
 
-const socketDirs: { dir: string; server: net.Server }[] = [];
+const socketDirs: { dir: string; server: net.Server; sockets: Set<net.Socket>; state: { disconnect?: () => Promise<void> } }[] = [];
 
-afterEach(() => {
+beforeAll(() => {
+  stopSpares();
+});
+
+afterEach(async () => {
+  dropSpare();
   cleanup();
-  for (const { dir, server } of socketDirs.splice(0)) {
+  for (const { dir, server, sockets, state } of socketDirs.splice(0)) {
+    await state.disconnect?.().catch(() => undefined);
+    for (const socket of sockets) socket.destroy();
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+  resetControlPool();
 });
 
-async function withControlSocket(state: { endpoint: unknown }): Promise<void> {
+afterAll(() => {
+  resetSpares();
+});
+
+async function withControlSocket(state: { endpoint: unknown; disconnect?: () => Promise<void> }): Promise<void> {
   const dir = fs.mkdtempSync(path.join("/tmp", "acw20-lean-"));
-  const server = net.createServer();
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.end();
+  });
   const sockPath = path.join(dir, SOCKET_FILE);
   await new Promise<void>((resolve) => server.listen(sockPath, () => resolve()));
+  server.unref();
   fs.chmodSync(sockPath, 0o600);
-  socketDirs.push({ dir, server });
+  socketDirs.push({ dir, server, sockets, state });
   Object.defineProperty(state, "dataDir", { value: dir, configurable: true });
   state.endpoint = { ws: "ws://127.0.0.1:9222/devtools/browser/1", source: "--port 9222", explicit: true, active: null, instance: "127.0.0.1:9222/devtools/browser/1" };
+}
+
+function mockNavigations(stateOf: () => Pick<State, "onEvent">): Script {
+  let count = 0;
+  const frames = new Map<string, { url: string; loaderId: string; origin: string }>();
+  return (method, params, session) => {
+    if (method === "Page.getFrameTree" && session !== null) {
+      const frame = frames.get(session);
+      if (frame !== undefined) {
+        return { frameTree: { frame: { id: MAIN, url: frame.url, securityOrigin: frame.origin, loaderId: frame.loaderId, name: "" }, childFrames: [] } };
+      }
+    }
+    if (method === "Page.navigate") {
+      const url = String(params["url"] ?? "");
+      let origin = "null";
+      try {
+        origin = new URL(url).origin;
+      } catch {}
+      count += 1;
+      const loaderId = `L-NAV-${count}`;
+      if (session !== null) {
+        frames.set(session, { url, loaderId, origin });
+        queueMicrotask(() => {
+          const state = stateOf();
+          state.onEvent("Page.frameNavigated", { frame: { id: MAIN, url, securityOrigin: origin, loaderId } }, session);
+          state.onEvent("Page.lifecycleEvent", { frameId: MAIN, loaderId, name: "load" }, session);
+        });
+      }
+      return { frameId: MAIN, loaderId };
+    }
+    return undefined;
+  };
 }
 
 function listAxNodes(count: number, renameIndex = -1, renamedTo = "Updated"): Record<string, unknown>[] {
@@ -1051,7 +1105,6 @@ describe("edge-case regressions", () => {
           throw new BrowseError("animation setup failed", null, "cdp_error");
         };
       }
-      if (method === "Runtime.evaluate") return { result: { value: "OK" } };
       return undefined;
     });
     ctx.state.current = null;
@@ -1090,7 +1143,7 @@ describe("edge-case regressions", () => {
       expect(stillPendingAtFirstRollback).toEqual([true]);
       expect(ctx.state.opened.size).toBe(0);
       expect(ctx.state.hadTab).toBe(false);
-    }, 30000);
+    });
 
     test(`two overlapping failed background openTab calls leave hadTab false (${firstFails ? "first" : "second"} fails first)`, async () => {
       const { ctx, release, stillPendingAtFirstRollback } = overlappingFailures();
@@ -1103,7 +1156,7 @@ describe("edge-case regressions", () => {
       expect(stillPendingAtFirstRollback).toEqual([true]);
       expect(ctx.state.opened.size).toBe(0);
       expect(ctx.state.hadTab).toBe(false);
-    }, 30000);
+    });
   }
 
   test("a failed background openTab never erases hadTab that an overlapping open established, whichever starts first", async () => {
@@ -1114,7 +1167,8 @@ describe("edge-case regressions", () => {
         release = resolve;
       });
       const alive = new Set<string>();
-      const { ctx } = rig((method, params) => {
+      const nav = mockNavigations(() => ctx.state);
+      const { ctx } = rig((method, params, session) => {
         if (method === "Target.createTarget") {
           created += 1;
           alive.add(`T-HT-${created}`);
@@ -1132,8 +1186,7 @@ describe("edge-case regressions", () => {
             throw new BrowseError("animation setup failed", null, "cdp_error");
           };
         }
-        if (method === "Runtime.evaluate") return { result: { value: "OK" } };
-        return undefined;
+        return nav(method, params, session);
       });
       ctx.state.current = null;
       ctx.state.hadTab = false;
@@ -1148,12 +1201,13 @@ describe("edge-case regressions", () => {
       expect(ctx.state.opened.size).toBe(0);
       expect(ctx.state.hadTab).toBe(true);
     }
-  }, 15000);
+  });
 
   test("failed background openTab and failed plain tab new roll back hadTab and created tab without harming parallel tabs", async () => {
     let created = 0;
     const closed: string[] = [];
-    const { ctx } = rig((method, params) => {
+    const nav = mockNavigations(() => ctx.state);
+    const { ctx } = rig((method, params, session) => {
       if (method === "Target.createTarget") {
         created += 1;
         return { targetId: `T-RB-${created}` };
@@ -1168,8 +1222,7 @@ describe("edge-case regressions", () => {
       if (method === "Page.navigate" && String(params?.["url"] ?? "").includes("fail.example")) {
         return { frameId: "main", loaderId: "L-FAIL", errorText: "net::ERR_NAME_NOT_RESOLVED" };
       }
-      if (method === "Runtime.evaluate") return { result: { value: "OK" } };
-      return undefined;
+      return nav(method, params, session);
     });
     ctx.state.current = null;
     ctx.state.hadTab = false;
@@ -1231,5 +1284,153 @@ describe("edge-case regressions", () => {
     await cmdSnapshot(ctx, ["-i"]);
     ctx.state.commandsRun += 1;
     expect((await cmdSnapshot(ctx, ["-i"])).text).toContain("snapshot -i (no changes since your snapshot 1 command ago");
+  });
+
+  test("pairOpenedLater skips pairing timers when no control socket exists", async () => {
+    const sleepSpy = spyOn(cancel, "sleep");
+    try {
+      const { ctx } = rig((method) => (method === "Target.createTarget" ? { targetId: "T-SOLO" } : undefined));
+      await cmdTab(ctx, ["new", "--label", "solo"]);
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      expect(sleepSpy).not.toHaveBeenCalled();
+    } finally {
+      sleepSpy.mockRestore();
+    }
+  });
+
+  test("pairOpenedLater uses unref'd retry sleep and aborts immediately on forgetTarget and disconnect", async () => {
+    const calls: { seconds: number; signal: AbortSignal | null; unref: boolean }[] = [];
+    const waiters: { count: number; resolve: () => void }[] = [];
+    const waitForCall = (count: number) =>
+      calls.length >= count ? Promise.resolve() : new Promise<void>((resolve) => waiters.push({ count, resolve }));
+    const sleepSpy = spyOn(cancel, "sleep").mockImplementation((seconds: number, signal: AbortSignal | null = null, unref = false) => {
+      calls.push({ seconds, signal, unref });
+      for (let i = waiters.length - 1; i >= 0; i -= 1) {
+        if (calls.length >= waiters[i]!.count) {
+          const [waiter] = waiters.splice(i, 1);
+          waiter?.resolve();
+        }
+      }
+      return new Promise<void>((_resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new cancel.Cancelled());
+          return;
+        }
+        signal?.addEventListener("abort", () => reject(new cancel.Cancelled()), { once: true });
+      });
+    });
+    try {
+      const { ctx } = rig();
+      await withControlSocket(ctx.state);
+      ctx.state.created.add("T-PAIR-1");
+      ctx.state.pairOpenedLater("T-PAIR-1");
+      await waitForCall(1);
+      expect(calls[0]?.seconds).toBe(1);
+      expect(calls[0]?.unref).toBe(true);
+      expect(calls[0]?.signal?.aborted).toBe(false);
+      ctx.state.forgetTarget("T-PAIR-1");
+      expect(calls[0]?.signal?.aborted).toBe(true);
+
+      ctx.state.created.add("T-PAIR-2");
+      ctx.state.pairOpenedLater("T-PAIR-2");
+      await waitForCall(2);
+      expect(calls[1]?.seconds).toBe(1);
+      expect(calls[1]?.unref).toBe(true);
+      expect(calls[1]?.signal?.aborted).toBe(false);
+      await ctx.state.disconnect();
+      expect(calls[1]?.signal?.aborted).toBe(true);
+    } finally {
+      sleepSpy.mockRestore();
+    }
+  });
+
+  test("forgetting a tab during an in-flight tabs.list request propagates Cancelled and preserves another live tab's metadata", async () => {
+    const dir = fs.mkdtempSync(path.join("/tmp", "acw20-meta-"));
+    const sockets = new Set<net.Socket>();
+    let markArrived: () => void = () => {};
+    let markClosed: () => void = () => {};
+    let tabsListArrived = new Promise<void>((resolve) => {
+      markArrived = resolve;
+    });
+    let tabsListSocketClosed = new Promise<void>((resolve) => {
+      markClosed = resolve;
+    });
+    const resetWaiters = () => {
+      tabsListArrived = new Promise<void>((resolve) => {
+        markArrived = resolve;
+      });
+      tabsListSocketClosed = new Promise<void>((resolve) => {
+        markClosed = resolve;
+      });
+    };
+    const server = net.createServer((socket) => {
+      sockets.add(socket);
+      let isTabsListSocket = false;
+      let buf = "";
+      socket.on("close", () => {
+        sockets.delete(socket);
+        if (isTabsListSocket) markClosed();
+      });
+      socket.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        for (let at = buf.indexOf("\n"); at >= 0; at = buf.indexOf("\n")) {
+          const line = buf.slice(0, at);
+          buf = buf.slice(at + 1);
+          const msg = JSON.parse(line) as { id: number; method: string };
+          if (msg.method === "hello") {
+            socket.write(`${JSON.stringify({ id: msg.id, result: { app: "Ardia" } })}\n`);
+          } else if (msg.method === "windows") {
+            socket.write(
+              `${JSON.stringify({
+                id: msg.id,
+                result: [
+                  {
+                    id: "win-1",
+                    focused: true,
+                    tabs: [
+                      { id: "tab-a", targetId: "T-A", url: "https://a.example/", title: "A" },
+                      { id: "tab-b", targetId: "T-B", url: "https://b.example/", title: "B" },
+                    ],
+                  },
+                ],
+              })}\n`,
+            );
+          } else if (msg.method === "tabs.list") {
+            isTabsListSocket = true;
+            markArrived();
+          }
+        }
+      });
+    });
+    const sockPath = path.join(dir, SOCKET_FILE);
+    await new Promise<void>((resolve) => server.listen(sockPath, () => resolve()));
+    server.unref();
+    fs.chmodSync(sockPath, 0o600);
+    const { ctx } = rig();
+    socketDirs.push({ dir, server, sockets, state: ctx.state });
+    Object.defineProperty(ctx.state, "dataDir", { value: dir, configurable: true });
+    ctx.state.endpoint = { ws: "ws://127.0.0.1:9222/devtools/browser/1", source: "--port 9222", explicit: true, active: null, instance: "127.0.0.1:9222/devtools/browser/1" };
+    ctx.state.targetInfos.set("T-A", { targetId: "T-A", type: "page", url: "https://a.example/", title: "A" });
+    ctx.state.targetInfos.set("T-B", { targetId: "T-B", type: "page", url: "https://b.example/", title: "B" });
+    ctx.state.appTabs.set("T-B", "tab-b");
+    ctx.state.appTabMeta.set("T-B", { profile: "p-work", container: "Banking" });
+
+    const ac = new AbortController();
+    const mapping = cancel.withSignal(ac.signal, () => appTabMap(ctx.state));
+    await tabsListArrived;
+    ac.abort();
+    await expect(mapping).rejects.toBeInstanceOf(cancel.Cancelled);
+    expect(ctx.state.appTabMeta.get("T-B")).toEqual({ profile: "p-work", container: "Banking" });
+    expect(ctx.state.appTabs.has("T-A")).toBe(false);
+
+    resetWaiters();
+    ctx.state.created.add("T-A");
+    ctx.state.pairOpenedLater("T-A");
+    await tabsListArrived;
+    ctx.state.forgetTarget("T-A");
+    await tabsListSocketClosed;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(ctx.state.appTabMeta.get("T-B")).toEqual({ profile: "p-work", container: "Banking" });
+    expect(ctx.state.appTabs.has("T-A")).toBe(false);
   });
 });

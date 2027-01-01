@@ -11,7 +11,7 @@ import { release as releaseClaims } from "../daemon/claims.ts";
 import { DEVTOOLS_ENDPOINT_METHOD, type Endpoint, unreachableMessage } from "../endpoint.ts";
 import { clock, flag, spent } from "../metrics.ts";
 import { wallSeconds } from "../tokens.ts";
-import { APP_TAB, appActiveTarget, appTabError, appTabMap, type AppTabMeta, appTabTarget, releaseControlGrant } from "./apptabs.ts";
+import { APP_TAB, appActiveTarget, appTabError, appTabMap, type AppTabMeta, appTabTarget, controlSocket, releaseControlGrant } from "./apptabs.ts";
 import { detachedError, type Element, Page, quiet, WORLD_NAME } from "./page.ts";
 import * as pierce from "./pierce.ts";
 import { type Json, record } from "./records.ts";
@@ -348,6 +348,7 @@ export class State extends Refs implements temptabs.TempTabState {
   announced: Caller | null = null;
   private currentTarget: string | null = null;
   private discovering = false;
+  private readonly pairingTabs = new Map<string, AbortController>();
 
   constructor(
     readonly config: StateConfig,
@@ -478,6 +479,7 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   async disconnect(): Promise<void> {
+    this.stopAllPairing();
     const browser = this.browser;
     this.browser = null;
     for (const page of this.pages.values()) page.detach();
@@ -543,6 +545,7 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   forgetTarget(targetId: string): void {
+    this.stopPairing(targetId);
     this.usedAt.delete(targetId);
     const page = this.pages.get(targetId);
     const lost = this.asLost(targetId);
@@ -665,13 +668,34 @@ export class State extends Refs implements temptabs.TempTabState {
     return app !== undefined && this.recordedTabs()?.get(app)?.target === targetId;
   }
 
+  private stopPairing(targetId: string): void {
+    const stop = this.pairingTabs.get(targetId);
+    if (stop === undefined) return;
+    this.pairingTabs.delete(targetId);
+    stop.abort();
+  }
+
+  private stopAllPairing(): void {
+    for (const stop of this.pairingTabs.values()) stop.abort();
+    this.pairingTabs.clear();
+  }
+
   pairOpenedLater(targetId: string): void {
-    withSignal(null, () => {
+    if (controlSocket(this) === null) return;
+    this.stopPairing(targetId);
+    const stop = new AbortController();
+    this.pairingTabs.set(targetId, stop);
+    withSignal(stop.signal, () => {
       void (async () => {
-        for (let attempt = 0; attempt < PAIR_TRIES; attempt += 1) {
-          if (attempt > 0) await sleep(PAIR_WAIT);
-          if (!this.created.has(targetId) || this.endpoint === null || this.recorded(targetId)) return;
-          await appTabMap(this).catch(() => undefined);
+        try {
+          for (let attempt = 0; attempt < PAIR_TRIES; attempt += 1) {
+            if (stop.signal.aborted || !this.created.has(targetId) || this.endpoint === null || controlSocket(this) === null || this.recorded(targetId)) return;
+            await appTabMap(this).catch(() => undefined);
+            if (attempt + 1 >= PAIR_TRIES || stop.signal.aborted || !this.created.has(targetId) || this.endpoint === null || controlSocket(this) === null || this.recorded(targetId)) return;
+            await sleep(PAIR_WAIT, stop.signal, true);
+          }
+        } finally {
+          if (this.pairingTabs.get(targetId) === stop) this.pairingTabs.delete(targetId);
         }
       })().catch(() => {});
     });

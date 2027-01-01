@@ -11,12 +11,13 @@ export class Cancelled extends Error {
 const scope = new AsyncLocalStorage<AbortSignal | null>();
 const LONGEST_TIMER_MS = 2 ** 31 - 1;
 
-export function later(ms: number, run: () => void): () => void {
+export function later(ms: number, run: () => void, unref = false): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const until = performance.now() + ms;
   const arm = () => {
     const left = until - performance.now();
     timer = setTimeout(left > LONGEST_TIMER_MS ? arm : run, Math.min(Math.max(0, left), LONGEST_TIMER_MS));
+    if (unref) timer.unref?.();
   };
   arm();
   return () => clearTimeout(timer);
@@ -57,11 +58,11 @@ export function untilCancelled<T>(work: Promise<T>, signal: AbortSignal | null =
   });
 }
 
-export async function sleep(seconds: number, signal: AbortSignal | null = currentSignal()): Promise<void> {
+export async function sleep(seconds: number, signal: AbortSignal | null = currentSignal(), unref = false): Promise<void> {
   checkCancelled(signal);
   let stopTimer = () => {};
   const slept = new Promise<void>((resolve) => {
-    stopTimer = later(Math.max(0, seconds * 1000), resolve);
+    stopTimer = later(Math.max(0, seconds * 1000), resolve, unref);
   });
   try {
     await untilCancelled(slept, signal);
