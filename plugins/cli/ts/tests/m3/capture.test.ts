@@ -219,6 +219,79 @@ describe("network", () => {
     expect(text.endsWith('"cache": {}, "timings": {"send": 0, "wait": 0, "receive": 0}, "_resourceType": "Fetch"}]}}')).toBe(true);
     await expect(cmdNetwork(ctx, ["har", "stop"])).rejects.toThrow("No HAR recording is running");
   });
+
+  test("HAR stop preserves postData.mimeType regardless of Content-Type header case", async () => {
+    const { ctx, state } = rig((method) => (method === "Network.getResponseBody" ? { body: "", base64Encoded: false } : undefined));
+    const page = await state.page();
+    page.networkOn = true;
+    await cmdNetwork(ctx, ["har", "start"]);
+    emit(state, page, "Network.requestWillBeSent", {
+      requestId: "R1",
+      type: "Fetch",
+      request: { url: "http://x/one", method: "POST", headers: { "content-type": "application/json" }, postData: "{}" },
+      wallTime: 1,
+    });
+    emit(state, page, "Network.requestWillBeSent", {
+      requestId: "R2",
+      type: "Fetch",
+      request: { url: "http://x/two", method: "POST", headers: { "Content-type": "application/x-www-form-urlencoded" }, postData: "a=1" },
+      wallTime: 2,
+    });
+    emit(state, page, "Network.requestWillBeSent", {
+      requestId: "R3",
+      type: "Fetch",
+      request: { url: "http://x/three", method: "POST", headers: { "Content-Type": "text/plain" }, postData: "hi" },
+      wallTime: 3,
+    });
+    await cmdNetwork(ctx, ["har", "stop", "case.har"]);
+    const saved = JSON.parse(fs.readFileSync(path.join(ctx.cwd, "case.har"), "utf8")) as {
+      log: { entries: { request: { postData: { mimeType: string; text: string } } }[] };
+    };
+    expect(saved.log.entries.map((entry) => entry.request.postData)).toEqual([
+      { mimeType: "application/json", text: "{}" },
+      { mimeType: "application/x-www-form-urlencoded", text: "a=1" },
+      { mimeType: "text/plain", text: "hi" },
+    ]);
+  });
+
+  test("HAR stop captures textual response body when mimeType has uppercase characters", async () => {
+    const { ctx, state } = rig((method, params) =>
+      method === "Network.getResponseBody" ? { body: params["requestId"] === "R1" ? '{"ok":true}' : "hello", base64Encoded: false } : undefined,
+    );
+    const page = await state.page();
+    page.networkOn = true;
+    await cmdNetwork(ctx, ["har", "start"]);
+    emit(state, page, "Network.requestWillBeSent", {
+      requestId: "R1",
+      type: "Fetch",
+      request: { url: "http://x/data.json", method: "GET", headers: {} },
+      wallTime: 1,
+    });
+    emit(state, page, "Network.responseReceived", {
+      requestId: "R1",
+      response: { status: 200, statusText: "OK", mimeType: "Application/JSON", headers: {} },
+    });
+    emit(state, page, "Network.loadingFinished", { requestId: "R1", timestamp: 2, encodedDataLength: 11 });
+    emit(state, page, "Network.requestWillBeSent", {
+      requestId: "R2",
+      type: "Fetch",
+      request: { url: "http://x/note.txt", method: "GET", headers: {} },
+      wallTime: 3,
+    });
+    emit(state, page, "Network.responseReceived", {
+      requestId: "R2",
+      response: { status: 200, statusText: "OK", mimeType: "Text/Plain", headers: {} },
+    });
+    emit(state, page, "Network.loadingFinished", { requestId: "R2", timestamp: 4, encodedDataLength: 5 });
+    await cmdNetwork(ctx, ["har", "stop", "mime.har"]);
+    const saved = JSON.parse(fs.readFileSync(path.join(ctx.cwd, "mime.har"), "utf8")) as {
+      log: { entries: { response: { content: { mimeType: string; text?: string } } }[] };
+    };
+    expect(saved.log.entries.map((entry) => ({ mimeType: entry.response.content.mimeType, text: entry.response.content.text }))).toEqual([
+      { mimeType: "Application/JSON", text: '{"ok":true}' },
+      { mimeType: "Text/Plain", text: "hello" },
+    ]);
+  });
 });
 
 describe("trace", () => {

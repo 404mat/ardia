@@ -270,6 +270,12 @@ function isoSeconds(milliseconds: number): string {
   return `${new Date(Math.floor(milliseconds / 1000) * 1000).toISOString().slice(0, 19)}.${String(Math.trunc(milliseconds) % 1000).padStart(3, "0")}Z`;
 }
 
+function headerValue(headers: Json, wanted: string): string {
+  const target = wanted.toLowerCase();
+  const found = Object.entries(headers).find(([name]) => name.toLowerCase() === target);
+  return found === undefined ? "" : text(found[1]);
+}
+
 function headerList(headers: unknown): { name: string; value: unknown }[] {
   return Object.entries(record(headers)).map(([name, value]) => ({ name, value }));
 }
@@ -286,7 +292,7 @@ async function harEntry(page: Page, requestId: string, entry: Json, mode: string
     ["size", pyValue(entry["encodedDataLength"] || 0)],
     ["mimeType", pyValue(entry["mimeType"] ?? "")],
   ]);
-  const textual = TEXT_TYPES.some((marker) => mimeType.includes(marker));
+  const textual = isTextualMime(mimeType);
   if (mode !== "none" && entry["finished"] && (textual || mode === "all") && total.used < HAR_TOTAL_LIMIT) {
     const [body, encoded] = await responseBody(page, requestId, HAR_BODY_LIMIT);
     if (body !== null) {
@@ -297,8 +303,9 @@ async function harEntry(page: Page, requestId: string, entry: Json, mode: string
   }
   const headers = clipHeaders(entry["headers"]);
   const responseHeaders = clipHeaders(entry["responseHeaders"]);
-  const redirectLocation = Object.entries(responseHeaders).find(([name]) => name.toLowerCase() === "location")?.[1] ?? "";
+  const redirectLocation = headerValue(responseHeaders, "location");
   const postData = entry["postData"];
+  const postType = headerValue(headers, "content-type");
   const request = new Map<string, Value>([
     ["method", pyValue(entry["method"])],
     ["url", pyValue(maskNetworkUrl(text(entry["url"] ?? "")))],
@@ -309,7 +316,7 @@ async function harEntry(page: Page, requestId: string, entry: Json, mode: string
     ["headersSize", -1n],
     ["bodySize", BigInt(codePoints(text(postData || "")).length)],
   ]);
-  if (postData) request.set("postData", new Map<string, Value>([["mimeType", pyValue(headers["Content-Type"] ?? "")], ["text", pyValue(postData)]]));
+  if (postData) request.set("postData", new Map<string, Value>([["mimeType", pyValue(postType)], ["text", pyValue(postData)]]));
   const response = new Map<string, Value>([
     ["status", pyValue(entry["status"] || 0)],
     ["statusText", pyValue(entry["statusText"] ?? "")],
