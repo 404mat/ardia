@@ -36,7 +36,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 use crate::linux::open_pickers::OpenPickers;
 use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
 use crate::linux::{
-    Globals, Output, PendingActivation, WaylandClientStatePtr, WindowMoveStart, get_window,
+    Globals, ImeInput, Output, PendingActivation, WaylandClientStatePtr, WindowMoveStart,
+    get_window,
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
@@ -160,6 +161,7 @@ pub struct WaylandWindowState {
     kde_blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
     background_effects: Option<ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
     viewport: Option<wp_viewport::WpViewport>,
+    fractional_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
     outputs: HashMap<ObjectId, Output>,
     display: Option<(ObjectId, Output)>,
     pub(crate) globals: Globals,
@@ -693,6 +695,7 @@ impl WaylandWindowState {
         mut surface_state: WaylandSurfaceState,
         appearance: WindowAppearance,
         viewport: Option<wp_viewport::WpViewport>,
+        fractional_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
         client: WaylandClientStatePtr,
         globals: Globals,
         gpu_context: gpui_wgpu::GpuContext,
@@ -731,10 +734,7 @@ impl WaylandWindowState {
                     decoration.destroy();
                 }
                 surface_state.destroy();
-                if let Some(viewport) = &viewport {
-                    viewport.destroy();
-                }
-                surface.destroy();
+                destroy_surface(&surface, viewport.as_ref(), fractional_scale.as_ref());
                 return Err(error);
             }
         };
@@ -764,6 +764,7 @@ impl WaylandWindowState {
             kde_blur: None,
             background_effects: None,
             viewport,
+            fractional_scale,
             globals,
             outputs: HashMap::default(),
             display: None,
@@ -1464,11 +1465,19 @@ mod frame_callback_tests {
 }
 
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
-pub enum ImeInput {
-    InsertText(String),
-    SetMarkedText(String),
-    UnmarkText,
-    DeleteText,
+
+pub(super) fn destroy_surface(
+    surface: &wl_surface::WlSurface,
+    viewport: Option<&wp_viewport::WpViewport>,
+    fractional_scale: Option<&wp_fractional_scale_v1::WpFractionalScaleV1>,
+) {
+    if let Some(viewport) = viewport {
+        viewport.destroy();
+    }
+    if let Some(fractional_scale) = fractional_scale {
+        fractional_scale.destroy();
+    }
+    surface.destroy();
 }
 
 impl Drop for WaylandWindow {
@@ -1515,14 +1524,11 @@ impl Drop for WaylandWindow {
         // decorations are gone. layer_surface has no dependencies.
         state.surface_state.destroy();
 
-        // Viewport must be destroyed before the wl_surface.
-        // See https://wayland.app/protocols/viewporter#wp_viewport
-        if let Some(viewport) = &state.viewport {
-            viewport.destroy();
-        }
-
-        // The wl_surface itself should always be destroyed last.
-        state.surface.destroy();
+        destroy_surface(
+            &state.surface,
+            state.viewport.as_ref(),
+            state.fractional_scale.as_ref(),
+        );
 
         client.drop_window(&surface_id);
         let state_ptr = self.0.clone();
@@ -1569,9 +1575,10 @@ impl WaylandWindow {
         )
         .inspect_err(|_| surface.destroy())?;
 
-        if let Some(fractional_scale_manager) = globals.fractional_scale_manager.as_ref() {
-            fractional_scale_manager.get_fractional_scale(&surface, &globals.qh, surface.id());
-        }
+        let fractional_scale = globals
+            .fractional_scale_manager
+            .as_ref()
+            .map(|manager| manager.get_fractional_scale(&surface, &globals.qh, surface.id()));
 
         let viewport = globals
             .viewporter
@@ -1628,6 +1635,7 @@ impl WaylandWindow {
                 surface_state,
                 appearance,
                 viewport,
+                fractional_scale,
                 client,
                 globals,
                 gpu_context,
@@ -2616,29 +2624,14 @@ impl WaylandWindowStatePtr {
         }
     }
 
-    pub fn handle_ime(&self, ime: ImeInput) {
+    pub(crate) fn handle_ime(&self, input: ImeInput) {
         if self.is_blocked() {
             return;
         }
         let mut state = self.state.borrow_mut();
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            match ime {
-                ImeInput::InsertText(text) => {
-                    input_handler.replace_text_in_range(None, &text);
-                }
-                ImeInput::SetMarkedText(text) => {
-                    input_handler.replace_and_mark_text_in_range(None, &text, None);
-                }
-                ImeInput::UnmarkText => {
-                    input_handler.unmark_text();
-                }
-                ImeInput::DeleteText => {
-                    if let Some(marked) = input_handler.marked_text_range() {
-                        input_handler.replace_text_in_range(Some(marked), "");
-                    }
-                }
-            }
+            input.dispatch(&mut input_handler);
             self.state.borrow_mut().input_handler = Some(input_handler);
         }
     }

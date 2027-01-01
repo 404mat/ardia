@@ -1,7 +1,7 @@
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
-use crate::linux::{X11ClientStatePtr, open_pickers::OpenPickers};
+use crate::linux::{ImeInput, X11ClientStatePtr, open_pickers::OpenPickers};
 use gpui::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, FileDropEvent, ForegroundExecutor,
     GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
@@ -1533,57 +1533,15 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn handle_ime_commit(&self, text: String) {
+    pub(crate) fn handle_ime(&self, input: ImeInput) {
         if self.is_blocked() {
             return;
         }
         let mut state = self.state.borrow_mut();
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            input_handler.replace_text_in_range(None, &text);
-            let mut state = self.state.borrow_mut();
-            state.input_handler = Some(input_handler);
-        }
-    }
-
-    pub fn handle_ime_preedit(&self, text: String) {
-        if self.is_blocked() {
-            return;
-        }
-        let mut state = self.state.borrow_mut();
-        if let Some(mut input_handler) = state.input_handler.take() {
-            drop(state);
-            apply_preedit(&mut input_handler, &text);
-            let mut state = self.state.borrow_mut();
-            state.input_handler = Some(input_handler);
-        }
-    }
-
-    pub fn handle_ime_unmark(&self) {
-        if self.is_blocked() {
-            return;
-        }
-        let mut state = self.state.borrow_mut();
-        if let Some(mut input_handler) = state.input_handler.take() {
-            drop(state);
-            input_handler.unmark_text();
-            let mut state = self.state.borrow_mut();
-            state.input_handler = Some(input_handler);
-        }
-    }
-
-    pub fn handle_ime_delete(&self) {
-        if self.is_blocked() {
-            return;
-        }
-        let mut state = self.state.borrow_mut();
-        if let Some(mut input_handler) = state.input_handler.take() {
-            drop(state);
-            if let Some(marked) = input_handler.marked_text_range() {
-                input_handler.replace_text_in_range(Some(marked), "");
-            }
-            let mut state = self.state.borrow_mut();
-            state.input_handler = Some(input_handler);
+            input.dispatch(&mut input_handler);
+            self.state.borrow_mut().input_handler = Some(input_handler);
         }
     }
 
@@ -2700,15 +2658,6 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
         (self.callback)();
     }
 }
-
-fn apply_preedit(input_handler: &mut PlatformInputHandler, text: &str) {
-    if !text.is_empty() || input_handler.marked_text_range().is_some() {
-        input_handler.replace_and_mark_text_in_range(None, text, None);
-    }
-}
-
-#[cfg(test)]
-mod preedit_tests;
 
 #[cfg(test)]
 mod zoom_tests {

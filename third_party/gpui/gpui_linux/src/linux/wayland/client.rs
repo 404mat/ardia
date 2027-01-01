@@ -86,14 +86,14 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
 use super::{
     display::{WaylandDisplay, refresh_interval_from_millihertz},
-    window::{ImeInput, WaylandWindowStatePtr},
+    window::WaylandWindowStatePtr,
 };
 
 use crate::fast::click_count::ClickCount;
 use crate::fast::held_pointer::{Enter, Entered, HeldPointer};
 use crate::linux::external_drop::{DroppedPayload, TEXT_MIME_TYPES, URI_LIST};
 use crate::linux::{
-    LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES, capslock_from_xkb,
+    ImeInput, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES, capslock_from_xkb,
     compose::Compose,
     cursor_style_to_icon_names, keystroke_from_xkb, keystroke_underlying_dead_key,
     modifiers_from_xkb, new_xkb_context, open_uri_internal, read_fd_up_to, reveal_path_internal,
@@ -932,6 +932,16 @@ impl KeyRepeat {
         self.current_id += 1;
         self.current_keycode = None;
         self.target = None;
+    }
+}
+
+fn forget_closed_focus<W>(
+    focused: &mut Option<W>,
+    repeat: &mut KeyRepeat,
+    is_closed: impl FnOnce(&W) -> bool,
+) {
+    if focused.take_if(|window| is_closed(window)).is_some() {
+        repeat.end();
     }
 }
 
@@ -2090,10 +2100,13 @@ impl WaylandClientStatePtr {
         {
             state.mouse_focused_window = Some(window);
         }
-        if let Some(window) = state.keyboard_focused_window.take()
-            && !window.ptr_eq(&closed_window)
         {
-            state.keyboard_focused_window = Some(window);
+            let state = &mut *state;
+            forget_closed_focus(
+                &mut state.keyboard_focused_window,
+                &mut state.repeat,
+                |window| window.ptr_eq(&closed_window),
+            );
         }
         if let Some(window) = state.cursor_hidden_window.take()
             && !window.ptr_eq(&closed_window)
@@ -3811,7 +3824,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     let pre_edit =
                                         state.pre_edit_text.clone().unwrap_or(String::default());
                                     drop(state);
-                                    focused_window.handle_ime(ImeInput::SetMarkedText(pre_edit));
+                                    focused_window.handle_ime(ImeInput::Preedit(pre_edit));
                                     state = client.borrow_mut();
                                 }
 
@@ -3831,8 +3844,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                         focused_window.handle_ime(ImeInput::InsertText(pre_edit));
                                     }
                                     if let Some(current_key) = new_pre_edit {
-                                        focused_window
-                                            .handle_ime(ImeInput::SetMarkedText(current_key));
+                                        focused_window.handle_ime(ImeInput::Preedit(current_key));
                                     }
                                     compose.feed(keysym);
                                     state = client.borrow_mut();
@@ -3955,7 +3967,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                 }
             }
             zwp_text_input_v3::Event::PreeditString { text, .. } => {
-                state.composing = true;
+                state.composing = text.as_deref().is_some_and(|text| !text.is_empty());
                 state.ime_pre_edit = text;
             }
             zwp_text_input_v3::Event::Done { serial } => {
@@ -3972,7 +3984,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
 
                 if let Some(text) = state.ime_pre_edit.take() {
                     drop(state);
-                    window.handle_ime(ImeInput::SetMarkedText(text));
+                    window.handle_ime(ImeInput::Preedit(text));
                     if let Some(area) = window.get_ime_area() {
                         let mut state = client.borrow_mut();
                         set_ime_cursor_rectangle_after_done(
@@ -5072,6 +5084,33 @@ mod tests {
     delegate_noop!(SeatProbe: ignore wl_compositor::WlCompositor);
     delegate_noop!(SeatProbe: ignore wl_surface::WlSurface);
     delegate_noop!(SeatProbe: ignore xdg_activation_v1::XdgActivationV1);
+    delegate_noop!(SeatProbe: ignore wp_viewporter::WpViewporter);
+    delegate_noop!(SeatProbe: ignore wp_viewport::WpViewport);
+    delegate_noop!(SeatProbe: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+    delegate_noop!(SeatProbe: ignore wp_fractional_scale_v1::WpFractionalScaleV1);
+
+    #[test]
+    fn closing_a_window_destroys_its_fractional_scale_before_its_surface() {
+        let (client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let queue = connection.new_event_queue::<SeatProbe>();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let compositor: wl_compositor::WlCompositor = registry.bind(1, 1, &qh, ());
+        let viewporter: wp_viewporter::WpViewporter = registry.bind(2, 1, &qh, ());
+        let scales: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1 =
+            registry.bind(3, 1, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        let viewport = viewporter.get_viewport(&surface, &qh, ());
+        let scale = scales.get_fractional_scale(&surface, &qh, ());
+        let destroyed = [viewport.id(), scale.id(), surface.id()].map(|id| (id.protocol_id(), 0));
+        connection.flush().unwrap();
+        requests_sent(&mut server);
+        super::super::window::destroy_surface(&surface, Some(&viewport), Some(&scale));
+        connection.flush().unwrap();
+        assert!(!scale.is_alive());
+        assert_eq!(requests_sent(&mut server), destroyed);
+    }
 
     #[test]
     fn a_forwarded_token_activates_the_target_surface_without_minting_another() {
@@ -5342,6 +5381,87 @@ mod tests {
         assert!(repeat.start(id, keycode, target));
         assert!(repeat.is_current(id, keycode, target));
         (repeat, id, keycode)
+    }
+
+    #[test]
+    fn closing_the_focused_window_ends_its_repeat_and_closing_another_does_not() {
+        for target in BOTH_TARGETS {
+            let (mut repeat, id, keycode) = repeat_of(38, target);
+            let mut focused = Some(1);
+            forget_closed_focus(&mut focused, &mut repeat, |window| *window == 2);
+            assert_eq!(focused, Some(1));
+            assert!(repeat.is_current(id, keycode, target));
+            forget_closed_focus(&mut focused, &mut repeat, |window| *window == 1);
+            assert_eq!(focused, None);
+            assert!(!repeat.is_current(id, keycode, target));
+        }
+    }
+
+    #[test]
+    fn a_key_never_repeats_into_another_window_in_any_order_of_presses_and_closings() {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Press,
+            Start,
+            CloseFocused,
+            CloseOther,
+            FocusNext,
+        }
+        const STEPS: [Step; 5] = [
+            Step::Press,
+            Step::Start,
+            Step::CloseFocused,
+            Step::CloseOther,
+            Step::FocusNext,
+        ];
+        const DEPTH: u32 = 6;
+        let keycode = xkb::Keycode::from(38u32);
+        let target = RepeatTarget::Window;
+        let mut carried_over = 0;
+        for order in 0..STEPS.len().pow(DEPTH) {
+            let steps = (0..DEPTH)
+                .map(|at| STEPS[order / STEPS.len().pow(at) % STEPS.len()])
+                .collect::<Vec<_>>();
+            let mut repeat = repeat_of(38, target).0;
+            repeat.end();
+            let mut focused = Some(0);
+            let mut newest = 0;
+            let mut press = None;
+            for step in &steps {
+                match step {
+                    Step::Press => {
+                        press = focused.map(|window| (repeat.key_event(true, keycode), window));
+                    }
+                    Step::Start => {
+                        if let Some((id, _)) = press {
+                            repeat.start(id, keycode, target);
+                        }
+                    }
+                    Step::CloseFocused => {
+                        let closed = focused;
+                        forget_closed_focus(&mut focused, &mut repeat, |window| {
+                            Some(*window) == closed
+                        });
+                    }
+                    Step::CloseOther => {
+                        forget_closed_focus(&mut focused, &mut repeat, |_| false);
+                    }
+                    Step::FocusNext => {
+                        if focused.is_none() {
+                            newest += 1;
+                            focused = Some(newest);
+                        }
+                    }
+                }
+                if let (Some((id, pressed_in)), Some(window)) = (press, focused)
+                    && repeat.is_current(id, keycode, target)
+                {
+                    assert_eq!(window, pressed_in, "{steps:?}");
+                    carried_over += 1;
+                }
+            }
+        }
+        assert!(carried_over > 0, "no order kept a key repeating");
     }
 
     const BOTH_TARGETS: [RepeatTarget; 2] = [RepeatTarget::Window, RepeatTarget::Page];

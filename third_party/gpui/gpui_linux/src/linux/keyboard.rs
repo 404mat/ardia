@@ -1,4 +1,34 @@
+#[cfg(any(feature = "wayland", feature = "x11"))]
+use gpui::PlatformInputHandler;
 use gpui::{PlatformKeyboardLayout, SharedString};
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(crate) enum ImeInput {
+    InsertText(String),
+    Preedit(String),
+    UnmarkText,
+    DeleteText,
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+impl ImeInput {
+    pub(crate) fn dispatch(self, handler: &mut PlatformInputHandler) {
+        match self {
+            Self::InsertText(text) => handler.replace_text_in_range(None, &text),
+            Self::Preedit(text) => {
+                if !text.is_empty() || handler.marked_text_range().is_some() {
+                    handler.replace_and_mark_text_in_range(None, &text, None);
+                }
+            }
+            Self::UnmarkText => handler.unmark_text(),
+            Self::DeleteText => {
+                if let Some(marked) = handler.marked_text_range() {
+                    handler.replace_text_in_range(Some(marked), "");
+                }
+            }
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct LinuxKeyboardLayout {
@@ -74,6 +104,9 @@ pub(crate) fn shifted_symbols(
     }
     pairs
 }
+
+#[cfg(all(test, any(feature = "wayland", feature = "x11")))]
+mod ime_tests;
 
 #[cfg(all(test, any(feature = "wayland", feature = "x11")))]
 mod tests {

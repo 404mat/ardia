@@ -994,6 +994,14 @@ impl CosmicTextSystemState {
         font_size: Pixels,
         font_runs: &[FontRun],
     ) -> LineLayout {
+        if font_runs.is_empty() {
+            return LineLayout {
+                font_size,
+                len: text.len(),
+                ..Default::default()
+            };
+        }
+
         let mut attrs_list = AttrsList::new(&Attrs::new());
         let mut offs = 0;
         let color_emoji = if !text.is_ascii()
