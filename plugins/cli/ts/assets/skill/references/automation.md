@@ -1,4 +1,4 @@
-# Tabs and groups, commands, windows, events, hooks and any method
+# Tabs and groups, commands, windows, events, hooks, handing over a tab and any method
 
 ## Tabs and groups
 
@@ -94,6 +94,28 @@ without their query and fragment unless the hook says `"fullUrls": true` (`--ful
 `run` is argv, not a shell line; use `["/bin/sh", "-c", "…"]` when you need one, and never paste event values
 into it. `ardia hooks list` checks the file, `ardia hooks install` (ask first) runs the hooks at every login, and
 their output goes to `~/Library/Logs/Ardia/hooks.log` (on Linux `${XDG_STATE_HOME:-~/.local/state}/ardia/hooks.log`).
+
+## Hand a tab to the user
+
+When a page needs a sign-in, passkey, one-time code or CAPTCHA that only the user can complete, hand them the tab.
+Ardia shows it, brings its window forward and puts a card over the page with your reason, Take over, Cancel and Done.
+The call returns when they answer.
+
+```sh
+ardia browse tab list --json   # appTabId is the id the next calls take; tabId (t4) isn't
+ardia call tabs.challenge -p tab=<appTabId> --json   # optional: is a known CAPTCHA on the page?
+ardia call tabs.handoff -p tab=<appTabId> -p reason="Sign in to Example, then press Done" -p seconds:=300 --timeout 320 --json
+```
+
+- Keep `--timeout` above `seconds`: `ardia call` waits only 30 s by default (and caps `--timeout` at 600 s), `seconds`
+  defaults to 300 (1–600), and the card goes away when the call ends. Give the shell call that long too.
+- `outcome` is `done`, `cancelled`, `timeout` or `closed` (the reply also carries the tab's final `url` and `title`).
+  After `done`, take a new snapshot and check that the step worked: Done only means the user pressed it. After
+  `cancelled`, don't ask again unless the user says so.
+- Say what to do in `reason`, in one line of up to 200 characters (optional `-p doneHint="..."` adds a second line
+  under it, also up to 200 characters). Never ask the user to send you a password or code.
+- Hand over only a step you need for the task. `-p focus:=false` leaves the window where it is (the tab is still
+  shown). Background instances, non-browser windows, a tab already handed over, and a fifth waiting tab are refused.
 
 ## Any method: `ardia methods` and `ardia call`
 
