@@ -45,7 +45,7 @@ pub fn region_code(value: &str, shown: &str) -> Option<String> {
         .filter(|c| !c.is_empty())
         .collect();
     for candidate in &candidates {
-        if candidate.chars().count() == 2 && candidate.chars().all(char::is_alphabetic) {
+        if candidate.len() == 2 && candidate.bytes().all(|b| b.is_ascii_alphabetic()) {
             return Some(candidate.to_uppercase());
         }
     }
@@ -73,4 +73,18 @@ pub fn region_code(value: &str, shown: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_two_character_country_name_is_not_a_code() {
+        for name in ["日本", "美国", "韩国"] {
+            assert_ne!(region_code(name, "").as_deref(), Some(name));
+        }
+        assert_eq!(region_code("ie", "").as_deref(), Some("IE"));
+        assert_eq!(region_code("", "Japan").as_deref(), Some("JP"));
+    }
 }
