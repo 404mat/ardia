@@ -14,6 +14,7 @@
     "earlier-linux-app": "the earlier Linux web UI app's documents in ~/.config/ardia/Default/Ardia, read once when the GPUI app first starts on that profile",
     "earlier-windows-app": "the web-based Windows version's browser profile and documents in %LOCALAPPDATA%\\Ardia WebUI, taken over once at a start of the GPUI app",
     "earlier-config": "config.json, hooks.json and theme files an earlier Windows version read from %APPDATA%\\Ardia or %LOCALAPPDATA%\\Ardia WebUI\\config, copied once by the very first start",
+    "test-environment": "environment variables supplied to an isolated test instance",
     "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies",
     "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
     "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
@@ -55,6 +56,17 @@
         "engine/chromium/src/chrome/browser/ardia/ac_ipc_router.cc#Router::Resized",
         "engine/chromium/src/chrome/browser/ardia/tests/test_ipc_frame.py#test_the_codec_speaks_the_bytes_the_rust_shell_does",
         "crates/engine-ipc/tests/wire_fixture.rs#every_refused_fixture_is_refused"
+      ],
+      "detected": false
+    },
+    {
+      "id": "test-environment:telemetry-endpoint",
+      "source": "test-environment",
+      "guard": "Only an isolated test instance may override the HTTP telemetry endpoint. The full authority before /, ? or # must contain no @ or \\ and must be 127.0.0.1 or localhost with an optional decimal port in 1..=65535.",
+      "checks": [
+        "crates/app/src/telemetry/mod.rs#telemetry::test_endpoint(",
+        "crates/telemetry/src/lib.rs#fn test_endpoint_checks_the_whole_authority",
+        "crates/telemetry/src/lib.rs#fn the_test_endpoint_is_loopback_only_and_only_for_test_instances"
       ],
       "detected": false
     },

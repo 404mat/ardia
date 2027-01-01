@@ -57,7 +57,24 @@ pub fn test_endpoint(isolated: bool, value: Option<&str>) -> Option<String> {
         return None;
     }
     let rest = value.strip_prefix("http://")?;
-    let host = rest.split(['/', ':']).next()?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains(['@', '\\']) {
+        return None;
+    }
+    let host = if let Some((host, port)) = authority.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let Ok(port) = port.parse::<u16>() else {
+            return None;
+        };
+        if port == 0 {
+            return None;
+        }
+        host
+    } else {
+        authority
+    };
     matches!(host, "127.0.0.1" | "localhost").then(|| value.to_owned())
 }
 
@@ -444,6 +461,52 @@ mod tests {
         assert_eq!(props["bytes_posted"], 500);
         assert_eq!(props["failed_posts"], 1);
         assert_eq!(props["queue_bytes"], 77);
+    }
+
+    #[test]
+    fn test_endpoint_checks_the_whole_authority() {
+        for host in ["127.0.0.1", "localhost"] {
+            for suffix in [
+                ":pass@other.example/otel",
+                ":80@other.example/otel",
+                "@evil.example/otel",
+                "\\@evil.example/otel",
+                ":80\\@evil.example/",
+                "\\evil.example/otel",
+                ":80\\evil.example/",
+                ":0/otel",
+                ":00000/otel",
+                ":bad/otel",
+                ":+80/otel",
+                ":65536/otel",
+                ":80:90/otel",
+                ":/otel",
+            ] {
+                let url = format!("http://{host}{suffix}");
+                assert_eq!(test_endpoint(true, Some(&url)), None, "{url}");
+            }
+            for raw in [
+                format!("http://user@{host}/otel"),
+                format!("http://evil.example\\@{host}/otel"),
+            ] {
+                assert_eq!(test_endpoint(true, Some(&raw)), None, "{raw}");
+            }
+            for suffix in [
+                "/x",
+                ":9000/otel",
+                ":65535/path@other.example?q=a:b",
+                "",
+                "?q=a:b",
+                "#frag",
+            ] {
+                let url = format!("http://{host}{suffix}");
+                assert_eq!(
+                    test_endpoint(true, Some(&url)).as_deref(),
+                    Some(url.as_str()),
+                    "{url}"
+                );
+            }
+        }
     }
 
     #[test]
