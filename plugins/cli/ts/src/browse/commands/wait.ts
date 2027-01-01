@@ -10,14 +10,13 @@ import * as pierce from "../state/pierce.ts";
 import { isBareRef, parseRef } from "../state/refs.ts";
 import { NTH_SUFFIX } from "../state/state.ts";
 import type { Element, Page } from "../state/page.ts";
-import { monotonic, waitPageEvents, waitUntil } from "../state/wait.ts";
+import { monotonic, timedOut, waitPageEvents, waitUntil } from "../state/wait.ts";
 import { waitDownload } from "./act.ts";
 import { globMatch, waitForLoad } from "./core.ts";
 import { type Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, parse } from "./parse.ts";
 import { frameOrMain } from "./shared.ts";
-import { formatG } from "../../util/numbers.ts";
 import { reprText } from "../../util/repr.ts";
 import { truthy } from "../../util/plain-values.ts";
 import { unitMillis } from "../../util/duration.ts";
@@ -228,7 +227,7 @@ async function waitProgressive<T>(check: (tries: number, deadline: number) => Pr
     const value = await check(tries, deadline);
     if (value) return value;
     const left = deadline - monotonic();
-    if (left <= 0) throw new BrowseError(`Timed out after ${formatG(timeout * 1000)}ms waiting for ${what}`, null, "timeout");
+    if (left <= 0) throw timedOut(timeout, what);
     const step = WAIT_BACKOFF[Math.min(tries, WAIT_BACKOFF.length - 1)] as number;
     await sleep(Math.min(step, left));
   }

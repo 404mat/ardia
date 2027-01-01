@@ -1,12 +1,14 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
 import { NetworkWatch } from "../src/browse/changes/observe.ts";
 import { cmdReload } from "../src/browse/commands/nav.ts";
+import { cmdWait } from "../src/browse/commands/wait.ts";
 import type { Ctx } from "../src/browse/commands/ctx.ts";
 import { settle, SETTLE_MIN_PROBE_GAP, SETTLE_QUIET } from "../src/browse/read/settle.ts";
 import type { Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
-import { monotonic, waitPageEvents, waitWake } from "../src/browse/state/wait.ts";
+import { BrowseError } from "../src/browse/daemon-errors.ts";
+import { monotonic, timedOut, waitPageEvents, waitUntil, waitWake } from "../src/browse/state/wait.ts";
 
 function makeState(session: string): State {
   return new State({ session, key: session, browseFd: null, noAutoDialog: false, pinTab: false }, async () => {
@@ -15,6 +17,75 @@ function makeState(session: string): State {
 }
 
 describe("Wave 13: shared waitWake and waitPageEvents", () => {
+  test("timedOut formats fractional, boundary, and full-day millisecond timeouts without scientific notation or float noise", () => {
+    const cases: readonly (readonly [number, string])[] = [
+      [0, "Timed out after 0ms waiting for it"],
+      [0.00025, "Timed out after 0.25ms waiting for it"],
+      [0.001, "Timed out after 1ms waiting for it"],
+      [0.14, "Timed out after 140ms waiting for it"],
+      [0.25, "Timed out after 250ms waiting for it"],
+      [0.29, "Timed out after 290ms waiting for it"],
+      [0.1 + 0.2, "Timed out after 300ms waiting for it"],
+      [1.1, "Timed out after 1100ms waiting for it"],
+      [1.0005, "Timed out after 1000.5ms waiting for it"],
+      [999.999, "Timed out after 999999ms waiting for it"],
+      [1000, "Timed out after 1000000ms waiting for it"],
+      [1000.0001, "Timed out after 1000000.1ms waiting for it"],
+      [1200, "Timed out after 1200000ms waiting for it"],
+      [3600, "Timed out after 3600000ms waiting for it"],
+      [86399.9999, "Timed out after 86399999.9ms waiting for it"],
+      [86400, "Timed out after 86400000ms waiting for it"],
+    ];
+    for (const [seconds, expected] of cases) {
+      const error = timedOut(seconds, "it");
+      expect(error).toBeInstanceOf(BrowseError);
+      expect(error.code).toBe("timeout");
+      expect(error.text).toBe(expected);
+      expect(error.text).not.toMatch(/e[+-]/i);
+    }
+  });
+
+  test("wait timeouts show plain milliseconds without scientific notation or float noise", async () => {
+    const state = makeState("long-timeout");
+    let now = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    const never = async () => {
+      now += 100_000_000;
+      return false;
+    };
+    const page = {
+      state,
+      targetId: "t1",
+      mainFrame: "f1",
+      url: "https://example.com/",
+      call: never,
+      refreshFrames: async () => {
+        now += 100_000_000;
+        return new Map();
+      },
+    } as unknown as Page;
+    state.page = async () => page;
+    const ctx = { state, timeout: 30 } as unknown as Ctx;
+    try {
+      await expect(waitUntil(never, 1200, 0.1, "it")).rejects.toThrow("Timed out after 1200000ms waiting for it");
+      await expect(waitUntil(never, 3600, 0.1, "it")).rejects.toThrow("Timed out after 3600000ms waiting for it");
+      await expect(waitUntil(never, 86400, 0.1, "it")).rejects.toThrow("Timed out after 86400000ms waiting for it");
+      await expect(waitUntil(never, 1.1, 0.1, "it")).rejects.toThrow("Timed out after 1100ms waiting for it");
+      await expect(waitUntil(never, 0.25, 0.1, "it")).rejects.toThrow("Timed out after 250ms waiting for it");
+      await expect(waitPageEvents(page, new Set(), never, 1200, 0.05, "it")).rejects.toThrow("Timed out after 1200000ms waiting for it");
+      await expect(waitPageEvents(page, new Set(), never, 86400, 0.05, "it")).rejects.toThrow("Timed out after 86400000ms waiting for it");
+      await expect(cmdWait(ctx, ["#done", "--timeout", "20m"])).rejects.toThrow("Timed out after 1200000ms waiting for #done to be visible");
+      await expect(cmdWait(ctx, ["#done", "--timeout", "60m"])).rejects.toThrow("Timed out after 3600000ms waiting for #done to be visible");
+      await expect(cmdWait(ctx, ["#done", "--timeout", "1440m"])).rejects.toThrow("Timed out after 86400000ms waiting for #done to be visible");
+      await expect(cmdWait(ctx, ["#done", "--timeout", "1.1s"])).rejects.toThrow("Timed out after 1100ms waiting for #done to be visible");
+      await expect(cmdWait(ctx, ["#done", "--timeout", "0.25s"])).rejects.toThrow("Timed out after 250ms waiting for #done to be visible");
+      await expect(cmdWait(ctx, ["--text", "Ready", "--timeout", "20m"])).rejects.toThrow("Timed out after 1200000ms waiting for text 'Ready'");
+      await expect(cmdWait(ctx, ["--url", "*/done", "--timeout", "20m"])).rejects.toThrow("Timed out after 1200000ms waiting for the URL to match */done");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test("waitWake rejects with Cancelled when a bare AbortController aborts", async () => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 10);
