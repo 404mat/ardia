@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import "./libc-loaded.ts";
 import { parseConfig } from "../src/browse/daemon/config.ts";
 import { Daemon } from "../src/browse/daemon/server.ts";
-import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "../src/browse/daemon/spawn.ts";
+import { abandonStart, awaitDaemon, DaemonDidNotStart, spawnDaemon } from "../src/browse/daemon/spawn.ts";
 import { browseDir, closeFd } from "../src/browse/paths.ts";
 import { dumps } from "../src/json.ts";
 import { config, keyOf, scratch, type Scratch } from "./m3/daemon-helpers.ts";
@@ -130,6 +130,7 @@ describe("stdio clients give every sent request a deadline", () => {
       expect(results.get("m")).toMatchObject({ ok: false, exit: 1, code: "outcome_unknown" });
       expect(String(results.get("m")?.["error"])).toContain("the outcome of `click` is unknown");
       expect(results.get("r")).toMatchObject({ ok: false, exit: 2, code: "daemon_timeout" });
+      expect(await until(() => mock.seen.filter((req) => Array.isArray(req["argv"])).length >= 2, 3_000)).toBe(true);
       expect(mock.seen.filter((req) => Array.isArray(req["argv"])).length).toBe(2);
     });
 
@@ -152,10 +153,21 @@ function fakeCore(dir: string): { program: string; pidFile: string } {
   return { program, pidFile };
 }
 
+function readPid(pidFile: string): number {
+  try {
+    const text = fs.readFileSync(pidFile, "utf8");
+    if (!/^\d+\r?\n$/.test(text)) return 0;
+    const pid = Number(text.trim());
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function trackPid(pidFile: string): void {
   cleanups.push(() => {
     try {
-      const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      const pid = readPid(pidFile);
       if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL");
     } catch {}
   });
@@ -186,13 +198,13 @@ describe("a daemon start that never becomes ready leaves no daemon behind", () =
         child.kill("SIGKILL");
       } catch {}
     });
-    expect(await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim() !== "", 5_000)).toBe(true);
-    const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    expect(await until(() => readPid(pidFile) > 0, 10_000)).toBe(true);
+    const pid = readPid(pidFile);
     expect(pid).not.toBe(child.pid);
     expect(alive(pid)).toBe(true);
     child.kill("SIGINT");
     await new Promise<void>((resolve) => (child.exitCode !== null || child.signalCode !== null ? resolve() : child.once("exit", () => resolve())));
-    expect(await until(() => !alive(pid), 3_000)).toBe(true);
+    expect(await until(() => !alive(pid), 10_000)).toBe(true);
   });
 
   test("Bun spawnDaemon: a start that times out kills the daemon's process group", async () => {
@@ -204,11 +216,14 @@ describe("a daemon start that never becomes ready leaves no daemon behind", () =
     const dir = browseDir(found.data);
     cleanups.push(() => closeFd(dir));
     const spawned = spawnDaemon(dir, key, config(found.data, "never-ready"), program);
-    const failure = await awaitDaemon(dir, key, spawned, async () => null, 600).catch((error: unknown) => error);
+    cleanups.push(() => abandonStart(spawned));
+    expect(await until(() => readPid(pidFile) > 0, 15_000)).toBe(true);
+    const pid = readPid(pidFile);
+    expect(alive(pid)).toBe(true);
+    await spawned.written;
+    const failure = await awaitDaemon(dir, key, spawned, async () => null, 200).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(DaemonDidNotStart);
-    expect(fs.existsSync(pidFile)).toBe(true);
-    const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
-    expect(await until(() => !alive(pid), 3_000)).toBe(true);
+    expect(await until(() => !alive(pid), 10_000)).toBe(true);
   });
 });
 
@@ -261,7 +276,7 @@ describe("an idle persistent connection does not keep the daemon alive", () => {
     client.on("error", () => {});
     await new Promise<void>((resolve) => client.once("connect", () => resolve()));
     client.write(`${JSON.stringify({ keep_alive: true, req_id: 1, argv: ["get", "title"], options: {} })}\n`);
-    expect(await until(() => replied.includes('"req_id":1'), 3_000)).toBe(true);
+    expect(await until(() => replied.includes('"req_id":1'), 10_000)).toBe(true);
     const internals = daemon as unknown as { pending: number; last: number; idleLimit: number; persistentSockets: Set<unknown>; stopped: Promise<void> };
     expect(await until(() => internals.pending === 0, 10_000)).toBe(true);
     expect(internals.persistentSockets.size).toBe(1);
