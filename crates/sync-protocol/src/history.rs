@@ -51,7 +51,12 @@ pub fn near_f64(times: &[f64], t: f64) -> bool {
 
 #[must_use]
 pub fn union_times_f64(a: &[f64], b: &[f64]) -> Vec<f64> {
-    let mut all: Vec<f64> = a.iter().chain(b).copied().collect();
+    let mut all: Vec<f64> = a
+        .iter()
+        .chain(b)
+        .copied()
+        .filter(|t| t.is_finite())
+        .collect();
     all.sort_by(f64::total_cmp);
     let mut out: Vec<f64> = Vec::new();
     for t in all {
@@ -103,6 +108,33 @@ mod tests {
         let now = HISTORY_WINDOW_MS + 10_000;
         assert!(is_expired_ms(9_999, now));
         assert!(!is_expired_ms(10_000, now));
+    }
+
+    #[test]
+    fn union_f64_drops_non_finite_timestamps_without_erasing_valid_visits() {
+        assert_eq!(
+            union_times_f64(&[-f64::NAN], &[1_000.0, 2_000.0, 3_000.0]),
+            vec![1_000.0, 2_000.0, 3_000.0]
+        );
+        assert_eq!(
+            union_times_f64(
+                &[f64::NAN, -f64::NAN, f64::NEG_INFINITY, 100.0, f64::INFINITY],
+                &[200.0, 100.5, f64::NAN]
+            ),
+            vec![100.0, 200.0]
+        );
+        assert_eq!(
+            union_times_f64(
+                &[f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+                &[f64::NAN, f64::INFINITY]
+            ),
+            Vec::<f64>::new()
+        );
+        let fifty: Vec<f64> = (1_u32..=50).map(|i| f64::from(i) * 10.0).collect();
+        let kept = union_times_f64(&fifty, &[f64::INFINITY, f64::NEG_INFINITY, -f64::NAN]);
+        assert_eq!(kept, fifty);
+        assert!(!near_f64(&[100.0, f64::NAN, f64::INFINITY], f64::NAN));
+        assert!(!near_f64(&[100.0, f64::INFINITY], f64::INFINITY));
     }
 }
 
