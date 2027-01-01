@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::hosts::{self, HostsLine};
 use super::packer::{NetworkRule, readable};
 
-pub const PARSER_VERSION: &str = "3";
+pub const PARSER_VERSION: &str = "4";
 pub const READ_SCRIPT: &str = "userFilters().then((content) => { const ublock = chrome.extension.getBackgroundPage().µBlock; return ublock.selectedFilterLists.includes(ublock.userFiltersPath) ? content : \"\"; })";
 const SEPARATOR: &str = "[^a-zA-Z0-9_.%-]";
 const HOST_ANCHOR: &str = "^[^:]+://+([^:/]+\\.)?";
@@ -464,32 +465,12 @@ pub fn url_filter_patterns(filter: &str) -> Vec<String> {
     }]
 }
 
-fn hosts_line(line: &str) -> Option<String> {
-    let rest = line
-        .strip_prefix("0.0.0.0")
-        .or_else(|| line.strip_prefix("127.0.0.1"))?;
-    if !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let host = rest.trim_start();
-    (!host.is_empty()
-        && host
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-'))
-    .then(|| format!("||{host}^"))
-}
-
 fn network(
     line: &str,
     strict: &mut BTreeSet<String>,
     strict_allow: &mut BTreeSet<String>,
 ) -> Option<Vec<SavedRule>> {
-    let converted = if line.starts_with('0') || line.starts_with('1') {
-        hosts_line(line)
-    } else {
-        None
-    };
-    let mut text: &str = converted.as_deref().unwrap_or(line);
+    let mut text = line;
     let exception = text.starts_with("@@");
     if exception {
         text = &text[2..];
@@ -656,6 +637,27 @@ pub fn parse(text: &str) -> UserFilters {
         {
             continue;
         }
+        if let Some(parsed) = hosts::parse_line(line) {
+            match parsed {
+                HostsLine::Skip => {}
+                HostsLine::Hosts(hosts) => {
+                    let mut any = false;
+                    for host in hosts {
+                        let rule = format!("||{host}^");
+                        if let Some(rules) = network(&rule, &mut strict, &mut strict_allow) {
+                            any = true;
+                            out.network.extend(rules);
+                        }
+                    }
+                    if any {
+                        out.accepted += 1;
+                    } else {
+                        out.rejected += 1;
+                    }
+                }
+            }
+            continue;
+        }
         if let Some(cosmetic) = cosmetic_parts(line) {
             if !cosmetic.ok {
                 out.rejected += 1;
@@ -810,6 +812,107 @@ impl Bisect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_lists_skip_local_names_but_keep_site_rules() {
+        let filters = parse(
+            "127.0.0.1 localhost\n127.0.0.1 localhost.localdomain\n127.0.0.1 local\n0.0.0.0 0.0.0.0\n0.0.0.0 track.io",
+        );
+        assert_eq!(filters.strict_hosts, vec!["track.io"]);
+        assert_eq!(filters.network.len(), 1);
+        assert_eq!(filters.accepted, 1);
+        assert_eq!(filters.rejected, 0);
+
+        let boilerplate = [
+            "127.0.0.1 localhost",
+            "127.0.0.1 LOCALHOST",
+            "127.0.0.1 localhost.",
+            "127.0.0.1\tlocalhost.. # loopback",
+            "127.0.0.1   localhost.localdomain ## note",
+            "127.0.0.1 local",
+            "127.0.0.1 localhost4",
+            "127.0.0.1 localhost4.localdomain4",
+            "127.0.0.1 localhost6",
+            "127.0.0.1 localhost6.localdomain6",
+            "127.0.0.1 loopback",
+            "127.0.0.1 broadcasthost",
+            "127.0.0.1 ip6-localhost",
+            "127.0.0.1 ip6-loopback",
+            "127.0.0.1 ip6-localnet",
+            "127.0.0.1 ip6-mcastprefix",
+            "127.0.0.1 ip6-allnodes",
+            "127.0.0.1 ip6-allrouters",
+            "127.0.0.1 ip6-allhosts",
+            "0.0.0.0 0.0.0.0",
+            "0.0.0.0 127.0.0.1",
+            "0.0.0.0 ::1",
+            "0.0.0.0 ::",
+            "0.0.0.0 ::0",
+            "0.0.0.0 0",
+            "0.0.0.0 sub.localhost",
+            "::1 localhost",
+            "::1 localhost6.localdomain6",
+            ":: localhost",
+            "::0 localhost",
+            "0 localhost",
+            "0:0:0:0:0:0:0:1 ip6-localhost",
+            "0:0:0:0:0:0:0:0 localhost",
+            "255.255.255.255 broadcasthost",
+            "127.0.1.1 localhost",
+            "fe80::1%lo0 localhost",
+            "ff00::0 ip6-localnet",
+            "ff00::0 ip6-mcastprefix",
+            "ff02::1 ip6-allnodes",
+            "ff02::2 ip6-allrouters",
+            "ff02::3 ip6-allhosts",
+            "127.0.0.1 localhost localhost.localdomain local",
+        ];
+        for line in boilerplate {
+            let parsed = parse(line);
+            assert!(parsed.strict_hosts.is_empty(), "{line:?}: {parsed:?}");
+            assert!(parsed.network.is_empty(), "{line:?}: {parsed:?}");
+            assert_eq!(parsed.accepted, 0, "{line:?}");
+            assert_eq!(parsed.rejected, 0, "{line:?}");
+        }
+
+        let kept = parse(
+            "0.0.0.0 track.io\n0.0.0.0 Track.IO\n0.0.0.0 track.io.\n0.0.0.0 localhost.example.com\n0.0.0.0 my-localhost.com\n0.0.0.0 local.example.com\n0.0.0.0 broadcasthost.example.com\n0.0.0.0 a.example b.example\n127.0.0.1 localhost ad.example\n0.0.0.0 comment.example # ads",
+        );
+        assert_eq!(
+            kept.strict_hosts,
+            vec![
+                "a.example",
+                "ad.example",
+                "b.example",
+                "broadcasthost.example.com",
+                "comment.example",
+                "local.example.com",
+                "localhost.example.com",
+                "my-localhost.com",
+                "track.io",
+            ]
+        );
+        assert_eq!(kept.accepted, 10);
+        assert_eq!(kept.rejected, 0);
+
+        assert_eq!(parse("||localhost^").strict_hosts, vec!["localhost"]);
+        assert_eq!(
+            parse("@@||localhost^").strict_allow_hosts,
+            vec!["localhost"]
+        );
+        assert_eq!(parse("localhost##.ad").hide["localhost"], vec![".ad"]);
+        assert_eq!(parse("127.0.0.1##.ad").hide["127.0.0.1"], vec![".ad"]);
+        assert_eq!(parse("127.0.0.1 ##.ad").hide["127.0.0.1"], vec![".ad"]);
+        assert_eq!(parse("0.0.0.0 #@#.ad").unhide["0.0.0.0"], vec![".ad"]);
+        assert_eq!(parse("127.0.0.1\t#?#.ad").hide["127.0.0.1"], vec![".ad"]);
+        let inline_note = parse("127.0.0.1 localhost ## note");
+        assert!(inline_note.hide.is_empty());
+        assert!(inline_note.unhide.is_empty());
+        assert!(inline_note.strict_hosts.is_empty());
+        assert!(inline_note.network.is_empty());
+        assert_eq!(inline_note.accepted, 0);
+        assert_eq!(inline_note.rejected, 0);
+    }
 
     #[test]
     fn network_rules_match_the_old_json() {

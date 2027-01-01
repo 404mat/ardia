@@ -1,5 +1,6 @@
 pub mod compile_guard;
 pub mod filter_files;
+mod hosts;
 pub mod packer;
 pub mod phone;
 pub mod refused;

@@ -274,7 +274,7 @@ fn lists_compiled_before_the_key_changed_are_still_found_unless_a_filter_was_lef
         error: String::new(),
         rules: Some(vec![filters.network[0].json.clone()]),
     };
-    assert_eq!(filters.digest, "76d52086aceeb793");
+    assert_eq!(filters.digest, "abea84e518a016e2");
     assert_eq!(text_key(&filters, None), Some(filters.digest.as_str()));
     assert_eq!(text_key(&filters, Some(&rejected)), None);
     assert_eq!(text_key(&parse("! a note"), None), None);
@@ -288,6 +288,37 @@ fn names(text: &str) -> [String; 2] {
     let filters = parse(text);
     let by_rules = user_key(&filters, None);
     [by_rules.as_deref(), text_key(&filters, None)].map(|user| key(None, &[], user))
+}
+
+#[test]
+fn pre_key_change_hosts_lists_recompile_while_rules_keyed_lists_stay_cached() {
+    use sha2::{Digest, Sha256};
+
+    let hosts_text = "127.0.0.1 localhost\n0.0.0.0 track.io";
+    let v3_hash = Sha256::digest(format!("3\n{hosts_text}").as_bytes());
+    let v3_digest: String = v3_hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let stale_key = key(None, &[], Some(&v3_digest));
+    let stale_stored = identifiers(&stale_key, 2);
+    assert_eq!(stored_set(&names(hosts_text), &stale_stored), None);
+
+    let unaffected = "||ads.example^";
+    let parsed = parse(unaffected);
+    assert_eq!(
+        user_key(
+            &UserFilters {
+                digest: "v3-digest".into(),
+                ..parsed.clone()
+            },
+            None,
+        ),
+        user_key(&parsed, None)
+    );
+    let rules_key = key(None, &[], user_key(&parsed, None).as_deref());
+    let cached = identifiers(&rules_key, 2);
+    assert_eq!(
+        stored_set(&names(unaffected), &cached).as_deref(),
+        Some(cached.as_slice())
+    );
 }
 
 #[test]

@@ -390,4 +390,63 @@ mod tests {
             2
         );
     }
+
+    #[test]
+    fn hosts_lists_skip_local_entries_when_building_phone_chunks() {
+        let mixed = PhoneList {
+            id: "hosts-mixed".into(),
+            text: ListText::Filters(
+                [
+                    "127.0.0.1 localhost",
+                    "127.0.0.1 localhost.localdomain",
+                    "127.0.0.1 local",
+                    "255.255.255.255 broadcasthost",
+                    "::1 ip6-localhost",
+                    "::1 ip6-loopback",
+                    "ff02::1 ip6-allnodes",
+                    "0.0.0.0 0.0.0.0",
+                    "0.0.0.0 track.io",
+                ]
+                .join("\n"),
+            ),
+        };
+        let only_local = PhoneList {
+            id: "hosts-local".into(),
+            text: ListText::Filters(
+                [
+                    "127.0.0.1 localhost",
+                    "127.0.0.1 localhost.localdomain",
+                    "0.0.0.0 0.0.0.0",
+                    "::1 ip6-loopback",
+                ]
+                .join("\n"),
+            ),
+        };
+        let built = build(None, &[mixed, only_local]);
+        assert_eq!(
+            built.skipped,
+            vec![("hosts-local".into(), ListProblem::NoRules)]
+        );
+        let chunks: Vec<&Chunk> = built
+            .chunks
+            .iter()
+            .filter(|c| c.list_id == "hosts-mixed")
+            .collect();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].own_rule_count, 1);
+        assert!(chunks[0].json.contains(r"track\\.io"));
+        for local in [
+            "localhost",
+            "local",
+            r"0\\.0\\.0\\.0",
+            "broadcasthost",
+            "ip6-",
+        ] {
+            assert!(
+                !chunks[0].json.contains(local),
+                "{local}: {}",
+                chunks[0].json
+            );
+        }
+    }
 }

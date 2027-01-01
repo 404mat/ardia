@@ -148,7 +148,7 @@ pub fn use_user_filters(parsed: UserFilters) {
 }
 
 fn apply_edit(parsed: UserFilters) {
-    if with(|b| parsed.digest == b.user.digest) {
+    if with(|b| parsed == b.user) {
         return;
     }
     with(|b| {
