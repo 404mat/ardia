@@ -22,3 +22,13 @@ test("a Wayland frame that resizes a page is shown only with the page's own fram
   assert.match(source, /FrameLoop::Holding => \{\s*self\.frame_hold\.wanted\.set\(true\);\s*self\.frame_ping\.ping\(\);/, `${window}: a redraw request looks at a held frame again, so one whose timer ran out while the window was suspended is shown once it is back`);
   assert.match(source, /fn keep_pointer\(&self, keep: bool\) \{[\s\S]*?if !state\.window_frame\.is_held\(\) \{\s*state\.surface\.commit\(\);\s*\}\s*\}/, `${window}: a press or release during a hold leaves its input region to the held frame, so the page's new size never shows without its frame`);
 });
+
+test("Wayland presents a queued interactive resize before acknowledging the end of the drag", () => {
+  const source = withoutComments(read("third_party/gpui/gpui_linux/src/linux/wayland/window.rs"));
+  const configure = source.match(/fn handle_xdg_surface_event\([\s\S]*?\n    \}\n/)?.[0] ?? "";
+  const finish = configure.indexOf(".finish_resize_before_configure(");
+  const frame = configure.indexOf("self.frame(None, FrameRequestSource::LocalSchedule);");
+  assert.ok(finish >= 0 && finish < frame, "a drag ending with a queued resize must flush the frame");
+  assert.ok(frame < configure.indexOf("state.interactive_resize ="), "the frame must retain interactive presentation");
+  assert.ok(frame < configure.indexOf(".ack_configure(serial)"), "the new serial must not replace the pending resize serial");
+});

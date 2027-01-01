@@ -1075,6 +1075,23 @@ enum FrameLoop {
     Parked,
 }
 
+impl FrameLoop {
+    fn finish_resize_before_configure(
+        self,
+        interactive_resize: bool,
+        redraw_requested: bool,
+        next_resizing: Option<bool>,
+    ) -> bool {
+        interactive_resize
+            && redraw_requested
+            && next_resizing == Some(false)
+            && matches!(
+                self,
+                Self::Scheduled | Self::AwaitingCallback | Self::RetryScheduled
+            )
+    }
+}
+
 #[derive(Default)]
 struct PageInput {
     keeps_pointer: bool,
@@ -1287,9 +1304,37 @@ impl<T: PartialEq> FrameCallbacks<T> {
 #[cfg(test)]
 mod frame_callback_tests {
     use super::{
-        FRAME_CALLBACK_TIMEOUT as TIMEOUT, FrameCallbacks, Instant, PresentationState,
+        FRAME_CALLBACK_TIMEOUT as TIMEOUT, FrameCallbacks, FrameLoop, Instant, PresentationState,
         WindowVisibility, frame_timeout, wgpu::PresentMode,
     };
+
+    #[test]
+    fn resize_end_preserves_the_last_unpresented_configure() {
+        for (phase, queued) in [
+            (FrameLoop::Unconfigured, false),
+            (FrameLoop::Ticking, false),
+            (FrameLoop::RescheduleRequested, false),
+            (FrameLoop::PresentationFailed, false),
+            (FrameLoop::AwaitingCallback, true),
+            (FrameLoop::Holding, false),
+            (FrameLoop::Scheduled, true),
+            (FrameLoop::RetryScheduled, true),
+            (FrameLoop::Parked, false),
+        ] {
+            for resizing in [false, true] {
+                for dirty in [false, true] {
+                    for next in [None, Some(true), Some(false)] {
+                        let finish = phase.finish_resize_before_configure(resizing, dirty, next);
+                        if queued && resizing && dirty && next == Some(false) {
+                            assert!(finish, "the resize serial was superseded in {phase:?}");
+                        } else {
+                            assert!(!finish, "unexpected extra draw in {phase:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fn pending() -> FrameCallbacks<u32> {
         FrameCallbacks {
@@ -2148,6 +2193,20 @@ impl WaylandWindowStatePtr {
 
     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
         if let xdg_surface::Event::Configure { serial } = event {
+            let finish_resize = {
+                let state = self.state.borrow();
+                self.frame_loop.get().finish_resize_before_configure(
+                    state.interactive_resize,
+                    state.redraw_requested,
+                    state
+                        .in_progress_configure
+                        .as_ref()
+                        .map(|next| next.resizing),
+                )
+            };
+            if finish_resize {
+                self.frame(None, FrameRequestSource::LocalSchedule);
+            }
             {
                 let mut state = self.state.borrow_mut();
                 if let Some(window_controls) = state.in_progress_window_controls.take() {
