@@ -47,6 +47,7 @@ mod host_questions;
 #[path = "desktop_ops.rs"]
 mod ops;
 mod page_chrome;
+mod page_drag;
 #[path = "desktop_peek.rs"]
 mod peek;
 mod profile_folder;
@@ -3440,6 +3441,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn app_window_closed(&self, native: u64) {
         self.app_window_closed_now(native)
+    }
+
+    fn page_window_drag_hit(&self, tab: EngineTabId, _press: f64, code: &str) -> Reply<bool> {
+        self.page_drag_hit(tab, code)
     }
 
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>> {
