@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { boundaryTestsNothingRuns, manifestProblems, MANIFEST, mobileTestsNothingRuns, repository, SHARED_TESTS } from "./mobile-tests-run.mjs";
 
 const WORKFLOW = ".github/workflows/_mobile.yml";
+const CHECKS_ACTION = ".github/actions/checks/action.yml";
 const LOGIN_TEST = `${SHARED_TESTS}com/ardia/logins/LoginStoreTest.kt`;
 const POLICY_TEST = `${SHARED_TESTS}com/ardia/research/ResearchAddressPolicyTest.kt`;
 const DEBUG_ONLY_TEST = "apps/android/app/src/testDebug/kotlin/com/ardia/android/MainThreadPolicyKeepsAndroidsOwnTest.kt";
@@ -21,6 +22,7 @@ const edited = (path, edit) => {
   return { ...repo, read: (file) => (file === path ? text : repo.read(file)) };
 };
 const newlyUnrun = (changed) => mobileTestsNothingRuns(changed).filter((path) => !unrun.includes(path));
+const reported = (check, targetRepo = repo) => boundaryTestsNothingRuns([{ id: "demo:row", checks: [check] }], targetRepo).map((entry) => entry.check);
 
 test("CI runs every Kotlin and Swift test file of the phone apps", () => {
   const folderOf = (path) => Object.keys(NOT_RUN).find((folder) => path.startsWith(folder));
@@ -90,4 +92,64 @@ test("a boundary row citing a test CI doesn't run is reported on every platform"
     "engine/linux/tests/page_messages_test.cc",
     "tools/checks/invariants.test.mjs",
   ]) assert.ok(!cited(check), `${check} runs in CI`);
+});
+
+test("CI globbed and subshell-wrapped node --test invocations are tracked", () => {
+  assert.deepEqual(reported("apps/dashboard/src/server/replays.test.ts"), []);
+  assert.deepEqual(reported("apps/dashboard/src/top.test.ts"), []);
+  const withoutDashboard = edited(CHECKS_ACTION, (text) =>
+    text.replace('        (cd apps/dashboard && node --import ./test-resolve.mjs --test "src/**/*.test.ts")\n', ""),
+  );
+  assert.deepEqual(reported("apps/dashboard/src/server/replays.test.ts", withoutDashboard), ["apps/dashboard/src/server/replays.test.ts"]);
+  assert.deepEqual(reported("apps/dashboard/src/top.test.ts", withoutDashboard), ["apps/dashboard/src/top.test.ts"]);
+  const narrowedDashboard = edited(CHECKS_ACTION, (text) =>
+    text.replace('"src/**/*.test.ts"', '"src/lib/*.test.ts"'),
+  );
+  assert.deepEqual(reported("apps/dashboard/src/server/replays.test.ts", narrowedDashboard), ["apps/dashboard/src/server/replays.test.ts"]);
+  assert.deepEqual(reported("apps/dashboard/src/lib/attention-model.test.ts", narrowedDashboard), []);
+  assert.deepEqual(reported("plugins/cloud-vault/test/vault.test.ts"), []);
+  const withoutCloudVault = edited(CHECKS_ACTION, (text) =>
+    text.replace("plugins/cloud-vault/test/*.test.ts ", ""),
+  );
+  assert.deepEqual(reported("plugins/cloud-vault/test/vault.test.ts", withoutCloudVault), ["plugins/cloud-vault/test/vault.test.ts"]);
+  assert.deepEqual(reported("apps/site/server/test/server.test.mjs"), []);
+  const withoutRootSite = edited("package.json", (text) =>
+    text.replace(' \\"apps/site/server/test/*.test.mjs\\"', ""),
+  );
+  assert.deepEqual(reported("apps/site/server/test/server.test.mjs", withoutRootSite), []);
+  const withoutSiteAction = {
+    ...withoutRootSite,
+    read: (file) => (file === CHECKS_ACTION
+      ? withoutRootSite.read(file).replace('        node --test "apps/site/server/test/*.test.mjs"\n', "")
+      : withoutRootSite.read(file)),
+  };
+  assert.notEqual(withoutSiteAction.read(CHECKS_ACTION), repo.read(CHECKS_ACTION));
+  assert.deepEqual(reported("apps/site/server/test/server.test.mjs", withoutSiteAction), ["apps/site/server/test/server.test.mjs"]);
+  assert.deepEqual(reported("apps/ios/scripts/sample.test.mjs"), []);
+  assert.deepEqual(reported("engine/scripts/pgo/sample.test.mjs"), []);
+});
+
+test("subshell cwd does not leak and flags or redirections are ignored", () => {
+  assert.deepEqual(reported("apps/dashboard/other/foo.test.ts"), ["apps/dashboard/other/foo.test.ts"]);
+  assert.deepEqual(reported("apps/browser/src/nobody.test.mjs"), ["apps/browser/src/nobody.test.mjs"]);
+  const leakedCheck = edited(CHECKS_ACTION, (text) =>
+    text.replace(
+      '        (cd apps/dashboard && node --import ./test-resolve.mjs --test "src/**/*.test.ts")\n',
+      '        (cd apps/dashboard && node --import ./test-resolve.mjs --test "src/**/*.test.ts") && node --test "after-subshell/*.test.ts"\n        node --test "other/*.test.ts"\n',
+    ),
+  );
+  assert.deepEqual(reported("apps/dashboard/other/foo.test.ts", leakedCheck), ["apps/dashboard/other/foo.test.ts"]);
+  assert.deepEqual(reported("apps/dashboard/after-subshell/foo.test.ts", leakedCheck), ["apps/dashboard/after-subshell/foo.test.ts"]);
+  assert.deepEqual(reported("other/foo.test.ts", leakedCheck), []);
+  assert.deepEqual(reported("after-subshell/foo.test.ts", leakedCheck), []);
+  const flaggedCheck = edited(CHECKS_ACTION, (text) =>
+    text.replace(
+      '        (cd apps/dashboard && node --import ./test-resolve.mjs --test "src/**/*.test.ts")\n',
+      '        (cd apps/dashboard && node --test --import "./helper/*.test.ts" --test-name-pattern "named/*.test.ts" "src/**/*.test.ts" > "redir/*.test.ts" 2>&1 &)\n',
+    ),
+  );
+  assert.deepEqual(reported("apps/dashboard/helper/a.test.ts", flaggedCheck), ["apps/dashboard/helper/a.test.ts"]);
+  assert.deepEqual(reported("apps/dashboard/named/a.test.ts", flaggedCheck), ["apps/dashboard/named/a.test.ts"]);
+  assert.deepEqual(reported("apps/dashboard/redir/a.test.ts", flaggedCheck), ["apps/dashboard/redir/a.test.ts"]);
+  assert.deepEqual(reported("apps/dashboard/src/server/replays.test.ts", flaggedCheck), []);
 });

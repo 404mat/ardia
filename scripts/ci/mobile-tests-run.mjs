@@ -26,7 +26,15 @@ export function repository(root = REPO) {
 export const isKotlinTest = (path) => /\/src\/(?:test|androidTest)\w*\/.*\.kt$/.test(path);
 export const isSwiftTest = (path) => /\/Tests\/[^/]+\/.*\.swift$/.test(path);
 
-const matcher = (glob) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\0/g, ".*")}$`);
+const matcher = (glob) => new RegExp(
+  `^${glob
+    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*\//g, "\x01")
+    .replace(/\*\*/g, "\x02")
+    .replace(/\*/g, "[^/]*")
+    .replace(/\x01/g, "(?:.*/)?")
+    .replace(/\x02/g, ".*")}$`,
+);
 
 function commandLines({ files, read }) {
   return files
@@ -115,10 +123,236 @@ function rustTestRuns(path, attributes, { read }) {
   return false;
 }
 
+const NODE_VALUE_FLAGS = new Set([
+  "-r",
+  "-C",
+  "-e",
+  "-p",
+  "--require",
+  "--import",
+  "--loader",
+  "--experimental-loader",
+  "--conditions",
+  "--eval",
+  "--print",
+  "--env-file",
+  "--env-file-if-exists",
+  "--test-concurrency",
+  "--test-global-setup",
+  "--test-name-pattern",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--test-shard",
+  "--test-skip-pattern",
+  "--test-timeout",
+  "--test-rerun-failures",
+  "--test-coverage-branches",
+  "--test-coverage-functions",
+  "--test-coverage-lines",
+  "--test-coverage-exclude",
+  "--test-coverage-include",
+]);
+
+const REDIRECTION = /^(?:\d+)?(?:&>>|&>|>>|>\||>&|<>|<<<|<<-|<<|<&|>|<)/;
+const ciNodeTestCache = new WeakMap();
+
+function tokenizeShellLine(line) {
+  const text = line.replace(/^\s*(?:-\s*)?run:\s*/, "");
+  const tokens = [];
+  let i = 0;
+  let skipNextWord = false;
+  const readWord = () => {
+    let word = "";
+    let quote = null;
+    while (i < text.length) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === "\\" && quote === '"' && i + 1 < text.length) {
+          word += text[i + 1];
+          i += 2;
+        } else if (ch === quote) {
+          quote = null;
+          i++;
+        } else {
+          word += ch;
+          i++;
+        }
+        continue;
+      }
+      if (/[\s;&|()<>]/.test(ch)) break;
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        i++;
+      } else if (ch === "\\" && i + 1 < text.length) {
+        word += text[i + 1];
+        i += 2;
+      } else if (ch === "$" && text[i + 1] === "(") {
+        let depth = 1;
+        word += "$(";
+        i += 2;
+        while (i < text.length && depth > 0) {
+          if (text[i] === "(") depth++;
+          else if (text[i] === ")") depth--;
+          word += text[i++];
+        }
+      } else {
+        word += ch;
+        i++;
+      }
+    }
+    return word;
+  };
+  while (i < text.length) {
+    if (/\s/.test(text[i])) {
+      i++;
+      continue;
+    }
+    if (text[i] === "#") break;
+    const redir = text.slice(i).match(REDIRECTION);
+    if (redir) {
+      i += redir[0].length;
+      if (i < text.length && !/[\s;&|()<>#]/.test(text[i])) readWord();
+      else skipNextWord = true;
+      continue;
+    }
+    if (text[i] === "&" && text[i + 1] === "&") {
+      skipNextWord = false;
+      tokens.push({ op: "&&" });
+      i += 2;
+    } else if (text[i] === "|" && text[i + 1] === "|") {
+      skipNextWord = false;
+      tokens.push({ op: "||" });
+      i += 2;
+    } else if (/[();|&]/.test(text[i])) {
+      skipNextWord = false;
+      tokens.push({ op: text[i++] });
+    } else {
+      const word = readWord();
+      if (skipNextWord) skipNextWord = false;
+      else tokens.push({ word });
+    }
+  }
+  return tokens;
+}
+
+function applyCd(words, cwd) {
+  let i = 0;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
+  if (words[i] !== "cd") return undefined;
+  i++;
+  while (i < words.length && words[i].startsWith("-") && words[i] !== "-") {
+    if (words[i++] === "--") break;
+  }
+  const target = words[i];
+  if (!target || target === "-" || target.startsWith("/") || target.startsWith("~") || /[$`]/.test(target) || cwd === null) return null;
+  const next = posix.normalize(cwd ? posix.join(cwd, target) : target).replace(/\/$/, "");
+  if (next === ".") return "";
+  if (next === ".." || next.startsWith("../") || next.startsWith("/")) return null;
+  return next;
+}
+
+function collectNodeTestGlobs(words, cwd, globs) {
+  let i = 0;
+  while (i < words.length) {
+    const word = words[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || word === "exec" || word === "command" || word === "time") {
+      i++;
+      continue;
+    }
+    if (word === "env") {
+      i++;
+      while (i < words.length) {
+        const arg = words[i];
+        if (arg === "-C" || arg === "--chdir" || arg.startsWith("--chdir=")) return;
+        if (arg === "-u" || arg === "--unset") {
+          i += 2;
+          continue;
+        }
+        if (arg.startsWith("-") && arg !== "-") {
+          i++;
+          continue;
+        }
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    break;
+  }
+  if (words[i] !== "node") return;
+  let isTest = false;
+  let endOfFlags = false;
+  for (let j = i + 1; j < words.length; j++) {
+    const word = words[j];
+    if (!endOfFlags && word === "--") {
+      endOfFlags = true;
+      continue;
+    }
+    if (!endOfFlags && word.startsWith("-") && word !== "-") {
+      if (word === "--test") isTest = true;
+      else if (word === "-e" || word === "--eval" || word === "-p" || word === "--print") return;
+      else if (NODE_VALUE_FLAGS.has(word)) j++;
+      continue;
+    }
+    if (!isTest) return;
+    if (!word || word.startsWith("/") || /[$`]/.test(word)) continue;
+    if (!word.includes(".test.") && !/\.[cm]?[jt]sx?$/.test(word)) continue;
+    const resolved = posix.normalize(cwd ? posix.join(cwd, word) : word).replace(/^\.\//, "");
+    if (!resolved || resolved === "." || resolved === ".." || resolved.startsWith("../") || resolved.startsWith("/")) continue;
+    globs.push(resolved);
+  }
+}
+
+function ciNodeTestPatterns(repo) {
+  if (ciNodeTestCache.has(repo)) return ciNodeTestCache.get(repo);
+  const globs = [];
+  for (const line of commandLines(repo)) {
+    if (!/\bnode\b/.test(line) || !line.includes("--test")) continue;
+    const stack = [""];
+    let words = [];
+    const flush = (inPipe = false) => {
+      if (words.length) {
+        const cwd = stack[stack.length - 1];
+        const nextCwd = applyCd(words, cwd);
+        if (nextCwd !== undefined) {
+          if (!inPipe) stack[stack.length - 1] = nextCwd;
+        } else if (cwd !== null) {
+          collectNodeTestGlobs(words, cwd, globs);
+        }
+        words = [];
+      }
+    };
+    for (const token of tokenizeShellLine(line)) {
+      if (token.op === "(") {
+        flush();
+        stack.push(stack[stack.length - 1]);
+      } else if (token.op === ")") {
+        flush();
+        if (stack.length > 1) stack.pop();
+      } else if (token.op === "|") {
+        flush(true);
+      } else if (token.op) {
+        flush();
+      } else {
+        words.push(token.word);
+      }
+    }
+    flush();
+  }
+  const patterns = [...new Set(globs)].map(matcher);
+  ciNodeTestCache.set(repo, patterns);
+  return patterns;
+}
+
 function nodeTestRuns(path, repo) {
   const root = JSON.parse(repo.read("package.json")).scripts["test:root"].split(/\s+/).map((word) => word.replace(/^"|"$/g, ""));
   const globs = root.filter((word) => word.includes(".test."));
-  return globs.some((glob) => matcher(glob.replace("**/", "**")).test(path)) || namedByARunner(path, repo);
+  return globs.some((glob) => matcher(glob).test(path)) ||
+    ciNodeTestPatterns(repo).some((pattern) => pattern.test(path)) ||
+    namedByARunner(path, repo);
 }
 
 function namedByARunner(path, repo) {
