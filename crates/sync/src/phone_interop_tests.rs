@@ -1099,6 +1099,94 @@ fn a_profile_whose_data_stays_on_the_mac_never_clears_a_phone() {
     assert!(view.profiles.iter().any(|p| p.sync_id == default_space));
 }
 
+#[test]
+fn the_phone_sees_sleeping_mac_tabs_after_awake_ones_without_asleep_pinned_folder_tiles() {
+    use state::actions::{NewTab, PageUpdate};
+
+    let (folder, mac) = paired_mac();
+    let mut phone = Phone::pair(&mac, folder.path(), PHONE);
+    let profile_id = ProfileId::default_profile();
+    let window = mac.store.snapshot().window_order[0].clone();
+    let add = |url: &str| {
+        mac.store
+            .dispatch(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some(url.to_owned()),
+                    profile: Some(profile_id.clone()),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap()
+    };
+    let set_title = |tab: &TabId, title: &str| {
+        mac.store
+            .dispatch(Action::UpdatePage {
+                tab: tab.clone(),
+                update: PageUpdate {
+                    title: Some(title.to_owned()),
+                    ..PageUpdate::default()
+                },
+            })
+            .unwrap();
+    };
+    let asleep_ordinary = add("https://asleep-ordinary.example/");
+    set_title(&asleep_ordinary, "Asleep Ordinary");
+    let pinned_closed = add("https://pinned-folder-closed.example/");
+    mac.store
+        .dispatch(Action::GroupTabs {
+            tabs: vec![pinned_closed.clone()],
+            name: "Folder".into(),
+            pinned: true,
+        })
+        .unwrap();
+    let awake_latest = add("https://awake-latest.example/");
+    set_title(&awake_latest, "Awake Latest");
+    mac.store
+        .dispatch(Action::ActivateTab { tab: awake_latest })
+        .unwrap();
+    mac.store
+        .dispatch(Action::SleepTabs {
+            tabs: vec![asleep_ordinary.clone(), pinned_closed.clone()],
+        })
+        .unwrap();
+    let snap = mac.store.snapshot();
+    assert!(snap.tabs[&asleep_ordinary].page.is_asleep());
+    assert!(!snap.in_pinned_container(asleep_ordinary.as_str()));
+    assert!(snap.tabs[&pinned_closed].page.is_asleep());
+    assert!(snap.in_pinned_container(pinned_closed.as_str()));
+
+    mac_cycles(&mac, 2);
+    let view = phone.view();
+    let me = mac.engine.published().device_id.unwrap();
+    let profile = view
+        .profiles
+        .iter()
+        .find(|p| p.sync_id == sync_id_of(&mac))
+        .unwrap();
+    let mac_tabs = profile
+        .device_tabs
+        .iter()
+        .find(|d| d.device_id == me)
+        .unwrap();
+    let urls: Vec<&str> = mac_tabs.tabs.iter().map(|t| t.url.as_str()).collect();
+    let awake_pos = urls
+        .iter()
+        .position(|u| *u == "https://awake-latest.example/")
+        .unwrap();
+    let mac_tab_pos = urls.iter().position(|u| *u == MAC_TAB).unwrap();
+    let asleep_pos = urls
+        .iter()
+        .position(|u| *u == "https://asleep-ordinary.example/")
+        .expect("sleeping ordinary tab should appear on phone");
+    assert!(awake_pos < asleep_pos && mac_tab_pos < asleep_pos);
+    assert_eq!(mac_tabs.tabs[awake_pos].title, "Awake Latest");
+    assert_eq!(mac_tabs.tabs[asleep_pos].title, "Asleep Ordinary");
+    assert!(!urls.contains(&"https://pinned-folder-closed.example/"));
+}
+
 mod folded_folders {
     use std::sync::Arc;
 
