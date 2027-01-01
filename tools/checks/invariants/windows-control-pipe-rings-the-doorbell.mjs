@@ -54,3 +54,19 @@ test("Windows runner scan skips untrusted mount points without swallowing unexpe
   assert.match(predicate, /WINDOWS_ERROR_UNTRUSTED_MOUNT_POINT/);
   assert.doesNotMatch(predicate, /\b123\b/);
 });
+
+test("Windows runner scan splits PATH on UTF-16 units without raw std::env::split_paths (#20517)", () => {
+  const peer = production(read(`${app}/control_peer/windows.rs`));
+  const shared = production(read(`${app}/control_peer/mod.rs`));
+  assert.doesNotMatch(peer, /\bstd::env::split_paths\b|\bsplit_paths\s*\(/);
+  const adapter = functionBody(peer, "search_path_folders");
+  assert.match(adapter, /\.encode_wide\(\)/);
+  assert.match(adapter, /split_windows_search_path_units\(/);
+  assert.match(adapter, /OsString::from_wide\(/);
+  assert.doesNotMatch(adapter, /\.to_str\(\)/);
+  const fp = functionBody(peer, "fingerprint");
+  assert.match(fp, /search_path_folders\(&searched\)[\s\S]*\.filter\(\|path\| on_a_local_drive\(path\)\)/);
+  const splitter = functionBody(shared, "split_windows_search_path_units");
+  assert.ok(splitter, "shared UTF-16 Windows PATH splitter exists in control_peer/mod.rs");
+  assert.match(shared, /pub fn split_windows_search_path_units\(units: &\[u16\]\) -> Vec<Vec<u16>>/);
+});

@@ -1,6 +1,7 @@
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -11,8 +12,8 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, GetDriveTypeW, Ge
 use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
 use crate::control_peer::{
-    ControlPeer, PeerToken, Signer, acts_for_others, started_of, token_for,
-    windows_folder_not_searchable,
+    ControlPeer, PeerToken, Signer, acts_for_others, split_windows_search_path_units, started_of,
+    token_for, windows_folder_not_searchable,
 };
 use crate::ipc::socket::identity::{process_image, same_image};
 use crate::platform::plugin_fs::strip_verbatim_str;
@@ -170,6 +171,14 @@ where
     Ok(false)
 }
 
+pub(super) fn search_path_folders(path: &OsStr) -> Vec<PathBuf> {
+    let units: Vec<u16> = path.encode_wide().collect();
+    split_windows_search_path_units(&units)
+        .into_iter()
+        .map(|folder| PathBuf::from(OsString::from_wide(&folder)))
+        .collect()
+}
+
 fn fingerprint(path: &Path, file: &mut File, left: &dyn Fn() -> bool) -> Option<String> {
     if runs_other_code(path) {
         return None;
@@ -184,7 +193,9 @@ fn fingerprint(path: &Path, file: &mut File, left: &dyn Fn() -> bool) -> Option<
         left,
         move |given_up| {
             let searched = std::env::var_os("PATH").unwrap_or_default();
-            let folders = std::env::split_paths(&searched).filter(|path| on_a_local_drive(path));
+            let folders = search_path_folders(&searched)
+                .into_iter()
+                .filter(|path| on_a_local_drive(path));
             copies_a_runner(folders, size, &sought, &|| given_up.load(Ordering::Acquire))
         },
     )?
