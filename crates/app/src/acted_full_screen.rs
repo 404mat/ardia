@@ -73,12 +73,19 @@ impl<Frame, Token> WindowBook<Frame, Token> {
     }
 }
 
+pub fn managed_behavior(behavior: usize) -> usize {
+    const MANAGED: usize = 1 << 2;
+    const TRANSIENT: usize = 1 << 3;
+    const STATIONARY: usize = 1 << 4;
+    (behavior & !(TRANSIENT | STATIONARY)) | MANAGED
+}
+
 pub fn joined_behavior(behavior: usize) -> usize {
     const MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
     const FULL_SCREEN_PRIMARY: usize = 1 << 7;
     const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
     const FULL_SCREEN_NONE: usize = 1 << 9;
-    (behavior & !(FULL_SCREEN_PRIMARY | FULL_SCREEN_NONE))
+    (managed_behavior(behavior) & !(FULL_SCREEN_PRIMARY | FULL_SCREEN_NONE))
         | MOVE_TO_ACTIVE_SPACE
         | FULL_SCREEN_AUXILIARY
 }
@@ -267,7 +274,7 @@ mod tests {
     fn little_ardia_joins_full_screen_spaces_and_never_leads_one() {
         assert_eq!(
             joined_behavior((1 << 7) | (1 << 9) | 1),
-            1 | (1 << 1) | (1 << 8)
+            1 | (1 << 1) | (1 << 2) | (1 << 8)
         );
     }
 }

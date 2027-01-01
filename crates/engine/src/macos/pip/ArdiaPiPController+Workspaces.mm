@@ -65,7 +65,12 @@ BOOL FollowsToActiveSpace(NSWindow *opener) {
 }
 
 void FloatWithOpener(NSWindow *popup, NSWindow *opener) {
-  if (opener.level >= NSFloatingWindowLevel && popup.level < opener.level) popup.level = opener.level;
+  if (opener.level < NSFloatingWindowLevel) return;
+  if (popup.level < opener.level) popup.level = opener.level;
+  const NSWindowCollectionBehavior managed =
+      (popup.collectionBehavior & ~(NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorStationary)) |
+      NSWindowCollectionBehaviorManaged;
+  if (popup.collectionBehavior != managed) popup.collectionBehavior = managed;
 }
 
 void SettleWhenOpenerCloses(NSWindow *popup, NSWindow *opener, NSAccessibilitySubrole subrole = nil) {
@@ -90,13 +95,14 @@ void SettleWhenOpenerCloses(NSWindow *popup, NSWindow *opener, NSAccessibilitySu
 void FollowLittleWindow(Class windowClass) {
   ardia_runtime::ReplaceMethod(windowClass, @selector(setCollectionBehavior:), ^id(IMP original) {
     return ^(NSWindow *window, NSWindowCollectionBehavior behavior) {
-      if (gPopupOpener && (!gOpeningPopup || gOpeningPopup == window) && !window.visible &&
-          (behavior & NSWindowCollectionBehaviorFullScreenPrimary)) {
+      const BOOL opening = gPopupOpener && (!gOpeningPopup || gOpeningPopup == window) && !window.visible &&
+                           (behavior & NSWindowCollectionBehaviorFullScreenPrimary);
+      if (opening) {
         gOpeningPopup = window;
         if (FollowsToActiveSpace(gPopupOpener)) behavior = LittleWindowBehavior(window, behavior);
-        FloatWithOpener(window, gPopupOpener);
       }
       ((void (*)(id, SEL, NSWindowCollectionBehavior))original)(window, @selector(setCollectionBehavior:), behavior);
+      if (opening) FloatWithOpener(window, gPopupOpener);
     };
   });
 }

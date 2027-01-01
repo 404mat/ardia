@@ -25,6 +25,7 @@ mod lifecycle_invariants;
 mod menu_find;
 mod menu_marks;
 mod menu_targets;
+mod mission_control;
 mod navigate_shared_copy;
 mod new_tab_extensions;
 mod pages_and_prompts;

@@ -75,6 +75,13 @@ mod macos {
         unsafe { msg_send![window, isVisible] }
     }
 
+    fn stays_in_mission_control(window: &AnyObject) -> bool {
+        const MANAGED: usize = 1 << 2;
+        const TRANSIENT: usize = 1 << 3;
+        let behavior: usize = unsafe { msg_send![window, collectionBehavior] };
+        behavior & (MANAGED | TRANSIENT) == MANAGED
+    }
+
     fn title(window: &AnyObject) -> String {
         let named: *mut AnyObject = unsafe { msg_send![window, title] };
         text(named).unwrap_or_default()
@@ -326,6 +333,10 @@ mod macos {
                 !hides_on_deactivate(little),
             );
             run.check(
+                "floating Little Ardia stays in Mission Control",
+                stays_in_mission_control(little),
+            );
+            run.check(
                 "Little Ardia answers AXFloatingWindow, which AeroSpace tracks instead of treating as a popup",
                 subrole(little).as_deref() == Some("AXFloatingWindow"),
             );
@@ -340,6 +351,10 @@ mod macos {
             run.check(
                 "Settings opened while Little Ardia floats rises to the floating level",
                 level(settings) == FLOATING_LEVEL,
+            );
+            run.check(
+                "Settings raised over Little Ardia stays in Mission Control",
+                stays_in_mission_control(settings),
             );
             let order = once_stacked(&[settings, little]);
             if let Err(problem) = &order {
@@ -442,6 +457,12 @@ mod macos {
                 && little_normal
                     .as_deref()
                     .is_some_and(|little| rig.settle_until(|| level(little) == FLOATING_LEVEL)),
+        );
+        run.check(
+            "Little Ardia floated by Keep Window on Top stays in Mission Control",
+            little_normal
+                .as_deref()
+                .is_some_and(stays_in_mission_control),
         );
         for window in [settings, little_again, intro, little, little_normal]
             .into_iter()

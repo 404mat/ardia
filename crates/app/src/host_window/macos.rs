@@ -369,11 +369,20 @@ pub fn request_hidden_frame(window: &mut gpui::Window) {
     window.serve_frame_this_turn();
 }
 
+unsafe fn ns_set_level(window: &AnyObject, level: isize) {
+    unsafe {
+        let _: () = msg_send![window, setLevel: level];
+        let behavior: usize = msg_send![window, collectionBehavior];
+        let managed = crate::acted_full_screen::managed_behavior(behavior);
+        let _: () = msg_send![window, setCollectionBehavior: managed];
+    }
+}
+
 pub fn keep_above_other_apps(window: &mut gpui::Window) -> bool {
     if let Some(ns) = ns_window_of(window) {
         unsafe {
             let _: () = msg_send![&*ns, setHidesOnDeactivate: false];
-            let _: () = msg_send![&*ns, setLevel: FLOATING_LEVEL];
+            ns_set_level(&ns, FLOATING_LEVEL);
         }
         return true;
     }
@@ -385,7 +394,7 @@ pub fn toggle_keep_on_top(window: &mut gpui::Window) -> Option<bool> {
         let level: isize = unsafe { msg_send![&*ns, level] };
         let on = level != FLOATING_LEVEL;
         let next = if on { FLOATING_LEVEL } else { NORMAL_LEVEL };
-        let _: () = unsafe { msg_send![&*ns, setLevel: next] };
+        unsafe { ns_set_level(&ns, next) };
         return Some(on);
     }
     let on = !window.is_kept_on_top();
@@ -407,9 +416,7 @@ pub fn settle_utility_level(window: &mut gpui::Window, kind: UtilityWindowKind, 
     if let Some(ns) = ns_window_of(window) {
         let current: isize = unsafe { msg_send![&*ns, level] };
         if let Some(level) = utility_level(kind, current, floating) {
-            unsafe {
-                let _: () = msg_send![&*ns, setLevel: level];
-            }
+            unsafe { ns_set_level(&ns, level) };
         }
         return;
     }

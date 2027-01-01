@@ -117,6 +117,11 @@ static void CheckSummonedLittleWindow() {
   Expect(little.canBecomeKeyWindow && !ardia_pip::PreventsActivation(little), "a summoned window can take the keyboard");
 }
 
+static BOOL StaysInMissionControl(NSWindow *window) {
+  return (window.collectionBehavior & (NSWindowCollectionBehaviorManaged | NSWindowCollectionBehaviorTransient)) ==
+         NSWindowCollectionBehaviorManaged;
+}
+
 static void CheckLittleLinkWindow() {
   ACMainWindowStandIn *main = [[ACMainWindowStandIn alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
                                                                     styleMask:NSWindowStyleMaskTitled
@@ -169,6 +174,7 @@ static void CheckLittleLinkWindow() {
   ardia_host::PreparePagePopup(chooser, little);
   Expect(chooser.level == little.level && [chooser.accessibilitySubrole isEqualToString:NSAccessibilityFloatingWindowSubrole],
          "the account chooser floats with Little Ardia before it is shown");
+  Expect(StaysInMissionControl(chooser), "the account chooser stays in Mission Control");
   Expect(!ardia_pip::PreventsActivation(chooser), "a page popup can accept sign-in input");
   NSWindow *cancelled = popout();
   ardia_host::PreparePagePopup(cancelled, little);
@@ -188,6 +194,7 @@ static void CheckLittleLinkWindow() {
   ardia_host::ChromeAppWindowFrom(little);
   NSWindow *floated = popout();
   Expect(floated.level == NSFloatingWindowLevel, "a popup from a floating window opens at its level");
+  Expect(StaysInMissionControl(floated), "a popup from a floating window stays in Mission Control");
   Expect(![floated _isNonactivatingPanel] && (floated.collectionBehavior & NSWindowCollectionBehaviorFullScreenPrimary),
          "a popup on an ordinary desktop keeps its Space behavior");
   floated.level = NSNormalWindowLevel;
