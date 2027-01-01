@@ -20,6 +20,7 @@ required-features = ["preview"]
 [dependencies]
 dev-dylib = { workspace = true, optional = true }
 theme.workspace = true
+fs.workspace = true
 state.workspace = true
 engine.workspace = true
 telemetry.workspace = true

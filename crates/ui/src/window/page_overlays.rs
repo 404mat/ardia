@@ -486,12 +486,13 @@ fn is_link_file(path: &std::path::Path) -> bool {
 }
 
 fn read_small_regular_file(path: &std::path::Path, cap: u64) -> Option<Vec<u8>> {
+    use fs::fs_modes::{NO_WAIT, OpenFlags};
     use std::io::Read;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let file = options.open(path).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .open_flags(NO_WAIT)
+        .open(path)
+        .ok()?;
     let opened = file.metadata().ok()?;
     if !opened.is_file() || opened.len() > cap {
         return None;

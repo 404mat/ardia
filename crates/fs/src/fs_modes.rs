@@ -8,7 +8,8 @@ mod platform;
 mod windows;
 
 pub use platform::{
-    KEEPS_EXECUTE_BITS, NO_FOLLOW, NO_WAIT, is_runnable_file, mode_of, set_file_mode, set_mode,
+    KEEPS_EXECUTE_BITS, NO_FOLLOW, NO_WAIT, is_runnable_file, mode_of, open_private_file,
+    set_file_mode, set_mode,
 };
 
 pub fn pinned_executable(raw_mode: u64, keeps_execute_bits: bool) -> bool {

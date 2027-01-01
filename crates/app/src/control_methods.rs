@@ -16,7 +16,6 @@ pub const SERVER_OFF: &str = "The DevTools token connection isn't running.";
 pub const UNREADABLE: &str = "Ardia couldn't read the DevTools token.";
 pub const STALE: &str = "The DevTools token connection restarted while Ardia read it; ask again.";
 pub const LEFT: &str = "The connection closed before the token was ready.";
-#[cfg(not(windows))]
 const MAX_TOKEN_FILE: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -736,25 +735,9 @@ pub fn is_token(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-#[cfg(unix)]
 fn own_file(path: &str) -> Option<Map<String, Value>> {
     use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
-    let me = unsafe { libc::getuid() };
-    if !meta.is_file()
-        || meta.uid() != me
-        || meta.mode() & 0o077 != 0
-        || meta.len() == 0
-        || meta.len() > MAX_TOKEN_FILE
-    {
-        return None;
-    }
+    let file = crate::fs_modes::open_private_file(std::path::Path::new(path), MAX_TOKEN_FILE)?;
     let mut bytes = zeroize::Zeroizing::new(Vec::new());
     file.take(MAX_TOKEN_FILE + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > MAX_TOKEN_FILE {
@@ -764,11 +747,6 @@ fn own_file(path: &str) -> Option<Map<String, Value>> {
         .ok()?
         .as_object()
         .cloned()
-}
-
-#[cfg(not(unix))]
-fn own_file(_: &str) -> Option<Map<String, Value>> {
-    None
 }
 
 #[cfg(test)]
@@ -847,5 +825,23 @@ mod tests {
             Err(SERVER_OFF)
         );
         assert!(!is_token(&"a/b".repeat(10)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_token_file_is_read_only_while_it_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ArdiaControl.json");
+        let token = "a".repeat(32);
+        let written = json!({ "port": 9222, "generation": 3, "pid": 7, "token": token });
+        std::fs::write(&path, written.to_string()).unwrap();
+        let status = json!({ "state": "on", "port": 9222, "generation": 3, "file": path });
+        crate::fs_modes::set_mode(&path, 0o600).unwrap();
+        assert_eq!(
+            endpoint_from_status(&status, 7),
+            Ok(json!({ "port": 9222, "generation": 3, "token": token }))
+        );
+        crate::fs_modes::set_mode(&path, 0o644).unwrap();
+        assert_eq!(endpoint_from_status(&status, 7), Err(UNREADABLE));
     }
 }

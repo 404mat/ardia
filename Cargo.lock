@@ -7989,6 +7989,7 @@ dependencies = [
  "chrono",
  "dev-dylib",
  "engine",
+ "fs",
  "futures",
  "gpui",
  "gpui_macos",

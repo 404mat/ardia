@@ -25,6 +25,11 @@ pub fn is_runnable_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
+pub fn open_private_file(path: &Path, cap: u64) -> Option<File> {
+    let _ = (path, cap);
+    None
+}
+
 pub fn mode_of(meta: &Metadata) -> u32 {
     match (meta.is_dir(), meta.permissions().readonly()) {
         (true, false) => 0o755,

@@ -1,6 +1,7 @@
 {
   "source": "crates/fs/src/fs_modes/non_unix.rs",
   "stubs": {
-    "KEEPS_EXECUTE_BITS": "desktop-only:windows-has-no-execute-bit"
+    "KEEPS_EXECUTE_BITS": "desktop-only:windows-has-no-execute-bit",
+    "open_private_file": "desktop-only:windows-sends-tokens-over-the-connection"
   }
 }
