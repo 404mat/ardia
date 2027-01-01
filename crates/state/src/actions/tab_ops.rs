@@ -425,6 +425,7 @@ impl Tx<'_> {
                 t.move_to_window(window);
                 t.opener_id = None;
             }
+            self.leave_lost_family(id);
         }
         if let Some(w) = self.window_mut(window) {
             w.tab_ids.retain(|t| t != id);
@@ -534,10 +535,20 @@ impl Tx<'_> {
         a == b || b == Some(from) || a == Some(to)
     }
 
+    fn leaves_lost_family(&self, from: &TabId, to: &TabId) -> bool {
+        let lost = &self.s.closed.lost_openers;
+        !lost.is_empty() && from != to && lost.opener_of(from) != lost.opener_of(to)
+    }
+
     pub(super) fn forget_openers(&mut self, window: &WindowId, profile: &ProfileId) {
         let Some(w) = self.s.windows.get(window).cloned() else {
             return;
         };
+        if !self.s.closed.lost_openers.is_empty() {
+            self.closed_mut()
+                .lost_openers
+                .follow_no_more(window, profile);
+        }
         for id in &w.tab_ids {
             if self
                 .s
@@ -561,8 +572,15 @@ impl Tx<'_> {
             .get(&tab.window_id)
             .and_then(|w| w.active_tab().cloned());
         self.activate(id);
-        if shown.is_some_and(|shown| shown != *id && !self.switch_keeps_openers(&shown, id)) {
+        if shown
+            .as_ref()
+            .is_some_and(|shown| shown != id && !self.switch_keeps_openers(shown, id))
+        {
             self.forget_openers(&tab.window_id, &tab.profile_id);
+        } else if shown.is_some_and(|shown| self.leaves_lost_family(&shown, id)) {
+            self.closed_mut()
+                .lost_openers
+                .follow_no_more(&tab.window_id, &tab.profile_id);
         }
     }
 

@@ -472,6 +472,7 @@ impl Tx<'_> {
                 closed_at: self.now,
                 extra,
             };
+            self.keep_lost_openers(&g.tab_ids.iter().cloned().collect());
             if deleted {
                 self.closed_mut().deleted_groups.push(entry);
             } else {
@@ -679,6 +680,9 @@ impl Tx<'_> {
             w.tab_ids = rest;
         }
         self.reorder_window(&window);
+        let back = entry.closed_tab_ids.iter().cloned();
+        let back = back.zip(made.iter().cloned()).collect();
+        self.give_openers_back(&window, &back, &renamed);
         if let Some(shown) = after_reopen(
             &made,
             None,

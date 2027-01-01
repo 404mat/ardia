@@ -604,6 +604,9 @@ impl Tx<'_> {
             }
         }
         self.settle_peeks(&gone);
+        if record {
+            self.keep_lost_openers(&gone);
+        }
         let tabs = Arc::make_mut(&mut self.s.tabs);
         let mut cleared = Vec::new();
         tabs.retain(|id, tab| {

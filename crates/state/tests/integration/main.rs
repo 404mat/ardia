@@ -54,6 +54,7 @@ mod moved_folder_joins_its_copy;
 mod new_tab_in_folder;
 mod one_folder_per_window;
 mod opener_groups;
+mod openers_after_reopen;
 mod opening_pin_keeps_page;
 mod page_frame_menu_bar;
 mod page_update_scope;

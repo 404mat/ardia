@@ -355,6 +355,7 @@ impl Tx<'_> {
                     self.closed_mut().drop_last_window_marks();
                 }
                 if let Some(entry) = entry {
+                    self.keep_lost_openers_of_window(&w);
                     self.closed_mut().push_window(entry);
                 }
                 if last {

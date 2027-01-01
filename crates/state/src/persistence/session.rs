@@ -348,6 +348,7 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
         ),
         private_cleaned: IndexMap::new(),
         left_histories: rows(&mut doc, "leftHistories", left_row_is_valid, &mut dropped),
+        lost_openers: Default::default(),
     };
     let parked_raw = object(&mut doc, "parkedPins");
     let parked_listed = parked_raw.len();

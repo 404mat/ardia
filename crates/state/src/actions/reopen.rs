@@ -260,6 +260,7 @@ impl Tx<'_> {
                 .sort_by_key(|t| place.get(t).copied().unwrap_or(usize::MAX));
         }
         self.reorder_window(window);
+        self.give_openers_back(window, &HashMap::new(), &HashMap::new());
         if let Some(selected) = snapshot
             .selected
             .filter(|s| self.s.tabs.get(s).is_some_and(|t| t.window_id == *window))
@@ -484,6 +485,10 @@ impl Tx<'_> {
             }
             self.reorder_window(&window);
         }
+        if let Some(old) = entry.tab_id.clone() {
+            let back = HashMap::from([(old, id.clone())]);
+            self.give_openers_back(&window, &back, &HashMap::new());
+        }
         self.activate(&id);
         self.reopened_into_emptied(&id);
         Ok(id)
@@ -690,6 +695,12 @@ impl Tx<'_> {
         self.adopt_parked_pins(&id, &profile_id);
         self.reorder_window(&id);
         let w = self.s.windows[&id].clone();
+        let closed = entry.tabs.iter().map(|t| t.tab_id.clone());
+        let back = closed.zip(&made);
+        let back = back
+            .filter_map(|(old, new)| Some((old?, new.clone())))
+            .collect();
+        self.give_openers_back(&id, &back, &renamed.iter().cloned().collect());
         let pin = entry.active_pin.as_ref().and_then(|key| {
             w.tab_ids
                 .iter()

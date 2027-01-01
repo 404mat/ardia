@@ -37,6 +37,7 @@ mod group_ops;
 mod layout_restore;
 mod left_histories;
 mod library;
+mod lost_openers;
 mod move_tabs;
 mod new_tab_command;
 mod peek;
@@ -1121,6 +1122,7 @@ impl BrowserState {
         tx.settle_pins(prev, moved);
         tx.pages_into_splits(prev);
         tx.mirror_tabs(prev);
+        tx.give_pinned_openers_back();
         tx.settle_keys(prev);
         tx.pinned_tabs_leave_live(prev);
         tx.expand_pins_on_pin(prev);
