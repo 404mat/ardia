@@ -251,6 +251,10 @@ fn ensure_host(parent: *mut AnyObject, executor: ForegroundExecutor) {
     }
 }
 
+fn open_window(parent: usize) -> Option<*mut AnyObject> {
+    HOSTS.with_borrow(|hosts| hosts.get(&parent).map(|host| host.parent))
+}
+
 fn any_shown() -> bool {
     HOSTS.with_borrow(|hosts| hosts.values().any(|host| !host.shown.is_empty()))
 }
@@ -378,7 +382,9 @@ fn parent_closing(parent: usize) {
 /// and shows them again when it is back. A popup's content hears of it as
 /// of a press outside it.
 fn sync_visibility(parent: usize) {
-    let window = parent as *mut AnyObject;
+    let Some(window) = open_window(parent) else {
+        return;
+    };
     let visible = unsafe {
         let visible: Bool = msg_send![window, isVisible];
         let miniaturized: Bool = msg_send![window, isMiniaturized];
@@ -585,4 +591,15 @@ fn panel_of(object: *mut AnyObject) -> Option<(*mut AnyObject, Bounds<Pixels>, b
 
 fn window_of(object: *mut AnyObject) -> Option<*mut AnyObject> {
     panel_of(object).map(|(parent, ..)| parent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{open_window, sync_visibility};
+
+    #[test]
+    fn a_closed_window_is_not_messaged() {
+        assert!(open_window(0x1000).is_none());
+        sync_visibility(0x1000);
+    }
 }

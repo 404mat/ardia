@@ -48,7 +48,7 @@ use crate::{
     window::{MacWindowState, get_window_state},
 };
 
-use super::{HOSTS, Panel, panel_of};
+use super::{HOSTS, Panel, open_window, panel_of};
 
 thread_local! {
     static MONITORS: RefCell<Option<Monitors>> = const { RefCell::new(None) };
@@ -163,7 +163,7 @@ unsafe fn is_press(event: *mut AnyObject) -> bool {
 fn pressed(event: *mut AnyObject) {
     let window: *mut AnyObject = unsafe { msg_send![event, window] };
     let reaches_gpui = unsafe { press_reaches_gpui(event) };
-    let beyond: Vec<usize> = HOSTS.with_borrow_mut(|hosts| {
+    let beyond: Vec<*mut AnyObject> = HOSTS.with_borrow_mut(|hosts| {
         hosts
             .values_mut()
             .filter(|host| !host.shown.is_empty())
@@ -178,26 +178,26 @@ fn pressed(event: *mut AnyObject) {
                     host.armed = true;
                     None
                 } else {
-                    Some(host.parent as usize)
+                    Some(host.parent)
                 }
             })
             .collect()
     });
     for parent in beyond {
-        press_beyond(parent as *mut AnyObject);
+        press_beyond(parent);
     }
 }
 
 fn press_beyond_all() {
-    let parents: Vec<usize> = HOSTS.with_borrow(|hosts| {
+    let parents: Vec<*mut AnyObject> = HOSTS.with_borrow(|hosts| {
         hosts
             .values()
             .filter(|host| !host.shown.is_empty())
-            .map(|host| host.parent as usize)
+            .map(|host| host.parent)
             .collect()
     });
     for parent in parents {
-        press_beyond(parent as *mut AnyObject);
+        press_beyond(parent);
     }
 }
 
@@ -219,13 +219,12 @@ pub(super) fn press_beyond(parent: *mut AnyObject) {
     let parent = parent as usize;
     executor
         .spawn(async move {
-            let shown = HOSTS.with_borrow(|hosts| {
-                hosts
-                    .get(&parent)
-                    .is_some_and(|host| !host.shown.is_empty())
+            let showing = HOSTS.with_borrow(|hosts| {
+                let host = hosts.get(&parent)?;
+                (!host.shown.is_empty()).then_some(host.parent)
             });
-            if shown {
-                unsafe { dispatch(parent as *mut AnyObject, PopupFrame::outside_press()) };
+            if let Some(window) = showing {
+                unsafe { dispatch(window, PopupFrame::outside_press()) };
             }
         })
         .detach();
@@ -248,7 +247,9 @@ pub(super) fn update_pass_through() {
             .collect()
     });
     for parent in parents {
-        let window = parent as *mut AnyObject;
+        let Some(window) = open_window(parent) else {
+            continue;
+        };
         let (position, _) = unsafe { pointer(window) };
         let switched: Vec<(Retained<AnyObject>, bool)> = HOSTS.with_borrow_mut(|hosts| {
             let Some(host) = hosts.get_mut(&parent) else {
@@ -368,7 +369,9 @@ fn exit_later(parent: *mut AnyObject, position: Point<Pixels>) {
     let parent = parent as usize;
     executor
         .spawn(async move {
-            let window = parent as *mut AnyObject;
+            let Some(window) = open_window(parent) else {
+                return;
+            };
             let back_on_popup =
                 HOSTS.with_borrow(|hosts| hosts.get(&parent).is_none_or(|host| host.untracked));
             if !back_on_popup && !unsafe { pointer(window) }.1 {
@@ -396,13 +399,13 @@ fn move_later(parent: *mut AnyObject, position: Point<Pixels>) {
     let parent = parent as usize;
     executor
         .spawn(async move {
-            if HOSTS.with_borrow(|hosts| hosts.contains_key(&parent)) {
+            if let Some(window) = open_window(parent) {
                 let input = PlatformInput::MouseMove(MouseMoveEvent {
                     position,
                     pressed_button: None,
                     modifiers: Modifiers::default(),
                 });
-                unsafe { dispatch(parent as *mut AnyObject, input) };
+                unsafe { dispatch(window, input) };
             }
         })
         .detach();

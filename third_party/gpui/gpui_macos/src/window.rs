@@ -7126,22 +7126,33 @@ extern "C" fn attributed_substring_for_proposed_range(
     actual_range: *mut NSRange,
 ) -> *mut AnyObject {
     with_input_handler(this, |input_handler| {
-        let range = range.to_range()?;
-        if range.is_empty() {
-            return None;
-        }
-        let mut adjusted: Option<Range<usize>> = None;
-
-        let selected_text = input_handler.text_for_range(range.clone(), &mut adjusted)?;
-        if let Some(adjusted) = adjusted
-            && adjusted != range
-        {
-            unsafe { actual_range.write(NSRange::from(adjusted)) };
-        }
-        Some(autoreleased_attributed_string(&selected_text))
+        attributed_substring_for_range(range, actual_range, |range, adjusted| {
+            input_handler.text_for_range(range, adjusted)
+        })
     })
     .flatten()
     .unwrap_or(ptr::null_mut::<AnyObject>())
+}
+
+fn attributed_substring_for_range(
+    range: NSRange,
+    actual_range: *mut NSRange,
+    text_for_range: impl FnOnce(Range<usize>, &mut Option<Range<usize>>) -> Option<String>,
+) -> Option<*mut AnyObject> {
+    let range = range.to_range()?;
+    if range.is_empty() {
+        return None;
+    }
+    let mut adjusted: Option<Range<usize>> = None;
+
+    let selected_text = text_for_range(range.clone(), &mut adjusted)?;
+    if let Some(adjusted) = adjusted
+        && adjusted != range
+        && !actual_range.is_null()
+    {
+        unsafe { actual_range.write(NSRange::from(adjusted)) };
+    }
+    Some(autoreleased_attributed_string(&selected_text))
 }
 
 fn autoreleased_attributed_string(text: &str) -> *mut AnyObject {
@@ -7817,6 +7828,55 @@ mod tests {
         if std::env::var_os(gpui::frame_tap::FRAME_TAP_ENV).is_none() {
             assert!(!gpui::frame_tap::films_hidden_windows());
         }
+    }
+
+    fn ns_range(location: usize, length: usize) -> NSRange {
+        NSRange { location, length }
+    }
+
+    #[test]
+    fn an_ns_range_past_the_last_index_is_no_range() {
+        assert_eq!(ns_range(2, 3).to_range(), Some(2..5));
+        assert_eq!(
+            ns_range(usize::MAX - 1, 1).to_range(),
+            Some(usize::MAX - 1..usize::MAX)
+        );
+        assert_eq!(ns_range(usize::MAX, 1).to_range(), None);
+        assert_eq!(ns_range(1, usize::MAX).to_range(), None);
+        assert_eq!(NSRange::invalid().to_range(), None);
+    }
+
+    fn adjusted_substring(actual_range: *mut NSRange) -> String {
+        autoreleasepool(|_| {
+            let string =
+                attributed_substring_for_range(ns_range(0, 5), actual_range, |range, adjusted| {
+                    assert_eq!(range, 0..5);
+                    *adjusted = Some(1..4);
+                    Some("ell".to_owned())
+                })
+                .expect("an attributed substring")
+                .cast::<NSAttributedString>();
+            unsafe { &*string }.string().to_string()
+        })
+    }
+
+    #[test]
+    fn an_adjusted_range_is_reported_only_to_a_caller_that_asked() {
+        assert_eq!(adjusted_substring(ptr::null_mut()), "ell");
+        let mut actual = ns_range(0, 0);
+        assert_eq!(adjusted_substring(&mut actual), "ell");
+        assert_eq!(actual, ns_range(1, 3));
+    }
+
+    #[test]
+    fn an_overflowing_range_never_reaches_the_input_handler() {
+        let mut actual = ns_range(99, 7);
+        let substring =
+            attributed_substring_for_range(ns_range(usize::MAX, 1), &mut actual, |_, _| {
+                panic!("an overflowing range reached the input handler")
+            });
+        assert!(substring.is_none());
+        assert_eq!(actual, ns_range(99, 7));
     }
 
     #[test]
