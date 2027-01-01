@@ -6,8 +6,22 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { githubIssues, localEvents, localIssues, localStore, otlpEvents, seaweedStore } from "./lib/backends.mjs";
 import { stripeDonations } from "./lib/donate.mjs";
+import { scrubText } from "./lib/scrub.mjs";
 import { stripeSponsors } from "./lib/sponsors.mjs";
 import { createService } from "./lib/service.mjs";
+
+function formatUnhandledRejection(reason) {
+  try {
+    const detail = reason instanceof Error ? reason.stack || reason.message || reason.name : String(reason);
+    return scrubText(detail);
+  } catch {
+    return "unknown";
+  }
+}
+
+process.on("unhandledRejection", (reason) => {
+  console.error("[feedback] unhandled rejection:", formatUnhandledRejection(reason));
+});
 
 const USAGE = `ardia feedback service
 
