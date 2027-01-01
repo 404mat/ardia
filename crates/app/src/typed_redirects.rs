@@ -197,13 +197,22 @@ impl AppCoordinator {
         if title.is_empty() && favicon.is_none_or(|icon| !is_http_url(icon)) {
             return;
         }
-        self.dispatch_quietly(Action::RecordTypedRedirect {
-            profile: landing.profile,
-            url: landing.url,
-            target_url: landing.target_url,
+        let update = Action::RecordTypedRedirect {
+            profile: landing.profile.clone(),
+            url: landing.url.clone(),
+            target_url: landing.target_url.clone(),
             title: title.to_owned(),
             favicon: favicon.filter(|icon| is_http_url(icon)).map(str::to_owned),
             counts_visit: false,
+        };
+        self.dispatch_quietly_if(update, |state| {
+            state
+                .suggestion_redirects(&landing.profile)
+                .iter()
+                .any(|row| row.url == landing.url && row.target_url == landing.target_url)
         });
     }
 }
+
+#[cfg(test)]
+mod tests;
