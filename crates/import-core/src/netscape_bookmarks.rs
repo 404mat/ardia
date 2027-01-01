@@ -39,6 +39,7 @@ pub fn netscape_bookmarks_with(
             let title = clean(&scanner.text_until("a").ok_or(ImportError::Unreadable)?);
             let href = clean(tag.attribute(Attribute::Href).unwrap_or_default());
             if href.is_empty() || starts_with_ignoring_case(&href, SKIPPED_SCHEME) {
+                tree.flush_pending();
                 continue;
             }
             tree.link(BookmarkNode::link(

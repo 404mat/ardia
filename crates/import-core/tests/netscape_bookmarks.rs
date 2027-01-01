@@ -269,3 +269,52 @@ fn a_chrome_export_keeps_untitled_links_untitled() {
     assert_eq!(bar[3]["title"], "");
     assert_eq!(bar[3]["children"][0]["title"], "Inside");
 }
+
+#[test]
+fn skipped_links_flush_a_pending_folder_heading() {
+    for skipped in [
+        "<DT><A HREF=\"place:sort=8\">Most Visited</A>",
+        "<DT><A HREF=\"PLACE:sort=8\">Upper Place</A>",
+        "<DT><A HREF=\"\">Broken</A>",
+        "<DT><A HREF=\"   \">Blank</A>",
+        "<DT><A>Missing</A>",
+    ] {
+        let html = format!(
+            "<DL><p><DT><H3>Empty</H3>{skipped}<DL><p><DT><A HREF=\"https://a.example/\">A</A></DL><p></DL><p>"
+        );
+        let node = parse(&html).unwrap();
+        assert_eq!(
+            tree(&node),
+            json!({
+                "type": "folder",
+                "title": "Bookmarks",
+                "children": [
+                    {"type": "folder", "title": "Empty", "children": []},
+                    {
+                        "type": "folder",
+                        "title": "",
+                        "role": "list",
+                        "children": [{"type": "url", "title": "A", "url": "https://a.example/"}]
+                    }
+                ]
+            }),
+            "{skipped}"
+        );
+
+        let before_root =
+            format!("<DT><H3>Before</H3>{skipped}<DL><p><DT><A HREF=\"https://root.example/\">Root</A></DL><p>");
+        let node = parse(&before_root).unwrap();
+        assert_eq!(
+            tree(&node),
+            json!({
+                "type": "folder",
+                "title": "Bookmarks",
+                "children": [
+                    {"type": "folder", "title": "Before", "children": []},
+                    {"type": "url", "title": "Root", "url": "https://root.example/"}
+                ]
+            }),
+            "{skipped}"
+        );
+    }
+}
