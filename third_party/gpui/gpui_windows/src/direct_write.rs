@@ -1833,7 +1833,10 @@ mod tests {
     use super::{BEFORE_SHAPE_DIRECTWRITE, DirectWriteTextSystem};
     use crate::direct_write::ClusterAnalyzer;
     use anyhow::Result;
-    use gpui::{Font, FontWeight, PlatformTextSystem, TextRun, TextSystem, WindowTextSystem, px};
+    use gpui::{
+        Font, FontRun, FontWeight, GlyphId, PlatformTextSystem, TextRun, TextSystem,
+        WindowTextSystem, px,
+    };
     use std::sync::Arc;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
 
@@ -1856,6 +1859,35 @@ mod tests {
         for style in [FontStyle::Normal, FontStyle::Italic, FontStyle::Oblique] {
             assert_eq!(font_style_from_dwrite(font_style_to_dwrite(style)), style);
         }
+    }
+
+    #[test]
+    fn a_font_without_a_space_still_draws_its_characters() -> Result<()> {
+        const FONT: &[u8] = include_bytes!("../test-fonts/without-space/GpuiTestWithoutSpace.ttf");
+
+        let system = DirectWriteTextSystem::new()?;
+        system.add_fonts(vec![FONT.into()])?;
+        let font_id = system.font_id(&gpui::font("GpuiTestWithoutSpace"))?;
+        let line = |text: &str| {
+            let runs = [FontRun {
+                font_id,
+                len: text.len(),
+            }];
+            let layout = system.layout_line(text, px(10.), &runs);
+            let glyphs = layout.runs.iter().flat_map(|run| &run.glyphs);
+            let glyphs = glyphs
+                .map(|glyph| (glyph.index, glyph.id))
+                .collect::<Vec<_>>();
+            (layout.width, glyphs)
+        };
+        let (width, glyphs) = line("mx");
+        assert_eq!(glyphs, [(0, GlyphId(1)), (1, GlyphId(2))]);
+        assert!((width - px(12.)).abs() < px(0.01), "{width:?}");
+        let (with_tab, glyphs) = line("m\tx");
+        assert_eq!(glyphs.first(), Some(&(0, GlyphId(1))));
+        assert_eq!(glyphs.last(), Some(&(2, GlyphId(2))));
+        assert!(with_tab > width, "a tab takes room: {with_tab:?}");
+        Ok(())
     }
 
     #[test]

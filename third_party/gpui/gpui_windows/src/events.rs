@@ -350,10 +350,7 @@ impl WindowsWindowInner {
 
     fn handle_timer_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
         if wparam.0 == SIZE_MOVE_LOOP_TIMER_ID {
-            let mut runnables = self.main_receiver.clone().try_iter();
-            while let Some(Ok(runnable)) = runnables.next() {
-                WindowsDispatcher::execute_runnable(runnable);
-            }
+            crate::fast::app_borrow::run_tasks_in_move_loop(&self.main_receiver);
             self.handle_paint_msg(handle)
         } else {
             None
@@ -1630,7 +1627,9 @@ impl WindowsWindowInner {
             target_presented_at: None,
         });
 
-        if unsafe { IsIconic(handle) }.as_bool() {
+        if self.state.fast_teardown.dropped() {
+            drop(request_frame);
+        } else if unsafe { IsIconic(handle) }.as_bool() {
             self.state.restore_from_minimized.set(Some(request_frame));
             if let Ok(mut renderer) = self.state.renderer.try_borrow_mut() {
                 renderer.trim_for_minimize();

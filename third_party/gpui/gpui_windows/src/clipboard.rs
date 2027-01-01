@@ -343,7 +343,7 @@ fn convert_dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
             colors_used
         })
         .checked_mul(4)?
-    } else if compression == 3 {
+    } else if compression == 3 && header_size == 40 {
         12 // BI_BITFIELDS
     } else {
         0
@@ -504,6 +504,57 @@ mod tests {
         assert_eq!(&bmp[0..2], b"BM");
         assert_eq!(bmp[2..6], 54u32.to_le_bytes());
         assert_eq!(bmp[10..14], 62u32.to_le_bytes());
+    }
+
+    fn dib_with_channel_masks(header_size: u32) -> Vec<u8> {
+        let pixel = header_size.max(52) as usize;
+        let mut dib = vec![0u8; pixel];
+        for (at, value) in [
+            (0, header_size),
+            (4, 1),
+            (8, 1),
+            (12, 1 | 32 << 16),
+            (16, 3),
+            (40, 0x00ff_0000),
+            (44, 0x0000_ff00),
+            (48, 0x0000_00ff),
+        ] {
+            dib[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        dib.extend([30, 20, 10, 0]);
+        dib
+    }
+
+    fn decoded(dib: &[u8]) -> Option<Vec<u8>> {
+        let bmp = convert_dib_to_bmp(dib)?;
+        let image = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp).ok()?;
+        Some(image.into_rgb8().into_raw())
+    }
+
+    #[test]
+    fn dib_channel_masks_follow_only_the_40_byte_header() {
+        for header_size in [40, 52, 56, 108, 124] {
+            assert_eq!(
+                decoded(&dib_with_channel_masks(header_size)),
+                Some(vec![10, 20, 30]),
+                "{header_size}-byte header"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dib_cut_short_or_with_a_false_header_size_is_no_picture() {
+        for header_size in [40, 108, 124] {
+            let dib = dib_with_channel_masks(header_size);
+            for length in 0..dib.len() {
+                assert_eq!(decoded(&dib[..length]), None, "{length} of {header_size}");
+            }
+            for claimed in [0, 1, 39, 41, 125, 0xffff, u32::MAX - 13, u32::MAX] {
+                let mut dib = dib.clone();
+                dib[..4].copy_from_slice(&claimed.to_le_bytes());
+                assert_eq!(decoded(&dib), None, "{claimed} for {header_size}");
+            }
+        }
     }
 
     pub(super) fn bitmap_file(width: i32, height: i32) -> Vec<u8> {

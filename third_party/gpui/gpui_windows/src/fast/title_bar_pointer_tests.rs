@@ -34,6 +34,10 @@ impl Render for Blank {
 }
 
 fn with_custom_title_bar(test: impl FnOnce(&dyn PlatformWindow, HWND)) {
+    with_window(|window, hwnd| test(&*window, hwnd));
+}
+
+pub(super) fn with_window(test: impl FnOnce(Box<dyn PlatformWindow>, HWND)) {
     let platform = WindowsPlatform::new_attached(|| {}).unwrap();
     platform.run(Box::new(|| {}));
     let window = platform
@@ -62,8 +66,7 @@ fn with_custom_title_bar(test: impl FnOnce(&dyn PlatformWindow, HWND)) {
         RawWindowHandle::Win32(handle) => HWND(handle.hwnd.get() as *mut _),
         other => panic!("a Windows window has an HWND, not {other:?}"),
     };
-    test(&*window, hwnd);
-    drop(window);
+    test(window, hwnd);
     let mut message = MSG::default();
     while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
         unsafe { DispatchMessageW(&message) };

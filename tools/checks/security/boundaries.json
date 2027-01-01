@@ -932,6 +932,17 @@
       "detected": false
     },
     {
+      "id": "other-app-clipboard:windowsBitmap",
+      "source": "other-app",
+      "guard": "An image another program leaves on the Windows clipboard as CF_DIB gets a BMP file header before it is decoded. Fewer than 40 bytes are refused, every sum for the pixel offset is checked for overflow, and the 12 bytes of channel masks are counted only after the 40-byte header, since later headers contain them. The bytes stay a slice of the size Windows reports for the clipboard memory; the offset only goes into the header, and the image crate refuses one past the end, a picture cut short and a header size it doesn't know",
+      "checks": [
+        "third_party/gpui/gpui_windows/src/clipboard.rs#rejects_overflowing_dib_pixel_offsets",
+        "third_party/gpui/gpui_windows/src/clipboard.rs#dib_channel_masks_follow_only_the_40_byte_header",
+        "third_party/gpui/gpui_windows/src/clipboard.rs#a_dib_cut_short_or_with_a_false_header_size_is_no_picture"
+      ],
+      "detected": false
+    },
+    {
       "id": "other-app-drag:ExternalItems",
       "source": "other-app",
       "guard": "A link or text another program drags over the Windows or Mac app is measured before it is decoded: a value over ExternalItems::MAX_BYTES (4 MiB) is left out whole, never cut, and a link beside it stays. Web addresses together get the same 4 MiB on the Mac; Windows reads one. Files win over both. The views open only http(s) links, at most 50, and search or insert text only where it was dropped",
