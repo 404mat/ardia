@@ -10,7 +10,10 @@ use sha2::{Digest, Sha256};
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, GetDriveTypeW, GetLongPathNameW};
 use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
-use crate::control_peer::{ControlPeer, PeerToken, Signer, acts_for_others, started_of, token_for};
+use crate::control_peer::{
+    ControlPeer, PeerToken, Signer, acts_for_others, started_of, token_for,
+    windows_folder_not_searchable,
+};
 use crate::ipc::socket::identity::{process_image, same_image};
 use crate::platform::plugin_fs::strip_verbatim_str;
 
@@ -123,6 +126,21 @@ pub(super) fn copies_a_runner(
     hash: &str,
     left: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
+    copies_a_runner_reading(folders, size, hash, left, |folder| {
+        std::fs::read_dir(folder)
+    })
+}
+
+pub(super) fn copies_a_runner_reading<E>(
+    folders: impl IntoIterator<Item = PathBuf>,
+    size: u64,
+    hash: &str,
+    left: &dyn Fn() -> bool,
+    mut list_folder: impl FnMut(&Path) -> io::Result<E>,
+) -> io::Result<bool>
+where
+    E: IntoIterator<Item = io::Result<std::fs::DirEntry>>,
+{
     let still_here = || {
         if left() {
             return Err(io::Error::other("the program left"));
@@ -131,18 +149,9 @@ pub(super) fn copies_a_runner(
     };
     for folder in folders {
         still_here()?;
-        let entries = match std::fs::read_dir(&folder) {
+        let entries = match list_folder(&folder) {
             Ok(entries) => entries,
-            Err(problem)
-                if matches!(
-                    problem.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::NotADirectory
-                        | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                continue;
-            }
+            Err(problem) if windows_folder_not_searchable(&problem) => continue,
             Err(problem) => return Err(problem),
         };
         for entry in entries {

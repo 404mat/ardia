@@ -543,6 +543,34 @@ pub fn acts_for_others(path: &str) -> bool {
         .any(|root| stem.strip_prefix(root).is_some_and(is_version_suffix))
 }
 
+pub const WINDOWS_ERROR_UNTRUSTED_MOUNT_POINT: i32 = 448;
+pub const WINDOWS_ERROR_SYMLINK_CLASS_DISABLED: i32 = 1463;
+pub const WINDOWS_ERROR_CANT_ACCESS_FILE: i32 = 1920;
+pub const WINDOWS_ERROR_CANT_RESOLVE_FILENAME: i32 = 1921;
+pub const WINDOWS_ERROR_INVALID_REPARSE_DATA: i32 = 4392;
+pub const WINDOWS_ERROR_REPARSE_TAG_INVALID: i32 = 4393;
+pub const WINDOWS_ERROR_REPARSE_TAG_MISMATCH: i32 = 4394;
+
+pub fn windows_folder_not_searchable(problem: &std::io::Error) -> bool {
+    matches!(
+        problem.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::NotADirectory
+            | std::io::ErrorKind::PermissionDenied
+    ) || matches!(
+        problem.raw_os_error(),
+        Some(
+            WINDOWS_ERROR_UNTRUSTED_MOUNT_POINT
+                | WINDOWS_ERROR_SYMLINK_CLASS_DISABLED
+                | WINDOWS_ERROR_CANT_ACCESS_FILE
+                | WINDOWS_ERROR_CANT_RESOLVE_FILENAME
+                | WINDOWS_ERROR_INVALID_REPARSE_DATA
+                | WINDOWS_ERROR_REPARSE_TAG_INVALID
+                | WINDOWS_ERROR_REPARSE_TAG_MISMATCH
+        )
+    )
+}
+
 #[cfg(test)]
 #[path = "tests/carry_over.rs"]
 mod carry_over_tests;
@@ -747,6 +775,48 @@ pub(crate) mod tests {
         assert!(!carries(at("c0ffee", "0.9.0"), at("decade", "0.11.0")));
         assert!(!carries(at("c0ffee", "0.9.0"), at("c0ffee", "0.12.0")));
         assert!(!carries(at("c0ffee", "0.9.0"), at("c0ffee", r"0.11.0\..")));
+    }
+
+    #[test]
+    fn a_windows_runner_scan_skips_unsearchable_junctions_and_keeps_unexpected_errors_fail_closed()
+    {
+        for kind in [
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::NotADirectory,
+            std::io::ErrorKind::PermissionDenied,
+        ] {
+            let problem = std::io::Error::from(kind);
+            assert!(windows_folder_not_searchable(&problem), "{kind:?}");
+        }
+        for code in [
+            WINDOWS_ERROR_UNTRUSTED_MOUNT_POINT,
+            WINDOWS_ERROR_SYMLINK_CLASS_DISABLED,
+            WINDOWS_ERROR_CANT_ACCESS_FILE,
+            WINDOWS_ERROR_CANT_RESOLVE_FILENAME,
+            WINDOWS_ERROR_INVALID_REPARSE_DATA,
+            WINDOWS_ERROR_REPARSE_TAG_INVALID,
+            WINDOWS_ERROR_REPARSE_TAG_MISMATCH,
+        ] {
+            let problem = std::io::Error::from_raw_os_error(code);
+            assert!(windows_folder_not_searchable(&problem), "code {code}");
+        }
+        for code in [123, 1117] {
+            let problem = std::io::Error::from_raw_os_error(code);
+            assert!(!windows_folder_not_searchable(&problem), "code {code}");
+        }
+        for kind in [
+            std::io::ErrorKind::Interrupted,
+            std::io::ErrorKind::InvalidInput,
+        ] {
+            let problem = std::io::Error::from(kind);
+            assert!(!windows_folder_not_searchable(&problem), "{kind:?}");
+        }
+        assert!(!windows_folder_not_searchable(&std::io::Error::other(
+            "the program left"
+        )));
+        assert!(!windows_folder_not_searchable(&std::io::Error::other(
+            "unexpected"
+        )));
     }
 
     fn signed(signer: Signer, path: &str, identifier: &str) -> ControlPeer {

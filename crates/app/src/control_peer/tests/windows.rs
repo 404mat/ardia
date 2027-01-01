@@ -1,11 +1,17 @@
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use super::{
-    alive, copies_a_runner, digest, is_really_at, launched_from_ardia, on_a_local_drive,
-    pinned_image, resolve, token_of,
+    alive, copies_a_runner, copies_a_runner_reading, digest, is_really_at, launched_from_ardia,
+    on_a_local_drive, pinned_image, resolve, token_of,
 };
-use crate::control_peer::{ControlPeer, PeerToken, Policy, Signer, Verdict};
+use crate::control_peer::{
+    ControlPeer, PeerToken, Policy, Signer, Verdict, WINDOWS_ERROR_CANT_ACCESS_FILE,
+    WINDOWS_ERROR_CANT_RESOLVE_FILENAME, WINDOWS_ERROR_INVALID_REPARSE_DATA,
+    WINDOWS_ERROR_REPARSE_TAG_INVALID, WINDOWS_ERROR_REPARSE_TAG_MISMATCH,
+    WINDOWS_ERROR_SYMLINK_CLASS_DISABLED, WINDOWS_ERROR_UNTRUSTED_MOUNT_POINT,
+};
 
 struct Program(Child);
 
@@ -144,6 +150,106 @@ fn a_renamed_copy_of_a_windows_shell_can_only_be_allowed_once() {
     let peer = seen(&token);
     assert_eq!(peer.name(), "agent.exe");
     assert_eq!(peer.approval_key(), None);
+}
+
+#[test]
+fn a_blocked_path_junction_is_skipped_while_later_runners_and_unexpected_errors_still_apply() {
+    use windows_sys::Win32::Foundation::{
+        ERROR_CANT_ACCESS_FILE, ERROR_CANT_RESOLVE_FILENAME, ERROR_INVALID_NAME,
+        ERROR_INVALID_REPARSE_DATA, ERROR_REPARSE_TAG_INVALID, ERROR_REPARSE_TAG_MISMATCH,
+        ERROR_SYMLINK_CLASS_DISABLED, ERROR_UNTRUSTED_MOUNT_POINT,
+    };
+    assert_eq!(
+        WINDOWS_ERROR_UNTRUSTED_MOUNT_POINT,
+        ERROR_UNTRUSTED_MOUNT_POINT as i32
+    );
+    assert_eq!(
+        WINDOWS_ERROR_SYMLINK_CLASS_DISABLED,
+        ERROR_SYMLINK_CLASS_DISABLED as i32
+    );
+    assert_eq!(
+        WINDOWS_ERROR_CANT_ACCESS_FILE,
+        ERROR_CANT_ACCESS_FILE as i32
+    );
+    assert_eq!(
+        WINDOWS_ERROR_CANT_RESOLVE_FILENAME,
+        ERROR_CANT_RESOLVE_FILENAME as i32
+    );
+    assert_eq!(
+        WINDOWS_ERROR_INVALID_REPARSE_DATA,
+        ERROR_INVALID_REPARSE_DATA as i32
+    );
+    assert_eq!(
+        WINDOWS_ERROR_REPARSE_TAG_INVALID,
+        ERROR_REPARSE_TAG_INVALID as i32
+    );
+    assert_eq!(
+        WINDOWS_ERROR_REPARSE_TAG_MISMATCH,
+        ERROR_REPARSE_TAG_MISMATCH as i32
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let blocked = dir.path().join("junction");
+    let shell = system("cmd.exe");
+    let size = std::fs::metadata(&shell).unwrap().len();
+    let hash = hash_of(&shell);
+    for code in [
+        ERROR_UNTRUSTED_MOUNT_POINT,
+        ERROR_SYMLINK_CLASS_DISABLED,
+        ERROR_CANT_ACCESS_FILE,
+        ERROR_CANT_RESOLVE_FILENAME,
+        ERROR_INVALID_REPARSE_DATA,
+        ERROR_REPARSE_TAG_INVALID,
+        ERROR_REPARSE_TAG_MISMATCH,
+    ] {
+        let skipped = copies_a_runner_reading(
+            [blocked.clone(), empty.clone()],
+            size,
+            &hash,
+            &|| false,
+            |folder| {
+                if folder == blocked.as_path() {
+                    Err(io::Error::from_raw_os_error(code as i32))
+                } else {
+                    std::fs::read_dir(folder)
+                }
+            },
+        );
+        assert!(!skipped.unwrap(), "code {code} aborted an empty scan");
+        let found = copies_a_runner_reading(
+            [blocked.clone(), system("")],
+            size,
+            &hash,
+            &|| false,
+            |folder| {
+                if folder == blocked.as_path() {
+                    Err(io::Error::from_raw_os_error(code as i32))
+                } else {
+                    std::fs::read_dir(folder)
+                }
+            },
+        );
+        assert!(found.unwrap(), "code {code} hid a later runner");
+    }
+    let invalid = copies_a_runner_reading([blocked.clone()], size, &hash, &|| false, |_| {
+        Err::<std::fs::ReadDir, _>(io::Error::from_raw_os_error(ERROR_INVALID_NAME as i32))
+    })
+    .unwrap_err();
+    assert_eq!(invalid.raw_os_error(), Some(ERROR_INVALID_NAME as i32));
+    assert!(
+        copies_a_runner_reading([blocked], size, &hash, &|| false, |_| {
+            Err::<std::fs::ReadDir, _>(io::Error::other("read failed"))
+        })
+        .is_err()
+    );
+    assert!(
+        copies_a_runner_reading([empty], size, &hash, &|| false, |folder| {
+            std::fs::read_dir(folder)
+                .map(|entries| entries.chain([Err(io::Error::other("entry failed"))]))
+        })
+        .is_err()
+    );
 }
 
 #[test]

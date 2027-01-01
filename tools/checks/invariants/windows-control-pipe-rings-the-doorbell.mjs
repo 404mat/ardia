@@ -35,3 +35,22 @@ test("Windows identifies a pipe client by the file it runs, never by the stub (#
   assert.match(functionBody(peer, "resolve"), /pinned_image\(pid\)[\s\S]*fingerprint\([\s\S]*if !alive\(token\) \{\s*return ControlPeer::unknown/);
   assert.match(functionBody(production(read(`${app}/control_doorbell/transport/peers/windows.rs`)), "identify"), /peer_token\(pipe\)\?[\s\S]*resolve\(&token/);
 });
+
+test("Windows runner scan skips untrusted mount points without swallowing unexpected errors (#20481)", () => {
+  const peer = production(read(`${app}/control_peer/windows.rs`));
+  const shared = production(read(`${app}/control_peer/mod.rs`));
+  assert.match(
+    functionBody(peer, "copies_a_runner"),
+    /copies_a_runner_reading\(folders,\s*size,\s*hash,\s*left,\s*\|folder\|\s*(?:\{\s*)?std::fs::read_dir\(folder\)(?:\s*\})?\)/,
+  );
+  const scan = functionBody(peer, "copies_a_runner_reading");
+  assert.match(scan, /Err\(problem\)\s+if\s+windows_folder_not_searchable\(&problem\)\s*=>\s*continue,/);
+  assert.match(scan, /let path = entry\?\.path\(\);/);
+  assert.match(scan, /File::open\(&path\)\?/);
+  assert.doesNotMatch(peer, /ErrorKind::PermissionDenied/);
+  assert.match(shared, /pub const WINDOWS_ERROR_UNTRUSTED_MOUNT_POINT: i32 = 448;/);
+  const predicate = functionBody(shared, "windows_folder_not_searchable");
+  assert.match(predicate, /problem\.raw_os_error\(\)/);
+  assert.match(predicate, /WINDOWS_ERROR_UNTRUSTED_MOUNT_POINT/);
+  assert.doesNotMatch(predicate, /\b123\b/);
+});
