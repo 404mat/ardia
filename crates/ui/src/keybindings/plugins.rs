@@ -48,14 +48,12 @@ impl Stroke {
         if text.is_empty() {
             return Err(KeymapError::Invalid(clip_invalid(text)));
         }
-        let parts: Vec<&str> = if text.len() > 1 && (text.ends_with("++") || text.ends_with("+-")) {
-            let (head, tail) = text.split_at(text.len() - 1);
-            let mut parts: Vec<&str> = head
-                .trim_end_matches(['+', '-'])
-                .split(['+', '-'])
-                .collect();
-            parts.push(tail);
-            parts
+        let parts: Vec<&str> = if let Some((head, tail)) =
+            [("++", "+"), ("+-", "-"), ("-+", "+"), ("--", "-")]
+                .into_iter()
+                .find_map(|(suffix, key)| text.strip_suffix(suffix).map(|head| (head, key)))
+        {
+            head.split(['+', '-']).chain([tail]).collect()
         } else if text == "+" || text == "-" {
             vec![text]
         } else {
@@ -1033,6 +1031,42 @@ mod tests {
         assert!(parse_sequence("a b c d e").is_err());
         assert!(Stroke::parse("hyper+a").is_err());
         assert!(When::parse("Editor && !").is_err());
+    }
+
+    #[test]
+    fn plus_and_minus_keys_parse_after_either_separator() {
+        for (keys, shown) in [
+            ("cmd++", "cmd++"),
+            ("cmd+-", "cmd+-"),
+            ("cmd-+", "cmd++"),
+            ("cmd--", "cmd+-"),
+            ("ctrl-alt--", "ctrl+alt+-"),
+            ("ctrl-alt-+", "ctrl+alt++"),
+            ("ctrl+alt--", "ctrl+alt+-"),
+            ("Cmd--", "cmd+-"),
+            ("+", "+"),
+            ("-", "-"),
+            ("cmd-é", "cmd+é"),
+        ] {
+            assert_eq!(Stroke::parse(keys).unwrap().to_string(), shown, "{keys}");
+        }
+        assert_eq!(
+            Stroke::parse("cmd--").unwrap(),
+            Stroke::from_keystroke(&gpui::Keystroke::parse("cmd--").unwrap())
+        );
+        assert_eq!(
+            Stroke::parse("cmd-+").unwrap(),
+            Stroke::from_keystroke(&gpui::Keystroke::parse("cmd-+").unwrap())
+        );
+        let chord = parse_sequence("ctrl-k ctrl--").unwrap();
+        assert_eq!(chord.len(), 2);
+        assert_eq!(sequence_label(&chord), "ctrl+k ctrl+-");
+        for keys in [
+            "cmd-", "cmd+", "--", "++", "+-", "-+", "a--", "cmd---", "cmd+--", "cmd+++", "cmd++-",
+            "cmd-+-", "cmd-++", "-cmd--", "+cmd-+", "é--", "é++", "é+-", "é-+", "é-", "😀--",
+        ] {
+            assert!(Stroke::parse(keys).is_err(), "{keys}");
+        }
     }
 
     #[test]

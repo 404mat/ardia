@@ -616,7 +616,7 @@
     "productionLines": 889
   },
   "crates/ui/src/keybindings/plugins.rs": {
-    "productionLines": 844
+    "productionLines": 842
   },
   "crates/ui/src/little_ardia/mod.rs": {
     "productionLines": 1881,
