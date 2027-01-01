@@ -62,7 +62,7 @@ contract the app, the CLI, the feedback service and the dashboard build against.
    attachment list, `watch_until`, `issue_number`, `issue_url`) through the collector, with `distinct_id`
    the install id or the one-time id, and opens a GitHub issue. Answers `{ id, name, issue_url }`.
 - The GitHub issue is public: title, description (scrubbed of emails, keys, URL queries and home paths),
-  kind, version, macOS, the reference and a link to the private dashboard page. Attachments, contact,
+  kind, version, OS, the reference and a link to the private dashboard page. Attachments, contact,
   page address and diagnostics never go to GitHub. The form says so.
 - Issue labels follow the repo's rule: `feedback` on every report, plus `bug` for bug and slow,
   `enhancement` for idea, and nothing more for other.

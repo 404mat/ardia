@@ -19,6 +19,10 @@ pub fn device_name() -> String {
     platform::computer_name().unwrap_or_else(|| format!("This {COMPUTER_TITLE}"))
 }
 
+pub fn os_label() -> Option<String> {
+    platform::os_label()
+}
+
 pub fn this_device_details(version: String) -> DeviceDetails {
     DeviceDetails {
         version: Some(version),

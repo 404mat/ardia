@@ -40,6 +40,7 @@ fn warm_off_main() {
         .name("ardia-telemetry-warm".into())
         .spawn(|| {
             ::platform::scheduling::ThreadRole::Utility.apply();
+            crate::report::warm_os_label();
             telemetry::sanitize::clean_properties(&Map::from_iter([(
                 "warm".to_owned(),
                 json!("warm"),

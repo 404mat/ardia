@@ -63,7 +63,7 @@ export function issueFor(report, dashboardUrl) {
   const version = report.source === "cli"
     ? `CLI ${report.cli_version}${report.app_version ? ` (app ${report.app_version})` : ""}`
     : `Ardia ${report.app_version}${report.app_build ? ` (${report.app_build})` : ""}${report.channel ? ` ${report.channel}` : ""}`;
-  const rows = [["Kind", report.kind], ["Version", version], ["macOS", report.os_version ?? "unknown"], ["Reference", report.id]];
+  const rows = [["Kind", report.kind], ["Version", version], ["OS", report.os_version ?? "unknown"], ["Reference", report.id]];
   const body = [
     scrubForIssue(report.description),
     "",

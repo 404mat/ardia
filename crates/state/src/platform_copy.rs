@@ -216,6 +216,27 @@ pub const fn os_name(platform: Platform) -> &'static str {
     }
 }
 
+pub fn report_arch(platform: Platform, arch: &str) -> &str {
+    match (platform, arch) {
+        (Platform::Mac, "aarch64") => "Apple silicon",
+        (Platform::Mac, "x86_64") => "Intel",
+        (_, "aarch64") => "arm64",
+        (_, other) => other,
+    }
+}
+
+pub fn report_system_line(platform: Platform, version: &str, arch: &str) -> String {
+    format!(
+        "Ardia {version} · {} · {}",
+        os_name(platform),
+        report_arch(platform, arch)
+    )
+}
+
+pub fn current_report_system_line(version: &str, arch: &str) -> String {
+    report_system_line(PLATFORM, version, arch)
+}
+
 pub const fn appearance_follows(platform: Platform) -> &'static str {
     match platform {
         Platform::Mac => "Appearance follows your Mac",
@@ -710,6 +731,8 @@ mod tests {
                 &unlock_detail,
                 &format!("this {}", computer(platform)),
                 &format!("This {}", computer_title(platform)),
+                &report_system_line(platform, "0.2.53", "aarch64"),
+                &report_system_line(platform, "0.2.53", "x86_64"),
             ] {
                 assert_eq!(
                     mac_only_words_in(text),
@@ -717,11 +740,46 @@ mod tests {
                     "{platform:?}: {text}"
                 );
                 assert!(!text.contains("Mac"), "{platform:?}: {text}");
-                for word in ["Low Power Mode", "Option", "Return", "View ›"] {
+                for word in [
+                    "Low Power Mode",
+                    "Option",
+                    "Return",
+                    "View ›",
+                    "Apple silicon",
+                    "Intel",
+                ] {
                     assert!(!text.contains(word), "{platform:?}: {text}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn report_system_line_formats_each_os_and_arch() {
+        assert_eq!(
+            report_system_line(Platform::Mac, "0.2.53", "aarch64"),
+            "Ardia 0.2.53 · macOS · Apple silicon"
+        );
+        assert_eq!(
+            report_system_line(Platform::Mac, "0.2.53", "x86_64"),
+            "Ardia 0.2.53 · macOS · Intel"
+        );
+        assert_eq!(
+            report_system_line(Platform::Linux, "0.2.53", "x86_64"),
+            "Ardia 0.2.53 · Linux · x86_64"
+        );
+        assert_eq!(
+            report_system_line(Platform::Linux, "0.2.53", "aarch64"),
+            "Ardia 0.2.53 · Linux · arm64"
+        );
+        assert_eq!(
+            report_system_line(Platform::Windows, "0.2.53", "x86_64"),
+            "Ardia 0.2.53 · Windows · x86_64"
+        );
+        assert_eq!(
+            report_system_line(Platform::Windows, "0.2.53", "aarch64"),
+            "Ardia 0.2.53 · Windows · arm64"
+        );
     }
 
     #[test]

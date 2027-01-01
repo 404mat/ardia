@@ -152,7 +152,9 @@ fn system(state: Option<&BrowserState>, engine: Option<String>) -> Map<String, V
         ("os", Some(json!(os))),
         (
             os_version_key(os),
-            crate::telemetry::os_version().map(Value::from),
+            crate::telemetry::os_version()
+                .or_else(super::os::cached_os_label)
+                .map(Value::from),
         ),
         ("arch", Some(json!(std::env::consts::ARCH))),
         ("model", crate::telemetry::model().map(Value::from)),

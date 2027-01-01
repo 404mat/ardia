@@ -86,6 +86,8 @@ test("local mode: create, upload, complete, and complete again", async () => {
   assert.equal((await stat(join(folder, "recording.mp4"))).size, 2048);
   const issue = await readFile(join(folder, "issue.md"), "utf8");
   assert.match(issue, /Labels: feedback, bug/);
+  assert.match(issue, /\| OS \| 26\.1 \|/);
+  assert.doesNotMatch(issue, /\| macOS \|/);
   assert.match(issue, /mail me at \[email\]/);
   assert.ok(!issue.includes("a@b.co"));
   const lines = (await readFile(join(dir, "events.jsonl"), "utf8")).trim().split("\n");
