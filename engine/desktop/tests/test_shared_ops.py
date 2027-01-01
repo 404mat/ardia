@@ -1588,6 +1588,7 @@ namespace content { enum class Visibility { HIDDEN, VISIBLE }; }
 #include "content/public/browser/visibility.h"
 class Profile;
 namespace content {
+class RenderWidgetHostView;
 class WebContentsObserver;
 class WebContents {
  public:
@@ -1609,6 +1610,8 @@ class WebContents {
   NavigationController& GetController() { return controller_; }
   RenderFrameHost* GetPrimaryMainFrame() { return &main_frame_; }
   RenderFrameHost* GetFocusedFrame() { return focused_frame_; }
+  RenderWidgetHostView* GetRenderWidgetHostView() const { return view; }
+  RenderWidgetHostView* view = nullptr;
   Visibility GetVisibility() const { return visibility_; }
   bool WasDiscarded() const { return discarded_; }
   bool IsFullscreen() const { return false; }
@@ -3563,6 +3566,8 @@ class DesktopExtensionWindowsDelegate {
   int parent = 0;
   bool HostsBrowser(BrowserWindowInterface* browser) { return owned == browser; }
   int ParentOfBrowser(BrowserWindowInterface*) { return parent; }
+  std::string shown;
+  std::string KeyShownIn(const BrowserWindowInterface*) const { return shown; }
   std::vector<base::DictValue> events;
   void EmitToApp(std::string_view, base::DictValue event) { events.push_back(std::move(event)); }
 };
@@ -3573,6 +3578,8 @@ class DesktopExtensionWindowsDelegate {
 namespace content {
 class RenderWidgetHostView {
  public:
+  bool focused = false;
+  bool HasFocus() const { return focused; }
   bool popup = false;
   bool IsHTMLFormPopup() const { return popup; }
 };
@@ -4322,20 +4329,29 @@ void TestHostHooks() {
   });
   auto* tab = DesktopTabObserver::Attach(page, "tab", delegate);
   TestPrivateLinks(host, page, sent);
+  enum class View { Missing, Blurred, Focused };
   for (bool attached : {false, true}) {
     host.parent = attached;
     for (bool pip : {false, true}) {
       PictureInPictureWindowManager::GetInstance()->active_ = pip ? page : nullptr;
-      for (bool activate : {false, true}) {
-        assert(present(&browser, activate) == activate);
-        if (activate && attached) {
-          assert(host.events.size() == 1);
-          auto& event = host.events[0];
-          assert(*event.FindString("event") == "activation" && *event.FindString("key") == "tab");
-          assert(*event.FindString("reason") == (pip ? "pictureInPicture" : "page"));
-          host.events.clear();
+      for (const char* shown : {"", "other", "tab"}) {
+        host.shown = shown;
+        for (View focus : {View::Missing, View::Blurred, View::Focused}) {
+          page->view = focus == View::Missing ? nullptr : &view;
+          view.focused = focus == View::Focused;
+          for (bool activate : {false, true}) {
+            assert(present(&browser, activate) == activate);
+            const bool already_active = host.shown == "tab" && focus == View::Focused;
+            if (activate && attached && !already_active) {
+              assert(host.events.size() == 1);
+              auto& event = host.events[0];
+              assert(*event.FindString("event") == "activation" && *event.FindString("key") == "tab");
+              assert(*event.FindString("reason") == (pip ? "pictureInPicture" : "page"));
+              host.events.clear();
+            }
+            assert(host.events.empty());
+          }
         }
-        assert(host.events.empty());
       }
     }
   }

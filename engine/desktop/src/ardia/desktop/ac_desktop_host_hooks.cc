@@ -72,6 +72,10 @@ bool PresentHostedPage(BrowserWindowInterface* browser, bool activate) {
   }
   auto* active = browser->GetTabStripModel()->GetActiveWebContents();
   if (auto* tab = BoundTab(active)) {
+    auto* view = active->GetRenderWidgetHostView();
+    if (view && view->HasFocus() && g_host->KeyShownIn(browser) == tab->key()) {
+      return true;
+    }
     const bool pip =
         PictureInPictureWindowManager::GetInstance()->GetWebContents() ==
         active;
