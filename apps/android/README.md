@@ -144,6 +144,13 @@ tab asks for the file it closes again and leaves the Archive, unless it showed a
 retried download starts, not at the tap, so a declined retry can be tried again. iPhone does the same (`DownloadRetry.swift`),
 but keeps the last Incognito tab open: closing it ends Incognito, which deletes its downloads.
 
+## Sending a download once
+
+A download tries each of a site's addresses, but the site gets the request only once, since some links work a single time.
+`OneNetworkAttempt` stops a second send and sets `Retry-After: 1` on `408` and `503` replies so OkHttp never repeats them
+at once and loses the reply, while leaving other replies untouched. Once sending starts, `requestFailed` and
+`responseFailed` cancel the OkHttp call so a dropped request does not open a second connection (#20435).
+
 ## Finding a download's file
 
 A Downloads row finds its file by name, then size, then the time it was made (`saved_file` in

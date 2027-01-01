@@ -26,9 +26,23 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000, private va
 
     internal val connectAttempts = AtomicInteger()
 
-    private val countConnectAttempts = object : EventListener() {
+    private val connectionEvents = object : EventListener() {
         override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
             connectAttempts.incrementAndGet()
+        }
+
+        override fun requestFailed(call: Call, ioe: IOException) {
+            stopRetriesAfterSend(call)
+        }
+
+        override fun responseFailed(call: Call, ioe: IOException) {
+            stopRetriesAfterSend(call)
+        }
+    }
+
+    private fun stopRetriesAfterSend(call: Call) {
+        if ((call.request().tag(NetworkAttempts::class.java)?.count?.get() ?: 0) > 0) {
+            call.cancel()
         }
     }
 
@@ -125,13 +139,13 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000, private va
             .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
             .followRedirects(false)
             .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
+            .retryOnConnectionFailure(true)
             .authenticator(Authenticator.NONE)
             .proxyAuthenticator(Authenticator.NONE)
             .cookieJar(CookieJar.NO_COOKIES)
             .cache(null)
             .addNetworkInterceptor(OneNetworkAttempt)
-            .eventListener(countConnectAttempts)
+            .eventListener(connectionEvents)
             .connectTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
             .build()
@@ -147,12 +161,14 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000, private va
     }
 
     private object OneNetworkAttempt : Interceptor {
+        private const val NOT_RIGHT_AWAY = "1"
+
         override fun intercept(chain: Interceptor.Chain): Response {
             val attempts = chain.request().tag(NetworkAttempts::class.java) ?: throw IOException("A download request carries its attempt count")
             if (attempts.count.incrementAndGet() > 1) throw IOException("A download request is sent once")
             val response = chain.proceed(chain.request())
-            if (response.header("Retry-After") == null) return response
-            return response.newBuilder().removeHeader("Retry-After").build()
+            if (response.code != 408 && response.code != 503) return response
+            return response.newBuilder().header("Retry-After", NOT_RIGHT_AWAY).build()
         }
     }
 }

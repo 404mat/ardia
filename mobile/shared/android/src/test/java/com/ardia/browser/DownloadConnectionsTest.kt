@@ -1,8 +1,10 @@
 package com.ardia.browser
 
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
+import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
@@ -13,11 +15,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -316,5 +320,59 @@ class DownloadConnectionsTest {
         assertEquals(307, get(served, "/moved", null))
         assertEquals(1, served.requestsTo("/moved"))
         assertEquals(0, served.requestsTo("/next"))
+    }
+
+    private fun transportTo(vararg addresses: String) = HttpDownloadTransport(timeoutMillis = 10_000) {
+        OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(
+            object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> = addresses.map { InetAddress.getByAddress(hostname, InetAddress.getByName(it).address) }
+            },
+        )
+    }
+
+    private fun named(server: KeepAliveServer, path: String) = server.url.replace("127.0.0.1", "files.test") + path
+
+    @Test
+    fun aSiteWhoseFirstAddressIsDeadIsReachedOnItsNextOne() {
+        val served = server { ok }
+        val reached = transportTo("::1", "127.0.0.1")
+        reached.open(named(served, "/file"), emptyMap(), reached.newCall(null)).use { response ->
+            assertEquals(200, response.status)
+            assertNull(response.header("Retry-After"))
+            assertEquals("ok", response.body.readBytes().toString(Charsets.ISO_8859_1))
+        }
+        assertEquals(1, served.requestsTo("/file"))
+        assertEquals(2, reached.connectAttempts.get())
+    }
+
+    @Test
+    fun aRequestTheSiteDroppedIsNotSentAgainToItsNextAddress() {
+        val served = server { error("the site hangs up") }
+        val dropped = transportTo("127.0.0.1", "127.0.0.1")
+        val error = runCatching { dropped.open(named(served, "/once"), emptyMap(), dropped.newCall(null)) }.exceptionOrNull()
+        assertTrue("$error", error is IOException)
+        assertEquals(1, served.requestsTo("/once"))
+        assertEquals(1, dropped.connectAttempts.get())
+    }
+
+    @Test
+    fun aDroppedRequestWithUnreachableNextAddressFailsAsNetworkWithoutReconnecting() {
+        val served = server { error("the site hangs up") }
+        val dropped = transportTo("127.0.0.1", "::1")
+        val call = dropped.newCall("session-a")
+        val error = runCatching {
+            DownloadRules.fetch(named(served, "/once"), null, null, { null }, { true }, dropped, call)
+        }.exceptionOrNull()
+        assertTrue("$error", error is DownloadRefused && error.failure == DownloadFailure.Network)
+        assertFalse(call.isCancelled)
+        assertEquals(1, served.requestsTo("/once"))
+        assertEquals(1, dropped.connectAttempts.get())
+    }
+
+    @Test
+    fun aRequestTimeoutWithRetryAfterZeroIsSentOnce() {
+        val served = server { "HTTP/1.1 408 Request Timeout\r\nRetry-After: 0\r\nContent-Length: 0\r\n\r\n" }
+        assertEquals(408, get(served, "/slow-zero", null))
+        assertEquals(1, served.requestsTo("/slow-zero"))
     }
 }
