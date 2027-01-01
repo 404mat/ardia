@@ -365,6 +365,9 @@ describe.skipIf(!CHROME)("round-trip commands against headless Chrome (plugins#1
       button.addEventListener("touchend", () => window.seen.push("touchend"));
     })()`]);
     expect(setup.status, setup.err).toBe(0);
+    const initial = await browse(["script", "-e", "return { ua: await page.evaluate(() => navigator.userAgent) };"]);
+    expect(initial.status, initial.err).toBe(0);
+    const { ua: defaultUa } = JSON.parse(initial.out) as { ua: string };
     const cases: [string, string[]][] = [
       ["iphone 14", ["touch", "touchstart", "touchend"]],
       ["desktop", ["mouse"]],
@@ -375,14 +378,17 @@ describe.skipIf(!CHROME)("round-trip commands against headless Chrome (plugins#1
       const clicked = await browse(["script", "-e", `
         const result = await browse("click", "#probe", "--touch");
         const seen = await page.evaluate(() => window.seen.splice(0));
-        return { touch: result.data.touch, message: result.text, seen };
+        const ua = await page.evaluate(() => navigator.userAgent);
+        return { touch: result.data.touch, message: result.text, seen, ua };
       `]);
       expect(clicked.status, clicked.err).toBe(0);
-      const { touch, message, seen } = JSON.parse(clicked.out) as { touch: boolean; message: string; seen: string[] };
+      const { touch, message, seen, ua } = JSON.parse(clicked.out) as { touch: boolean; message: string; seen: string[]; ua: string };
       expect(seen, message).toEqual(expected);
       expect(touch).toBe(device === "iphone 14");
       expect(message.includes("mouse click")).toBe(device === "desktop");
       expect(message.includes("maxTouchPoints is 0")).toBe(device === "desktop");
+      if (device === "iphone 14") expect(ua).toContain("iPhone");
+      else expect(ua).toBe(defaultUa);
     }
   });
 });

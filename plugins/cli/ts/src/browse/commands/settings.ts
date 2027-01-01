@@ -186,7 +186,7 @@ export async function cmdSet(ctx: Ctx, argv: string[]): Promise<Result> {
       const [width, height, scale, mobile, agent] = device;
       await overridden(page, "Emulation.setTouchEmulationEnabled", { enabled: mobile });
       await overridden(page, "Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile });
-      if (agent) await overridden(page, "Emulation.setUserAgentOverride", { userAgent: agent });
+      await overridden(page, "Emulation.setUserAgentOverride", { userAgent: agent ?? "" });
       ctx.state.leases.add("emulation");
       return new Result({ device: wanted, width, height });
     }
