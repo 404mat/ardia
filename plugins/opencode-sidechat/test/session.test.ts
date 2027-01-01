@@ -158,3 +158,145 @@ test("a retry OpenCode schedules isn't a failed answer", () => {
   assert.equal(parseEvent(JSON.stringify(retry)), null);
   assert.deepEqual(parseEvent(JSON.stringify({ type: "error", error })), { kind: "error", text: "socket closed" });
 });
+
+test("an OpenCode 1.x error shows the provider's message", () => {
+  const auth = { name: "ProviderAuthError", data: { providerID: "anthropic", message: "API key is missing" } };
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "error", error: auth })), {
+    kind: "error",
+    text: "API key is missing",
+  });
+  const api = { name: "APIError", data: { message: "  Rate limit exceeded\n", statusCode: 429 } };
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "error", error: api })), {
+    kind: "error",
+    text: "Rate limit exceeded",
+  });
+});
+
+test("OpenCode 2 error.message keeps priority unless blank", () => {
+  const error = { message: "top-level error", data: { message: "nested error" } };
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "error", error })), {
+    kind: "error",
+    text: "top-level error",
+  });
+  const blankTop = { message: "   ", data: { message: "API key is missing" } };
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "error", error: blankTop })), {
+    kind: "error",
+    text: "API key is missing",
+  });
+});
+
+test("empty or whitespace error messages fall through to the next detail", () => {
+  assert.deepEqual(
+    parseEvent(
+      JSON.stringify({
+        type: "error",
+        error: { name: "ProviderAuthError", data: { providerID: "anthropic", message: "" } },
+        message: "Authentication failed",
+      }),
+    ),
+    { kind: "error", text: "Authentication failed" },
+  );
+  assert.deepEqual(
+    parseEvent(
+      JSON.stringify({
+        type: "error",
+        error: { name: "ProviderAuthError", data: { message: "  \n\t " } },
+        message: "Authentication failed",
+      }),
+    ),
+    { kind: "error", text: "Authentication failed" },
+  );
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "error", error: { data: { message: "" } } })), {
+    kind: "error",
+    text: "OpenCode reported an error.",
+  });
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "error", error: "   ", message: "Fallback detail" })), {
+    kind: "error",
+    text: "Fallback detail",
+  });
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "error", error: "", message: "   " })), {
+    kind: "error",
+    text: "OpenCode reported an error.",
+  });
+});
+
+test("error fallbacks handle error.name, string error.data, event.data, session.error, and non-strings", () => {
+  assert.deepEqual(
+    parseEvent(JSON.stringify({ type: "error", error: { name: "MessageOutputLengthError", data: {} } })),
+    { kind: "error", text: "MessageOutputLengthError" },
+  );
+  assert.deepEqual(
+    parseEvent(JSON.stringify({ type: "error", error: { name: "ProviderAuthError", data: { message: "   " } } })),
+    { kind: "error", text: "ProviderAuthError" },
+  );
+  assert.deepEqual(
+    parseEvent(JSON.stringify({ type: "error", error: { name: "   ", data: { message: "" } } })),
+    { kind: "error", text: "OpenCode reported an error." },
+  );
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "error", error: { name: "UnknownError", data: "disk full" } })), {
+    kind: "error",
+    text: "disk full",
+  });
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "error", data: { message: "upstream timeout" } })), {
+    kind: "error",
+    text: "upstream timeout",
+  });
+  assert.deepEqual(
+    parseEvent(
+      JSON.stringify({
+        type: "session.error",
+        properties: { sessionID: "ses_1", error: { name: "ProviderAuthError", data: { message: "API key is missing" } } },
+      }),
+    ),
+    { kind: "error", text: "API key is missing" },
+  );
+  assert.deepEqual(
+    parseEvent(
+      JSON.stringify({
+        type: "error",
+        error: { message: 500, data: { message: { detail: "x" } } },
+        message: "bad gateway",
+      }),
+    ),
+    { kind: "error", text: "bad gateway" },
+  );
+});
+
+test("OpenCode 1.x retries stay ignored and streaming text preserves whitespace", () => {
+  assert.equal(
+    parseEvent(JSON.stringify({ type: "retry", error: { name: "APIError", data: { message: "rate limited" } } })),
+    null,
+  );
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "text", part: { type: "text", text: " " } })), {
+    kind: "text",
+    text: " ",
+  });
+  assert.deepEqual(parseEvent(JSON.stringify({ type: "text", part: { type: "text", text: "" } })), {
+    kind: "text",
+    text: "",
+  });
+});
+
+test("empty, whitespace, and malformed error payloads never emit blank errors", () => {
+  const payloads = [
+    { type: "error" },
+    { type: "error", error: null },
+    { type: "error", error: "" },
+    { type: "error", error: "   " },
+    { type: "error", error: {} },
+    { type: "error", error: { message: "" } },
+    { type: "error", error: { message: " \t\n " } },
+    { type: "error", error: { data: { message: "" } } },
+    { type: "error", error: { data: { message: "   " } } },
+    { type: "error", error: { name: "", data: "" } },
+    { type: "error", error: { name: "   ", data: { message: 42 } }, message: "\n" },
+    { type: "error", error: [], message: "" },
+    { type: "error", data: { message: "   " } },
+    { type: "session.error", properties: { error: { data: { message: "   " } } } },
+  ];
+  for (const payload of payloads) {
+    const parsed = parseEvent(JSON.stringify(payload));
+    assert.ok(parsed !== null && parsed.kind === "error", JSON.stringify(payload));
+    assert.ok(parsed.text.trim().length > 0, JSON.stringify(payload));
+  }
+});

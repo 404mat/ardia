@@ -73,6 +73,44 @@ function fieldsOf(value: unknown): Fields {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Fields) : {};
 }
 
+const DEFAULT_ERROR = "OpenCode reported an error.";
+
+function nonEmptyTextOf(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function firstNonEmptyText(values: readonly unknown[]): string | null {
+  for (const value of values) {
+    const text = nonEmptyTextOf(value);
+    if (text !== null) return text;
+  }
+  return null;
+}
+
+function nestedErrorMessages(raw: unknown): readonly unknown[] {
+  const error = fieldsOf(raw);
+  const data = fieldsOf(error.data);
+  return [error.message, data.message, error.data, raw];
+}
+
+function errorMessageOf(event: Fields): string {
+  const properties = fieldsOf(event.properties);
+  const eventData = fieldsOf(event.data);
+  return (
+    firstNonEmptyText([
+      ...nestedErrorMessages(event.error),
+      ...nestedErrorMessages(properties.error),
+      event.message,
+      eventData.message,
+      properties.message,
+      fieldsOf(event.error).name,
+      fieldsOf(properties.error).name,
+    ]) ?? DEFAULT_ERROR
+  );
+}
+
 function parsed(line: string): unknown {
   try {
     return JSON.parse(line);
@@ -90,10 +128,8 @@ export function parseEvent(line: string): ChatEvent | null {
   const partType = textOf(part.type) ?? "";
   const type = textOf(event.type) ?? partType;
   if (type === "retry") return null;
-  if (type === "error" || event.error) {
-    const message =
-      textOf(fieldsOf(event.error).message) ?? textOf(event.error) ?? textOf(event.message) ?? "OpenCode reported an error.";
-    return { kind: "error", text: message };
+  if (type === "error" || type === "session.error" || event.error) {
+    return { kind: "error", text: errorMessageOf(event) };
   }
   if (type === "text" || partType === "text" || type === "message.part.updated") {
     const text = textOf(part.text) ?? textOf(event.text) ?? textOf(event.delta);
