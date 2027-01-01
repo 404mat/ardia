@@ -528,7 +528,7 @@ pub fn primary_error(errors: &[String]) -> String {
 
 fn net_error_name(primary: &str) -> &'static str {
     match primary {
-        "nameMismatch" => "ERR_CERT_COMMON_NAME_INVALID",
+        "nameMismatch" => "NET::ERR_CERT_COMMON_NAME_INVALID",
         "dateInvalid" => "NET::ERR_CERT_DATE_INVALID",
         "authorityInvalid" => "NET::ERR_CERT_AUTHORITY_INVALID",
         "revoked" => "NET::ERR_CERT_REVOKED",
@@ -961,6 +961,29 @@ mod tests {
             "Monday, January 6, 1970",
         );
         assert!(expired.contains("expired 5 days ago"));
+    }
+
+    #[test]
+    fn every_certificate_error_code_has_its_net_prefix() {
+        for primary in PRIMARY_ORDER.into_iter().chain(["unknown"]) {
+            let code = net_error_name(primary);
+            assert!(code.starts_with("NET::ERR_"), "{primary}: {code}");
+            let blocked = Interstitial {
+                url: "https://a.com/".into(),
+                host: "a.com".into(),
+                errors: vec![primary.into()],
+                ..Interstitial::default()
+            };
+            let html = interstitial_page(&blocked, "tok", 0.0, "Monday");
+            assert!(
+                html.contains(&format!("<span class=\"code\">{code}</span>")),
+                "{primary}: missing {code}"
+            );
+        }
+        assert_eq!(
+            net_error_name("nameMismatch"),
+            "NET::ERR_CERT_COMMON_NAME_INVALID"
+        );
     }
 
     #[test]
