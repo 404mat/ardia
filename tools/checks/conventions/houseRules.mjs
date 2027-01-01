@@ -201,6 +201,7 @@ function innermost(loops, at) {
 }
 
 export function shellSleeps(code) {
+  if (!code.includes("sleep")) return 0;
   const loops = shellLoops(code);
   let found = 0;
   for (const { word, at } of commandWords(code)) {
@@ -212,6 +213,7 @@ export function shellSleeps(code) {
 }
 
 export function shellMkdirLocks(code) {
+  if (!code.includes("mkdir")) return 0;
   let found = 0;
   for (const { word, at } of commandWords(code)) {
     if (word !== "mkdir") continue;
@@ -228,6 +230,7 @@ export function shellMkdirLocks(code) {
 }
 
 export function shellUncheckedFolders(code) {
+  if (!code.includes("mktemp")) return 0;
   return [...code.matchAll(/(?<![\w./-])mktemp\b/g)].filter(({ index }) => /(?:^|[\s;&|(`{])(?:cd|pushd)\s+(?:-[A-Za-z@]+\s+|--\s+)*["']?(?:\$\(|`)[^()`]*$/.test(code.slice(0, index))).length;
 }
 
@@ -263,6 +266,7 @@ export function shellInlineScripts({ src, code, codeAndStrings, strings }) {
 }
 
 export function powershellSleeps(code) {
+  if (!/start-sleep/i.test(code)) return 0;
   const loops = braceLoops(code, /\b(foreach|for|while|do|until)\b(?=\s*[({])/gi);
   let found = 0;
   for (const match of code.matchAll(/(?<=(?:^|[;{(|&])[ \t]*)Start-Sleep\b/gim)) {
@@ -273,6 +277,7 @@ export function powershellSleeps(code) {
 }
 
 export function pythonSleeps(code) {
+  if (!code.includes("sleep")) return 0;
   const lines = code.split("\n");
   const importsSleep = /^\s*from\s+(?:time|asyncio)\s+import\s+[^\n]*\bsleep\b/m.test(code);
   const sleep = importsSleep ? /(?:\b(?:time|asyncio)\s*\.\s*|(?<![.\w]))sleep\s*\(/ : /\b(?:time|asyncio)\s*\.\s*sleep\s*\(/;
@@ -404,13 +409,15 @@ function timerHelpers(codeAndStrings) {
 }
 
 export function jsSleeps(code, codeAndStrings) {
+  if (!code.includes("await")) return 0;
   const names = timerHelpers(codeAndStrings);
-  const loops = braceLoops(code, /\b(for(?:\s+await)?|while)\b(?=\s*\()|\b(do)\b(?=\s*[\w{(\[!])/g);
   const alternatives = [...names].map((name) => name.replace(/\$/g, "\\$")).join("|");
   const sites = [
     ...code.matchAll(new RegExp(String.raw`\bawait\s+(?:${alternatives})\s*\((?!\s*0\s*\))`, "g")),
     ...code.matchAll(/\bawait\s+new\s+Promise\s*(?:<[^>]*>)?\s*\(\s*\(?\s*([\w$]+)\s*\)?\s*=>\s*\{?\s*setTimeout\s*\(\s*\1\s*,(?!\s*0\s*\))/g),
   ];
+  if (!sites.length) return 0;
+  const loops = braceLoops(code, /\b(for(?:\s+await)?|while)\b(?=\s*\()|\b(do)\b(?=\s*[\w{(\[!])/g);
   let found = 0;
   for (const match of sites) {
     const fence = functionStart(code, match.index);
@@ -433,6 +440,7 @@ function closingBracket(code, open) {
 }
 
 export function jsRcShells(code, codeAndStrings) {
+  if (!codeAndStrings.includes("bash")) return 0;
   let found = 0;
   for (const match of codeAndStrings.matchAll(BASH_SPAWN)) {
     const open = match.index + match[0].indexOf("(");
@@ -484,6 +492,7 @@ function bodyStart(code, from) {
 const COLLECTS_OUTPUT = /\b([\w$]+)\s*\.\s*(?:stdout|stderr)\s*(?:\.\s*setEncoding\([^)]*\)\s*)?\.\s*on\(\s*(["'])data\2/g;
 
 export function jsOutputReadAtExit(code, codeAndStrings) {
+  if (!codeAndStrings.includes("data")) return 0;
   const found = new Set();
   for (const match of codeAndStrings.matchAll(COLLECTS_OUTPUT)) {
     const listener = codeAndStrings.indexOf("(", match.index + match[0].lastIndexOf("on"));
@@ -632,7 +641,8 @@ export function jsSkipMarkers(src, code, strings, codeAndStrings) {
       markers.push({ at: match.index, kind, reason: null, never: kind === "only" });
     }
   }
-  const passedToTest = passedToTestCall(code, callees);
+  let passedCache = null;
+  const passedToTest = (name) => (passedCache ??= passedToTestCall(code, callees))(name);
   for (const match of codeAndStrings.matchAll(/(?<![\w$.])(["']?)(skip|todo|only)\1\s*:\s*/g)) {
     if (inString(match.index)) continue;
     const valueAt = match.index + match[0].length;

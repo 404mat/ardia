@@ -10,7 +10,7 @@ import "../../../scripts/lib/scratch-git.mjs";
 
 test("a limit main already broke fails main and the change that adds to it, not every pull request (#18423)", () => {
   const folder = mkdtempSync(join(tmpdir(), "structure-main-"));
-  const run = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", ...args], { cwd: folder, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const run = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "-c", "core.fsync=none", "-c", "gc.auto=0", ...args], { cwd: folder, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   const [big, small, own, suite] = ["big", "small", "own", "small/suite"].map((name) => `crates/demo/src/${name}.rs`);
   const flags = (count) => `struct Flags { ${"abcdefgh".slice(0, count).split("").map((name) => `${name}: bool`).join(", ")} }\n`;
   const code = (top, bottom, bools = 4) => "fn top() {}\n".repeat(top) + flags(bools) + "fn kept() {}\n".repeat(600) + "fn bottom() {}\n".repeat(bottom);

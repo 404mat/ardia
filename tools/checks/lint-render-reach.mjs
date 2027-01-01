@@ -15,7 +15,7 @@
 // name instead and reports everything they reach, inside the shared helpers too, accepted or not.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -62,8 +62,8 @@ function parseArgs(argv) {
 const matchFields = /"range":\{"byteOffset":\{"start":(\d+),"end":(\d+)\},"start":\{"line":(\d+).*?"file":"((?:[^"\\]|\\.)*)"/;
 const ruleField = /"ruleId":"reach-([^"]*)"/;
 
-async function scan(paths) {
-  const child = spawn("ast-grep", ["scan", "-c", reachConfig, "--json=stream", ...paths], { cwd: root });
+async function scan(paths, baseRoot = root, env = process.env) {
+  const child = spawn("ast-grep", ["scan", "-c", reachConfig, "--json=stream", ...paths], { cwd: baseRoot, env });
   const problems = [];
   child.stderr.on("data", (chunk) => problems.push(chunk));
   const closed = new Promise((done) => {
@@ -274,7 +274,8 @@ function platformOf(file) {
 }
 
 class Workspace {
-  constructor(files) {
+  constructor(files, baseRoot = root) {
+    this.root = baseRoot;
     this.byName = new Map();
     this.byOwner = new Map();
     this.callsByName = new Map();
@@ -287,7 +288,7 @@ class Workspace {
     this.moduleNames = new Map();
     this.onlyBackground = new Map();
     this.edges = new Map();
-    for (const entry of files.values()) entry.text = readFileSync(join(root, entry.file), "latin1");
+    for (const entry of files.values()) entry.text = readFileSync(join(this.root, entry.file), "latin1");
     const testOnly = new Set(testFiles(files));
     const underTest = (file) => file.replace(/\.rs$/, "").split("/").some((_, index, parts) => testOnly.has(parts.slice(0, index + 1).join("/")));
     this.entries = [...files.values()].filter((entry) => !underTest(entry.file));
@@ -438,7 +439,7 @@ class Workspace {
 
   dependsOn(crate, other) {
     const manifest = lookup(this.manifests, crate, () => {
-      const path = join(root, crate, "Cargo.toml");
+      const path = join(this.root, crate, "Cargo.toml");
       return existsSync(path) ? readFileSync(path, "utf8") : "";
     });
     return new RegExp(`^${other.slice(other.lastIndexOf("/") + 1)}\\b[^-]`, "m").test(manifest);
@@ -844,14 +845,23 @@ function blockingSites(workspace, reached, { direct, blocksOn, posted, insideHel
   const posts = posted.flatMap(({ fn, call }) => workspace.targets(call).map((target) => ({ target, step: { fn, platform: fn.entry.platform, via: null }, line: call.line })));
   const callers = callersOf(workspace, reached, posts);
   const report = (fn, sites, name, caller) => {
+    if (sites.length === 0) return;
     const chain = chainTo(fn, caller?.step ? caller : null);
     const found = sites.map(({ call, text }) => ({ file: fn.file, line: call.line, call: text.split("\n")[0].trim(), name: call.name, function: fn.name, caller: name, chain }));
-    if (found.length > 0) lookup(groups, `${fn.file}::${workspace.label(fn)} from ${name}`, () => []).push(...found);
+    lookup(groups, `${fn.file}::${workspace.label(fn)} from ${name}`, () => []).push(...found);
   };
   for (const steps of reached.values()) {
     const fn = steps[0]?.fn;
-    const callersOnly = !insideHelpers && fn && sharedHelpers.test(fn.file);
-    for (const [name, caller] of fn ? callers.get(fn.key) : []) if (!callersOnly || name === "main") report(fn, [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, caller.platform)], name, caller);
+    if (!fn) continue;
+    const fnDirect = direct.get(fn) ?? [];
+    const hasHelper = helpers.size > 0 && fn.calls.some((call) => !call.background && workspace.targets(call).some((target) => sharedHelpers.test(target.file) && helpers.has(target)));
+    if (fnDirect.length === 0 && !hasHelper) continue;
+    const callersOnly = !insideHelpers && sharedHelpers.test(fn.file);
+    for (const [name, caller] of callers.get(fn.key)) {
+      if (callersOnly && name !== "main") continue;
+      const sites = hasHelper ? [...fnDirect, ...helperSites(workspace, fn, helpers, caller.platform)] : fnDirect;
+      if (sites.length > 0) report(fn, sites, name, caller);
+    }
   }
   for (const fn of new Set(posted.map((post) => post.fn))) {
     report(fn, [...(direct.get(fn) ?? []), ...helperSites(workspace, fn, helpers, fn.entry.platform)].filter(({ call }) => call.posted), "main", null);
@@ -906,9 +916,9 @@ function tally(names) {
 
 const written = (counts) => [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, count]) => (count > 1 ? `${name}*${count}` : name)).join("+");
 
-function loadAllowed() {
+function loadAllowed(baseRoot = root) {
   const allowed = new Map();
-  const path = join(root, allowPath);
+  const path = join(baseRoot, allowPath);
   for (const line of existsSync(path) ? readFileSync(path, "utf8").split("\n").filter((text) => text.trim()) : []) {
     const [, key, calls, reason] = /^(\S+::\w+ from \S+) ([\w*+]+) (\S.*)$/.exec(line.trim()) ?? [];
     if (!reason || allowed.has(key)) {
@@ -919,16 +929,11 @@ function loadAllowed() {
   return allowed;
 }
 
-async function main() {
-  const options = parseArgs(process.argv.slice(2));
-  if (options.help) {
-    const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
-    process.stdout.write(lines.slice(0, lines.indexOf("")).map((line) => line.replace(/^\/\/ ?/, "")).join("\n") + "\n");
-    return;
-  }
+export async function analyze(argv = [], { rootDir = root, env = process.env } = {}) {
+  const options = parseArgs(argv);
   const started = Date.now();
-  const allowed = options.from ? new Map() : loadAllowed();
-  const workspace = new Workspace(await scan(options.paths));
+  const allowed = options.from ? new Map() : loadAllowed(rootDir);
+  const workspace = new Workspace(await scan(options.paths, rootDir, env), rootDir);
   const reached = reach(workspace, options);
   const direct = directSites(workspace);
   const blocksOn = blockingPlatforms(workspace, direct);
@@ -949,19 +954,32 @@ async function main() {
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
   const skipped = skippedCalls(reached, blocksOn, posted);
   const ms = Date.now() - started;
-  if (options.json) process.stdout.write(JSON.stringify({ findings, stale, reached: reached.size, skipped, ms }, null, 2) + "\n");
+  return { options, findings, stale, reached: reached.size, skipped, ms };
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  if (options.help) {
+    const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
+    process.stdout.write(lines.slice(0, lines.indexOf("")).map((line) => line.replace(/^\/\/ ?/, "")).join("\n") + "\n");
+    return;
+  }
+  const { findings, stale, reached, skipped, ms } = await analyze(process.argv.slice(2));
+  if (options.json) process.stdout.write(JSON.stringify({ findings, stale, reached, skipped, ms }, null, 2) + "\n");
   else {
     for (const finding of findings) {
       process.stdout.write(`error[render-reaches-blocking]: ${finding.call}\n  --> ${finding.file}:${finding.line}\n  reached from ${finding.chain.join(" -> ")}\n  this caller's entry: ${finding.entry}\n\n`);
     }
     for (const entry of stale) process.stdout.write(`error[render-reach-allow]: ${allowPath}: ${entry}\n\n`);
-    process.stdout.write(`render reach: ${findings.length} blocking call(s) reachable from main-thread code and not accepted; ${stale.length} outdated entries; ${reached.size} functions reached; ${skipped} method calls not followed that may block (unknown type); ${ms} ms\n`);
+    process.stdout.write(`render reach: ${findings.length} blocking call(s) reachable from main-thread code and not accepted; ${stale.length} outdated entries; ${reached} functions reached; ${skipped} method calls not followed that may block (unknown type); ${ms} ms\n`);
   }
   process.exitCode = findings.length > 0 || stale.length > 0 ? 1 : 0;
 }
 
-await main().catch((error) => {
-  if (!(error instanceof Stopped)) throw error;
-  process.stderr.write(`lint-render-reach: ${error.message}\n`);
-  process.exitCode = 2;
-});
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  await main().catch((error) => {
+    if (!(error instanceof Stopped)) throw error;
+    process.stderr.write(`lint-render-reach: ${error.message}\n`);
+    process.exitCode = 2;
+  });
+}

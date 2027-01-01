@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,13 +46,39 @@ export const withoutComments = (text, path = "") => {
   return clean;
 };
 export const readCode = (path) => withoutComments(read(path), path);
-export function files(dir, filter) {
-  return readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
+const filesCache = new Map();
+const walkDir = (dir, skip) =>
+  readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
     const path = `${dir}/${entry.name}`;
-    if (entry.isDirectory() && !["node_modules", "tests", "race_lab", "fixtures"].includes(entry.name)) return files(path, filter);
-    return entry.isFile() && filter(path) ? [path] : [];
-  }).sort();
+    if (entry.isDirectory()) return skip.has(entry.name) ? [] : walkDir(path, skip);
+    return entry.isFile() ? [path] : [];
+  });
+const DEFAULT_SKIP = new Set(["node_modules", "tests", "race_lab", "fixtures"]);
+const ALL_SKIP = new Set(["node_modules", "target"]);
+const allFilesCache = new Map();
+export function allFiles(dir, filter = () => true) {
+  let list = allFilesCache.get(dir);
+  if (list === undefined) {
+    list = walkDir(dir, ALL_SKIP).sort();
+    allFilesCache.set(dir, list);
+  }
+  return list.filter(filter);
 }
+export function files(dir, filter) {
+  let list = filesCache.get(dir);
+  if (list === undefined) {
+    list = walkDir(dir, DEFAULT_SKIP).sort();
+    filesCache.set(dir, list);
+  }
+  return list.filter(filter);
+}
+let trackedAll;
+export const trackedFiles = () => {
+  if (trackedAll === undefined) {
+    trackedAll = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 30 }).split("\0").filter(Boolean);
+  }
+  return trackedAll;
+};
 export function block(text, pattern, name) {
   const match = pattern.exec(text);
   assert.ok(match?.[1]?.trim(), `cannot read ${name}`);

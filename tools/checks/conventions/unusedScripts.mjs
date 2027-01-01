@@ -3,7 +3,7 @@ import { posix } from "node:path";
 const SCRIPT = /^(?:scripts|tools\/checks)\/.*\.(?:mjs|cjs|js|sh|py|ps1|swift|cc|c|mm|m)$/;
 const FOUND_BY_FOLDER = /\.test\.\w+$|(?:^|\/)test_[^/]+\.py$|^tools\/checks\/invariants\/[^/]+\.mjs$|\/(?:__init__|sitecustomize)\.py$/;
 const NEVER_A_CALLER = /^third_party\/|(?:^|\/)(?:pnpm-lock\.yaml|Cargo\.lock)$|\.(?:png|jpe?g|webp|gif|ico|icns|tiff|mp4|mov|wav|mp3|woff2?|ttf|otf|pdf|zip|gz|xz|zst|patch)$/i;
-const LIKELY_CALLER = /^(?:scripts|tools\/checks|\.github|\.agents|package\.json)/;
+const LIKELY_CALLER = /^(?:scripts|tools\/checks|\.github|\.agents|spec|README\.md|package\.json)/;
 const FILE_PATH = /(?<![\w$])(?:[\w.-]+\/)*[\w.-]+\.(?:mjs|cjs|js|sh|py|ps1|swift|cc|c|mm|m)(?![\w-])/g;
 const PYTHON = /\.py$|(?:^|\/)[^./]+$/;
 const PYTHON_IMPORT = /^[ \t]*(?:from|import)[ \t][^\n]+/gm;

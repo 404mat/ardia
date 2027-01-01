@@ -296,9 +296,6 @@
       "LaunchOptions": 10
     }
   },
-  "crates/engine/src/lib.rs": {
-    "productionLines": 601
-  },
   "crates/engine/src/macos/dialogs.rs": {
     "structBools": {
       "FilePanel": 4
@@ -334,12 +331,6 @@
   },
   "crates/fs/src/beneath_windows.rs": {
     "productionLines": 927
-  },
-  "crates/import-readers/src/arc_extras.rs": {
-    "productionLines": 630
-  },
-  "crates/import-readers/src/favicons.rs": {
-    "productionLines": 603
   },
   "crates/import-readers/src/platform/macos/dia_sidebar.rs": {
     "productionLines": 663
@@ -438,9 +429,6 @@
     "structBools": {
       "LiveFolder": 4
     }
-  },
-  "crates/state/src/persistence/documents.rs": {
-    "productionLines": 634
   },
   "crates/state/src/persistence/session.rs": {
     "productionLines": 837,
@@ -667,7 +655,7 @@
   "crates/ui/src/mock.rs": {
     "productionLines": 2612,
     "structBools": {
-      "Recorded": 11
+      "Recorded": 10
     }
   },
   "crates/ui/src/ntp/extras.rs": {
@@ -718,9 +706,6 @@
       "ClearDialog": 5
     }
   },
-  "crates/ui/src/pages/history_model.rs": {
-    "productionLines": 631
-  },
   "crates/ui/src/plugins/markdown.rs": {
     "productionLines": 662
   },
@@ -753,7 +738,7 @@
   },
   "crates/ui/src/primitives/controls/menu.rs": {
     "structBools": {
-      "MenuRow": 6
+      "MenuRow": 5
     }
   },
   "crates/ui/src/primitives/favicon.rs": {
@@ -933,11 +918,6 @@
   "crates/ui/src/sidebar/tab_switcher/deck.rs": {
     "productionLines": 609
   },
-  "crates/ui/src/site/mod.rs": {
-    "structBools": {
-      "SiteUi": 4
-    }
-  },
   "crates/ui/src/site/model.rs": {
     "productionLines": 1230,
     "structBools": {
@@ -957,7 +937,7 @@
   "crates/ui/src/window/browser_window.rs": {
     "productionLines": 6624,
     "structBools": {
-      "BrowserWindowView": 9
+      "BrowserWindowView": 8
     }
   },
   "crates/ui/src/window/caption_buttons.rs": {
@@ -1029,7 +1009,7 @@
   "crates/webkit/src/page_safety.rs": {
     "productionLines": 3329,
     "structBools": {
-      "Safety": 7
+      "Safety": 6
     }
   },
   "crates/webkit/src/page_text.rs": {

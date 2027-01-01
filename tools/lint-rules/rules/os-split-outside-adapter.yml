@@ -22,7 +22,6 @@ ignores:
   - crates/**/unix/**
   - crates/**/unix.rs
   - crates/**/stub.rs
-  - crates/**/inactive.rs
   - crates/**/unsupported.rs
   - crates/**/posix.rs
   - crates/**/non_unix.rs

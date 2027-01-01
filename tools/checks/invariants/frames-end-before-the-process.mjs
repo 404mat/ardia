@@ -1,16 +1,13 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
 import { test } from "node:test";
-import { maskLiterals, read, root, withoutComments } from "../../../scripts/lib/gpui-source.mjs";
+import { allFiles, maskLiterals, read, withoutComments } from "../../../scripts/lib/gpui-source.mjs";
 
 const submit = "third_party/gpui/gpui_apple/src/metal_renderer/frames_at_exit.rs";
 const metal = "third_party/gpui/gpui_apple/src/metal_renderer.rs";
 const layerTests = "third_party/gpui/gpui_apple/src/fast/layers/tests.rs";
 const glowTests = "crates/app/src/power_up/tests/glow_timing.rs";
 const metalOnly = /^third_party\/gpui\/gpui_(?:apple|macos)\//;
-const sources = ["third_party/gpui", "crates"].flatMap((folder) => readdirSync(join(root, folder), { recursive: true })
-  .map((path) => `${folder}/${path.replaceAll("\\", "/")}`).filter((path) => path.endsWith(".rs"))).sort();
+const sources = () => ["third_party/gpui", "crates"].flatMap((folder) => allFiles(folder, (path) => path.endsWith(".rs"))).sort();
 
 const frameMessage = /(?:\blet\s+_\s*:\s*\(\s*\)\s*=\s*)?(?:::)?\b(?:\w+::)*msg_send!\s*\[\s*(?:&\s*\*?\s*)?(\w+(?:\.\w+)*)\s*,\s*(commit|waitUntilCompleted)\s*\]/g;
 const waited = /^(\w+(?:\.\w+)*)\s*\.commit\(\);\s*(?:\1\s*\.waitUntilCompleted\(\);|(?:\w+::)*wait_until_rendered\(&\1\)|(?:\w+::)*wait_for_gpu\(\s*\|\|\s*\1\s*\.status\(\),)/;
@@ -40,7 +37,7 @@ const leftBehind = (source) => {
 const usesMetal = (path, source) => metalOnly.test(path) || /\bMTL[A-Z]|\bobjc2_metal\b|\bcommandBuffer\w*\(/.test(source) || (source.includes("msg_send!") && source.search(frameMessage) !== -1);
 
 test("no process leaves a frame on the GPU when it ends (#19004)", () => {
-  const drawing = sources.filter((path) => usesMetal(path, read(path)));
+  const drawing = sources().filter((path) => usesMetal(path, read(path)));
   for (const path of [submit, metal, layerTests]) assert.ok(drawing.includes(path), path);
   for (const path of drawing) assert.deepEqual(leftBehind(read(path)), path === submit ? ["submit"] : [], `${path}: commit through frames_at_exit::submit, or wait for the frame in the very next statement; a test process that ends first makes the CI Macs fail another test's frame`);
   assert.match(withoutComments(read(submit)), /running::watch\(frame\);\s*frame\.commit\(\);/);

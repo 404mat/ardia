@@ -111,6 +111,34 @@ const rustSources = (read) => {
 
 const listenedEvents = (text) => matches(text, listenerPatterns(text).named);
 
+let cachedRustResult = null;
+function detectRustEntries(read) {
+  const rustUnchanged = ALL_RUST_FILES.every((f) => read(f) === readFromDisk(f));
+  if (rustUnchanged && cachedRustResult) return cachedRustResult;
+  const entries = [];
+  const outside = [];
+  const add = (surface, key, extra = {}) => entries.push({ id: `${surface}:${key}`, ...extra });
+  const rustFiles = rustSources(read);
+  for (const f of rustFiles) {
+    const { handlers, schemes, drops, readers, adapters } = analyzeRustFile(f, read(f));
+    const file = f.slice(CRATES.length + 1);
+    if (handlers) add("rust-webkit-handler", file, { count: handlers });
+    if (schemes) add("rust-scheme-handler", file, { count: schemes });
+    if (drops) add("rust-external-drop", file, { count: drops });
+    for (const name of unique(readers)) add("rust-import-reader", `${file}#${name}`, { count: readers.filter((r) => r === name).length });
+    for (const name of adapters) add("rust-sync-adapter", `${file}#${name}`);
+  }
+  const tables = rustFiles.filter((f) => f.startsWith(RUST_TABLE_DIR) && RUST_TABLE_FILE.test(read(f)));
+  const areas = [...matches(read(`${CRATES}/app/src/control_protocol.rs`), RUST_SOCKET_AREA), ...tables.flatMap((f) => matches(read(f), RUST_TABLE_METHOD))];
+  for (const area of unique(areas)) {
+    if (KIND.test(area)) add("rust-socket-area", area, { count: areas.filter((a) => a === area).length });
+    else outside.push(`a Rust socket method area: ${JSON.stringify(area)}`);
+  }
+  const result = { entries, outside };
+  if (rustUnchanged) cachedRustResult = result;
+  return result;
+}
+
 function detectedEntries(read = readFromDisk) {
   const entries = [];
   const outside = [];
@@ -134,22 +162,9 @@ function detectedEntries(read = readFromDisk) {
     add("page-script-listener-count", `${path}#object-arguments`, { count: viaArguments });
   }
 
-  const rustFiles = rustSources(read);
-  for (const f of rustFiles) {
-    const { handlers, schemes, drops, readers, adapters } = analyzeRustFile(f, read(f));
-    const file = f.slice(CRATES.length + 1);
-    if (handlers) add("rust-webkit-handler", file, { count: handlers });
-    if (schemes) add("rust-scheme-handler", file, { count: schemes });
-    if (drops) add("rust-external-drop", file, { count: drops });
-    for (const name of unique(readers)) add("rust-import-reader", `${file}#${name}`, { count: readers.filter((r) => r === name).length });
-    for (const name of adapters) add("rust-sync-adapter", `${file}#${name}`);
-  }
-  const tables = rustFiles.filter((f) => f.startsWith(RUST_TABLE_DIR) && RUST_TABLE_FILE.test(read(f)));
-  const areas = [...matches(read(`${CRATES}/app/src/control_protocol.rs`), RUST_SOCKET_AREA), ...tables.flatMap((f) => matches(read(f), RUST_TABLE_METHOD))];
-  for (const area of unique(areas)) {
-    if (KIND.test(area)) add("rust-socket-area", area, { count: areas.filter((a) => a === area).length });
-    else outside.push(`a Rust socket method area: ${JSON.stringify(area)}`);
-  }
+  const rustResult = detectRustEntries(read);
+  entries.push(...rustResult.entries);
+  outside.push(...rustResult.outside);
   return entries;
 }
 

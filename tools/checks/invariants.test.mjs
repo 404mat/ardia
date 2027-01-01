@@ -14,7 +14,7 @@ import appThreadTests from "./app-thread-tests.json" with { type: "json" };
 import "../../scripts/lib/scratch-git.mjs";
 import {
   app, block, counted, engine, files, functionBody, maskLiterals, matches, production, quoted,
-  read, readCache, readCode, root, rust, rustFnQualifiers, rustFns, state, sync, telemetry, testModule, ui, wallClock, webkit,
+  read, readCache, readCode, root, rust, rustFnQualifiers, rustFns, state, sync, telemetry, testModule, trackedFiles, ui, wallClock, webkit,
   withoutComments,
 } from "../../scripts/lib/gpui-source.mjs";
 import { checkRustStructure, closingBrace, outOfLineTestRoots, overOnMain, structBodyStart, topLevelArgs } from "../../scripts/lib/rust-structure.mjs";
@@ -3901,22 +3901,26 @@ function guardsMadeTooEarlyIn(files) {
     cleaned.flatMap(({ path, code }) => guardNames(code).map((name) => ({ crate: crateOf(path), name, defined: definesType(code, name) }))),
     ({ crate }) => crate,
   );
-  return cleaned.filter(({ text }) => /\bthen_some\s*\(\s*(?:\w+::)*[A-Z]/.test(text)).flatMap(({ path, text }) => {
+  return cleaned.filter(({ text }) => /\bthen_some\s*\(\s*(?:\w+::)*[A-Z]/.test(text)).flatMap(({ path, text, code }) => {
     const elsewhere = (guards.get(crateOf(path)) ?? []).filter(({ name, defined }) => !defined || !definesType(text, name));
-    return guardsMadeTooEarly(text, elsewhere.map(({ name }) => name)).map((name) => `${path}: ${name}`);
+    return guardsMadeTooEarly(text, elsewhere.map(({ name }) => name), code).map((name) => `${path}: ${name}`);
   });
 }
 
-function guardsMadeTooEarly(text, elsewhere = []) {
-  const code = blankLiterals(withoutComments(text));
+function guardsMadeTooEarly(text, elsewhere = [], precleaned = "") {
+  const code = precleaned || blankLiterals(withoutComments(text));
+  const calls = [...code.matchAll(/\.\s*then_some\s*\(\s*(?:\w+::)*?(Self|[A-Z]\w*)\s*[({:]/g)];
+  if (!calls.length) return [];
   const guards = new Set([...guardNames(code), ...elsewhere]);
-  const impls = [...code.matchAll(/\bimpl\b[^{};]*\{/g)].map((match) => {
+  if (!guards.size) return [];
+  const needsImpls = calls.some((match) => match[1] === "Self");
+  const impls = needsImpls ? [...code.matchAll(/\bimpl\b[^{};]*\{/g)].map((match) => {
     const open = match.index + match[0].length - 1;
     const header = match[0].slice(4, -1).replace(/^\s*<[^{}]*?>\s+/, "").split(/\bwhere\b/)[0];
     return { open, end: closingBrace(code, open), name: header.split(/\sfor\s/).at(-1).match(/(?:\w+::)*(\w+)/)?.[1] };
-  });
-  return [...code.matchAll(/\.\s*then_some\s*\(\s*(?:\w+::)*?(Self|[A-Z]\w*)\s*[({:]/g)].flatMap((match) => {
-    const around = impls.filter(({ open, end }) => open < match.index && match.index < end).at(-1);
+  }) : [];
+  return calls.flatMap((match) => {
+    const around = match[1] === "Self" ? impls.filter(({ open, end }) => open < match.index && match.index < end).at(-1) : null;
     const name = match[1] === "Self" ? around?.name : match[1];
     return guards.has(name) ? [name] : [];
   });
@@ -3977,6 +3981,7 @@ const markOutlivesNoCrash = {
 const handlesCrash = /\bIfItCrashes\(|\bcatch_unwind\(|\blet _\w+ = \w*Guard\b/;
 
 function marksKeptByACrash(text) {
+  if (!text.includes("swap") && !text.includes("compare_exchange") && !text.includes("replace")) return [];
   const code = blankLiterals(production(text));
   return [...code.matchAll(/\bfn (\w+)/g)].flatMap((match) => {
     const open = code.indexOf("{", match.index);
@@ -4188,18 +4193,31 @@ function checkClippySuppressions(paths, ceilings, source = read) {
     if (/\/(?:tests|race_lab|fixtures)\/|[/_]tests?\.rs$/.test(path)) continue;
     const text = source(path);
     if (/^\s*#!\[cfg\(test\)\]/.test(text)) continue;
-    const uncommented = withoutComments(text);
-    testRoots.push(...outOfLineTestRoots(path, uncommented, maskLiterals(uncommented)));
+    if (/\bmod\b/.test(text)) {
+      const uncommented = withoutComments(text);
+      testRoots.push(...outOfLineTestRoots(path, uncommented, maskLiterals(uncommented)));
+    }
     candidates.push({ path, text });
   }
+  const seen = new Set();
   const violations = [];
   for (const { path, text } of candidates) {
     if (testRoots.some((root) => path === `${root}.rs` || path.startsWith(`${root}/`))) continue;
+    seen.add(path);
     const counts = clippySuppressionCounts(text);
     for (const lint of ratchetedClippyLints) {
       const allowed = ceilings[lint]?.[path] ?? 0;
       if (counts[lint] > allowed) {
         violations.push(`${path} clippy::${lint} ${counts[lint]} exceeds ${allowed}`);
+      } else if (counts[lint] < allowed) {
+        violations.push(`${path} clippy::${lint} dropped to ${counts[lint]}, lower clippySuppressions in tools/checks/invariants-baseline.json`);
+      }
+    }
+  }
+  for (const lint of ratchetedClippyLints) {
+    for (const [path, allowed] of Object.entries(ceilings[lint] ?? {})) {
+      if (!seen.has(path) && allowed > 0) {
+        violations.push(`${path} clippy::${lint} dropped to 0, lower clippySuppressions in tools/checks/invariants-baseline.json`);
       }
     }
   }
@@ -4223,7 +4241,7 @@ test("the Clippy suppression ratchet rejects new allows, expects and cfg_attr su
   checkClippySuppressions(
     [path, "crates/demo/src/suite.rs"],
     empty,
-    (file) => file === path ? "#[cfg(test)]\nmod suite;\n" : "#[allow(clippy::too_many_arguments)]\nfn t() {}\n",
+    (file) => file === path ? "#[cfg(test)]\nmod/* helpers */suite;\n" : "#[allow(clippy::too_many_arguments)]\nfn t() {}\n",
   );
   checkClippySuppressions(
     ["crates/mobile/src/lib.rs"],
@@ -4239,14 +4257,27 @@ test("the Clippy suppression ratchet rejects new allows, expects and cfg_attr su
   assert.throws(() => check("#![allow(non_snake_case, clippy::missing_safety_doc)]\n"), /clippy::missing_safety_doc 1 exceeds 0/);
   const capped = { too_many_arguments: { [path]: 1 }, missing_safety_doc: {} };
   check("#[allow(clippy::too_many_arguments)]\nfn f() {}\n", capped);
-  check("fn f() {}\n", capped);
+  assert.throws(() => check("fn f() {}\n", capped), /dropped to 0, lower clippySuppressions/);
+  assert.throws(() => checkClippySuppressions([], capped, () => ""), /dropped to 0, lower clippySuppressions/);
   assert.throws(
     () => check("#[allow(clippy::too_many_arguments)]\nfn a() {}\n#[allow(clippy::too_many_arguments)]\nfn b() {}\n", capped),
     /clippy::too_many_arguments 2 exceeds 1/,
   );
 });
 
-const tracked = (...paths) => execFileSync("git", ["ls-files", "-z", "--", ...paths], { cwd: root, encoding: "utf8", maxBuffer: 1 << 30 }).split("\0").filter(Boolean);
+const tracked = (...prefixes) => {
+  const all = trackedFiles();
+  if (!prefixes.length) return all;
+  const matchers = prefixes.map((spec) => {
+    if (!/[*?\[]/.test(spec)) {
+      const dir = spec.endsWith("/") ? spec : `${spec}/`;
+      return (p) => p === spec || p.startsWith(dir);
+    }
+    const regex = new RegExp(`^${spec.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*/g, (token) => (token === "**/" ? "(?:.*/)?" : ".*"))}$`);
+    return (p) => regex.test(p);
+  });
+  return all.filter((p) => matchers.some((match) => match(p)));
+};
 const wholesaleDeadCode = (text) => /#!\[\s*(?:allow|expect|cfg_attr\s*\([^\]]*?\b(?:allow|expect))\s*\([^)\]]*\bdead_code\b/.test(withoutComments(text));
 const publicItem = /^[ \t]*pub(?:\((?:crate|super)\))?\s+(?:(?:const|async|unsafe)\s+)*(?:fn|struct|enum|const|static|type|trait)\s+([A-Za-z_]\w*)/gm;
 
@@ -4254,9 +4285,16 @@ function unnamedPublicItems(sources, corpus) {
   const defined = sources.flatMap(([path, text]) => [...production(text).matchAll(publicItem)].map((match) => [path, match[1]]));
   const remaining = new Map();
   for (const [, name] of defined) remaining.set(name, (remaining.get(name) ?? 1) + 1);
+  let narrow = null;
+  let narrowSize = 0;
   for (const text of corpus) {
     if (!remaining.size) break;
-    const pattern = /[A-Za-z_]\w*/g;
+    if (remaining.size <= 160 && (!narrow || remaining.size * 2 <= narrowSize)) {
+      narrow = new RegExp(`\\b(?:${[...remaining.keys()].sort((a, b) => b.length - a.length).join("|")})\\b`, "g");
+      narrowSize = remaining.size;
+    }
+    const pattern = narrow ?? /[A-Za-z_]\w*/g;
+    pattern.lastIndex = 0;
     let match;
     while ((match = pattern.exec(text)) !== null) {
       const word = match[0];
@@ -4284,7 +4322,7 @@ test("every pub item in crates is named somewhere besides its own definition", (
   const corpusPaths = tracked("crates", "engine", "mobile", "plugins", "spec/data", "apps", "scripts", "tools/checks", "third_party/gpui")
     .filter((path) => /\.(?:rs|mm|m|h|hh|c|cc|cpp|swift|kt|java|toml|json|ya?ml|js|cjs|mjs|ts|tsx|py|sh)$/.test(path) && existsSync(join(root, path)));
   const corpus = (function* () {
-    for (const path of corpusPaths) yield readCache.get(path) ?? readFileSync(join(root, path), "utf8");
+    for (const path of corpusPaths) yield read(path);
   })();
   assert.deepEqual(unnamedPublicItems(sources, corpus), [], "delete each unused item, or use it");
 });
@@ -4294,6 +4332,7 @@ const shippedCode = (text) => production(text).replace(testGatedItem, "");
 
 function testOnlyItems(sources, corpus) {
   const roots = sources.flatMap(([path, text]) => {
+    if (!/\bmod\b/.test(text)) return [];
     const uncommented = withoutComments(text);
     return outOfLineTestRoots(path, uncommented, maskLiterals(uncommented));
   });
@@ -4306,9 +4345,13 @@ function testOnlyItems(sources, corpus) {
 
 test("a pub item in ui or theme that only tests use is on the shrinking list", () => {
   const sources = tracked("crates/*/src/*.rs", "crates/*/src/**/*.rs", "crates/*/examples/*.rs").map((path) => [path, read(path)]);
-  const other = tracked("apps", "engine", "scripts", "tools/checks", "third_party/gpui")
-    .filter((path) => /\.(?:rs|mm|m|h|cc|cpp|swift|kt|toml|json|mjs|py|sh)$/.test(path) && !/\.test\.mjs$|-baseline\.json$/.test(path) && existsSync(join(root, path)))
-    .map((path) => readCache.get(path) ?? readFileSync(join(root, path), "utf8"));
+  const other = (function* () {
+    for (const path of tracked("apps", "engine", "scripts", "tools/checks", "third_party/gpui")) {
+      if (/\.(?:rs|mm|m|h|cc|cpp|swift|kt|toml|json|mjs|py|sh)$/.test(path) && !/\.test\.mjs$|-baseline\.json$/.test(path) && existsSync(join(root, path))) {
+        yield read(path);
+      }
+    }
+  })();
   const found = testOnlyItems(sources, other).filter((item) => /^crates\/(?:ui|theme)\//.test(item)).sort();
   assert.deepEqual(found, baseline.testOnlyItems,
     "delete an item only tests use, along with the test of it, or put #[cfg(test)] on a test helper; the testOnlyItems list in tools/checks/invariants-baseline.json only shrinks");
@@ -4323,6 +4366,7 @@ test("the dead code rules reject the leftovers they target", () => {
   assert.deepEqual(unnamedPublicItems([["a.rs", source]], [source, "used();"]), ["a.rs Unused"]);
   const lib = "mod suite_tests;\npub fn shipped() {}\npub fn probed() {}\npub fn leftover() {}\n#[cfg(test)]\npub fn helper() {}\nfn main() { shipped(); }\n#[cfg(test)]\nmod tests {\n    fn t() { leftover(); helper(); }\n}\n";
   assert.deepEqual(testOnlyItems([["crates/a/src/lib.rs", lib], ["crates/a/src/suite_tests.rs", "fn t() { super::probed(); }"]], []), ["crates/a/src/lib.rs probed", "crates/a/src/lib.rs leftover"]);
+  assert.deepEqual(testOnlyItems([["crates/a/src/lib.rs", `#[cfg(test)]\nmod/* helpers */helper;\n${lib}`], ["crates/a/src/helper.rs", "fn t() { super::probed(); }"]], []), ["crates/a/src/lib.rs probed", "crates/a/src/lib.rs leftover"]);
   assert.deepEqual(testOnlyItems([["crates/a/src/lib.rs", lib]], ["probed(); leftover();"]), []);
 });
 
@@ -5813,13 +5857,16 @@ function collectModuleBodies(entryPath, entryUncommented, entryCode, files) {
 }
 
 function launchServicesOnActivation(path, source, files = null) {
+  if (source.search(appActivations) < 0) return [];
   const uncommented = withoutComments(source);
+  const matches = [...uncommented.matchAll(appActivations)];
+  if (!matches.length) return [];
   const code = maskLiterals(uncommented);
   const entryFns = fnBodiesWithImpl(code);
   const allFns = collectModuleBodies(path, uncommented, code, files);
   const byName = Map.groupBy(allFns, (fn) => fn.name);
   const found = [];
-  for (const match of uncommented.matchAll(appActivations)) {
+  for (const match of matches) {
     const start = byName.get(match[1])?.[0] ?? innermostFn(entryFns, match.index);
     if (!start) continue;
     const seen = new Set([start]);
@@ -5911,12 +5958,15 @@ function withoutBackgroundHandOffs(body) {
 }
 
 function ioKitWalksFromEventMonitors(path, source, files = null) {
+  if (source.search(eventMonitors) < 0) return [];
   const uncommented = withoutComments(source);
   const code = maskLiterals(uncommented);
+  const matches = [...code.matchAll(eventMonitors)];
+  if (!matches.length) return [];
   const entryFns = fnBodiesWithImpl(code);
   const byName = Map.groupBy(collectModuleBodies(path, uncommented, code, files), (fn) => fn.name);
   const found = [];
-  for (const match of code.matchAll(eventMonitors)) {
+  for (const match of matches) {
     const start = innermostFn(entryFns, match.index);
     if (!start) continue;
     const seen = new Set([start]);

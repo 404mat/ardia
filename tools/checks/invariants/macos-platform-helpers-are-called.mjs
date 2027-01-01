@@ -21,8 +21,17 @@ const nonTestCode = (text) => {
 };
 
 const uncalledFunctions = (source, callers) => {
-  const code = [source, ...callers].map(nonTestCode);
-  return matches(code[0], /^pub fn (\w+)/gm).filter((name) => !code.some((text) => new RegExp(`(?<!\\bfn )\\b${name}\\b`).test(text)));
+  const sourceCode = nonTestCode(source);
+  const remaining = new Map(matches(sourceCode, /^pub fn (\w+)/gm).map((name) => [name, new RegExp(`(?<!\\bfn )\\b${name}\\b`)]));
+  for (const [name, pattern] of remaining) if (pattern.test(sourceCode)) remaining.delete(name);
+  for (const caller of callers) {
+    if (!remaining.size) break;
+    const candidates = [...remaining].filter(([name]) => caller.includes(name));
+    if (!candidates.length) continue;
+    const text = nonTestCode(caller);
+    for (const [name, pattern] of candidates) if (pattern.test(text)) remaining.delete(name);
+  }
+  return [...remaining.keys()];
 };
 
 test("the app calls every macOS platform helper the engine crate offers, so a port can't leave one behind like Handoff", () => {

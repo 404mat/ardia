@@ -58,8 +58,7 @@ function binder(file) {
   return (node) => (ts.isShorthandPropertyAssignment(node) ? checker.getShorthandAssignmentValueSymbol(node) : checker.getSymbolAtLocation(node)) ?? null;
 }
 
-function resolver(file, member, seedNames) {
-  const symbolOf = binder(file);
+function resolver(file, symbolOf, member, seedNames) {
   const aliases = new Set();
   const holders = new Map();
   const passedKeys = new Set();
@@ -127,9 +126,8 @@ function resolver(file, member, seedNames) {
   };
 }
 
-function calls(file, member, { seedNames = [], members = true } = {}) {
-  const targets = resolver(file, member, seedNames);
-  const applies = resolver(file, "apply", ["apply"]);
+function calls(file, symbolOf, applies, member, { seedNames = [], members = true } = {}) {
+  const targets = resolver(file, symbolOf, member, seedNames);
   const found = [];
   const record = (node, args) => {
     const target = targets(node, { members });
@@ -156,6 +154,21 @@ function calls(file, member, { seedNames = [], members = true } = {}) {
   return found;
 }
 
+const parsedMemo = new Map();
+const parsedContext = (path, text) => {
+  const key = `${path}\0${text}`;
+  let ctx = parsedMemo.get(key);
+  if (!ctx) {
+    if (parsedMemo.size >= 4) parsedMemo.delete(parsedMemo.keys().next().value);
+    const file = parse(path, text);
+    const symbolOf = binder(file);
+    const applies = resolver(file, symbolOf, "apply", ["apply"]);
+    ctx = { file, symbolOf, applies };
+    parsedMemo.set(key, ctx);
+  }
+  return ctx;
+};
+
 const remembered = new Map();
 const memo = (kind, path, text, compute) => {
   const key = `${kind}\0${path}\0${text}`;
@@ -163,12 +176,16 @@ const memo = (kind, path, text, compute) => {
   return remembered.get(key);
 };
 
-export const listenerCalls = (path, text) => memo("listener", path, text, () => calls(parse(path, text), "addEventListener"));
+export const listenerCalls = (path, text) =>
+  memo("listener", path, text, () => {
+    const { file, symbolOf, applies } = parsedContext(path, text);
+    return calls(file, symbolOf, applies, "addEventListener");
+  });
 
 export const messageCalls = (path, text) =>
   memo("message", path, text, () => {
-    const file = parse(path, text);
-    return [...calls(file, "send", { seedNames: ["send"], members: false }), ...calls(file, "post", { seedNames: ["post"], members: false })];
+    const { file, symbolOf, applies } = parsedContext(path, text);
+    return [...calls(file, symbolOf, applies, "send", { seedNames: ["send"], members: false }), ...calls(file, symbolOf, applies, "post", { seedNames: ["post"], members: false })];
   });
 
 function rustTokens(text) {
@@ -465,14 +482,22 @@ const rustModuleInfo = (path, text) => {
   return info;
 };
 
+let lastTestOnlyCache = null;
+
 export function rustTestOnlyFiles(files, read) {
+  const fileInfos = files.map((file) => [file, rustModuleInfo(file, read(file))]);
+  if (
+    lastTestOnlyCache &&
+    lastTestOnlyCache.fileInfos.length === fileInfos.length &&
+    lastTestOnlyCache.fileInfos.every(([f, info], idx) => f === fileInfos[idx][0] && info === fileInfos[idx][1])
+  ) {
+    return lastTestOnlyCache.testOnly;
+  }
   const fileSet = new Set(files);
-  const infos = new Map();
+  const infos = new Map(fileInfos);
   const testOnly = new Set();
-  for (const file of files) {
+  for (const [file, info] of fileInfos) {
     const isNamedTest = posix.basename(file) === "tests.rs" || file.includes("/tests/");
-    const info = rustModuleInfo(file, read(file));
-    infos.set(file, info);
     if (isNamedTest || info.fileTestOnly) testOnly.add(file);
   }
   const resolved = new Map();
@@ -502,5 +527,6 @@ export function rustTestOnlyFiles(files, read) {
       }
     }
   }
+  lastTestOnlyCache = { fileInfos, testOnly };
   return testOnly;
 }

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path/posix";
 import { test } from "node:test";
-import { maskLiterals, read, root, withoutComments } from "../../../scripts/lib/gpui-source.mjs";
+import { allFiles, maskLiterals, read, root, withoutComments } from "../../../scripts/lib/gpui-source.mjs";
 
 const runner = "scripts/ci/test-runner.py";
 const readsBack = /\bcurrent_headless_renderer\b|\bMetalRenderer::new_headless\b|\b(?:capture_screenshot|render_scene_to_image)\s*\(/;
-const rustFiles = ["crates", "third_party/gpui/gpui_apple", "third_party/gpui/gpui_macos"].flatMap((folder) => readdirSync(join(root, folder), { recursive: true }).map((path) => path.replaceAll("\\", "/")).filter((path) => path.endsWith(".rs")).map((path) => `${folder}/${path}`)).sort();
+const readsBackHint = /\b(?:current_headless_renderer|new_headless|capture_screenshot|render_scene_to_image)\b/;
+let cachedRustFiles;
+const getRustFiles = () => (cachedRustFiles ??= ["crates", "third_party/gpui/gpui_apple", "third_party/gpui/gpui_macos"].flatMap((folder) => allFiles(folder, (path) => path.endsWith(".rs"))).sort());
 
 const listed = (source, name) => {
   const block = source.match(new RegExp(`^${name} = (?:frozenset\\()?[({]([\\s\\S]*?)[)}]\\)?\\n`, "m"));
@@ -61,7 +63,6 @@ const modulesOf = (start, target, files) => {
   return found;
 };
 
-const sources = new Map(rustFiles.map((path) => [path, () => read(path)]));
 const identities = (files) => {
   const all = new Map();
   for (const start of files.keys()) {
@@ -72,19 +73,35 @@ const identities = (files) => {
   }
   return all;
 };
-const named = identities(sources);
+let cachedNamed;
+const getNamed = () => (cachedNamed ??= identities(new Map(getRustFiles().map((path) => [path, () => read(path)]))));
 
 const harnessOf = (path) => {
   const [, crate, folder, name] = path.match(/^crates\/([^/]+)\/tests\/(?!integration\/)([^/]+)\/(.+)\.rs$/) ?? [];
   return crate && `${crate}/${folder === "macos_harnesses" ? basename(name) : folder}`;
 };
 
-const outside = (paths, source, runnerSource, modules = named) => {
+const readsBackCache = new Map();
+const fileReadsBack = (path, source) => {
+  if (source === read) {
+    let hit = readsBackCache.get(path);
+    if (hit === undefined) {
+      const raw = read(path);
+      hit = readsBackHint.test(raw) && readsBack.test(withoutComments(raw));
+      readsBackCache.set(path, hit);
+    }
+    return hit;
+  }
+  const raw = source(path);
+  return readsBackHint.test(raw) && readsBack.test(withoutComments(raw));
+};
+
+const outside = (paths, source, runnerSource, modules = getNamed()) => {
   const prefixes = listed(runnerSource, "MACOS_READS_GPU_PIXELS");
   const harnesses = [...harnessesIn(runnerSource, "MACOS_READS_GPU_PIXELS_HARNESSES"), ...runsOneByOne(runnerSource)];
   const problems = new Set();
   for (const path of paths) {
-    if (!readsBack.test(withoutComments(source(path)))) continue;
+    if (!fileReadsBack(path, source)) continue;
     const harness = harnessOf(path);
     if (harness) {
       if (!harnesses.includes(harness)) problems.add(`harness ${harness} isn't in MACOS_READS_GPU_PIXELS_HARNESSES`);
@@ -102,13 +119,13 @@ const glow = "crates/app/src/power_up/tests/glow_pixels.rs";
 const glowName = "app/app/platform::power_up::platform::glow_pixels::";
 
 test("every macOS test that reads pixels back from the GPU takes turns with the harness that ends WebKit (#7980)", () => {
-  assert.deepEqual(outside(rustFiles, read, read(runner)), [], `add it to that list in ${runner}, or a WebKit process that ends beside it can fail its frame`);
+  assert.deepEqual(outside(getRustFiles(), read, read(runner)), [], `add it to that list in ${runner}, or a WebKit process that ends beside it can fail its frame`);
 });
 
 test("the check knows the names the test runner sees", () => {
   assert.ok(existsSync(join(root, glow)));
-  assert.deepEqual(named.get(glow), [glowName]);
-  assert.deepEqual(named.get(toast).map((name) => name.split("::").at(-2)), ["toast_icons"]);
+  assert.deepEqual(getNamed().get(glow), [glowName]);
+  assert.deepEqual(getNamed().get(toast).map((name) => name.split("::").at(-2)), ["toast_icons"]);
   const narrow = (name) => read(runner).replace('"app/app/platform::power_up::"', `"${name}"`);
   assert.deepEqual(outside([glow], read, narrow(glowName)), []);
   assert.deepEqual(outside([glow], read, narrow("app/app/platform::power_up::tests::")), [`${glowName} isn't in MACOS_READS_GPU_PIXELS`]);
@@ -116,20 +133,20 @@ test("the check knows the names the test runner sees", () => {
 
 test("a pixel test outside its list is noticed", () => {
   const source = (text) => () => text;
-  for (const text of ["gpui_platform::current_headless_renderer,", "stage.cx.capture_screenshot(handle)"]) {
+  for (const text of ["gpui_platform::current_headless_renderer,", "stage.cx.capture_screenshot(handle)", "stage.cx.capture_screenshot /* note */ (handle)"]) {
     assert.deepEqual(outside(["new.rs"], source(text), read(runner), new Map([["new.rs", ["app/integration/new::"]]])), ["app/integration/new:: isn't in MACOS_READS_GPU_PIXELS"]);
     assert.deepEqual(outside(["unreached.rs"], source(text), read(runner), new Map()), ["unreached.rs isn't in MACOS_READS_GPU_PIXELS"]);
   }
   assert.deepEqual(outside(["new.rs"], source("assert!(true)"), read(runner), new Map()), []);
   const withoutToast = read(runner).replace('    "app/integration/platform::toast_icons::",\n', "");
-  assert.deepEqual(outside(rustFiles, read, withoutToast), ["app/integration/platform::toast_icons:: isn't in MACOS_READS_GPU_PIXELS"]);
+  assert.deepEqual(outside(getRustFiles(), read, withoutToast), ["app/integration/platform::toast_icons:: isn't in MACOS_READS_GPU_PIXELS"]);
 });
 
 test("a harness counts only in the harness list", () => {
   const shots = 'frozenset({("ui", "shots")})';
   const missing = read(runner).replace(`MACOS_READS_GPU_PIXELS_HARNESSES = ${shots}`, 'MACOS_READS_GPU_PIXELS_HARNESSES = frozenset({("ui", "other")})')
     .replace('MACOS_READS_GPU_PIXELS = (\n', 'MACOS_READS_GPU_PIXELS = (\n    "harness ui/shots",\n    "ui/shots",\n');
-  assert.deepEqual(outside(rustFiles, read, missing), ["harness ui/shots isn't in MACOS_READS_GPU_PIXELS_HARNESSES"]);
+  assert.deepEqual(outside(getRustFiles(), read, missing), ["harness ui/shots isn't in MACOS_READS_GPU_PIXELS_HARNESSES"]);
 });
 
 test("a file reached through include! has the name of the module that includes it", () => {
@@ -161,7 +178,7 @@ test("a harness that reads pixels outside the list has to run one by one with th
 test("GPUI's own pixel tests are noticed when their crate's prefix gets narrower", () => {
   for (const [crate, kept, missed] of [["gpui_apple", "metal_renderer", "fast::layers::"], ["gpui_macos", "metal_prewarm", "window::snapshot::"]]) {
     const narrowed = read(runner).replace(`    "${crate}/",\n`, `    "${crate}/${crate}/${kept}::",\n`);
-    const problems = outside(rustFiles, read, narrowed);
+    const problems = outside(getRustFiles(), read, narrowed);
     assert.ok(problems.length && problems.every((problem) => problem.startsWith(`${crate}/${crate}/`)), problems.join("\n"));
     assert.ok(problems.some((problem) => problem.startsWith(`${crate}/${crate}/${missed}`)), problems.join("\n"));
     assert.ok(!problems.some((problem) => problem.startsWith(`${crate}/${crate}/${kept}::`)), problems.join("\n"));
