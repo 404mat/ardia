@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { rebound, SHORT_VALUE_FLAGS, VALUE_FLAGS_TAKEN } from "../src/browse/engine/heal.ts";
 import { asksHelp } from "../src/browse/commands/index.ts";
 import { labelShaped } from "../src/browse/commands/act.ts";
-import { type Field, fieldLine, fieldSpecs, formSummary, maskedValue, rowsText, secretFacts, shownInvalid, splitTop } from "../src/browse/commands/extract.ts";
+import { type Field, fieldLine, fieldSpecs, formSummary, maskedValue, QUERY_MAX, rowsText, secretFacts, shownInvalid, splitTop } from "../src/browse/commands/extract.ts";
+import { limitNote, MAX_LIMIT } from "../src/browse/read/pages.ts";
+import { SCROLL_ROWS_MAX, scrollSummary } from "../src/browse/read/scroll.ts";
 import { absoluteUrls, fetchedOf, fetchedText, MAX_CHARS, share } from "../src/browse/commands/read-urls.ts";
 import { contentOf, DEADLINE, FETCH_ALL, NOT_STARTED, overallSeconds } from "../src/browse/read/tabfetch.ts";
 import { refsOf } from "../src/browse/snapshot/collect.ts";
@@ -303,6 +305,37 @@ test("query --fields splits on top-level commas and reads @attributes", () => {
   expect(rowsText(".card", 2, false, [{ name: "Red Mug" }, { name: "Blue Cup" }])).toBe('2 rows for .card:\n{"name": "Red Mug"}\n{"name": "Blue Cup"}');
   expect(rowsText(".card", 1, true, [{ name: "Red Mug" }]).split("\n")[0]).toBe("1 rows for .card, and more match (--limit 2 for more):");
   expect(rowsText(".none", 0, false, [])).toBe("No visible matches for .none");
+});
+
+test("rowsText drops the --limit hint at or above QUERY_MAX", () => {
+  expect(rowsText(".none", 0, false, [])).toBe("No visible matches for .none");
+  expect(rowsText(".none", 0, true, [])).toBe("No visible matches for .none");
+  expect(rowsText(".card", 1, false, [{ name: "Red Mug" }]).split("\n")[0]).toBe("1 row for .card:");
+  expect(rowsText(".card", 1, true, [{ name: "Red Mug" }]).split("\n")[0]).toBe("1 rows for .card, and more match (--limit 2 for more):");
+  expect(rowsText("tr", QUERY_MAX - 1, true, [{ row: 1 }]).split("\n")[0]).toBe(`${QUERY_MAX - 1} rows for tr, and more match (--limit ${QUERY_MAX} for more):`);
+  const maxRows = Array.from({ length: QUERY_MAX }, (_, index) => ({ row: index }));
+  const atCap = rowsText("tr", maxRows.length, true, maxRows).split("\n");
+  expect(atCap[0]).toBe(`${QUERY_MAX} rows for tr, and more match:`);
+  expect(atCap.length).toBe(QUERY_MAX + 1);
+  expect(rowsText("tr", QUERY_MAX + 1, true, [{ row: 1 }]).split("\n")[0]).toBe(`${QUERY_MAX + 1} rows for tr, and more match:`);
+  expect(rowsText("tr", QUERY_MAX, false, [{ row: 1 }]).split("\n")[0]).toBe(`${QUERY_MAX} rows for tr:`);
+});
+
+test("limitNote drops the --limit hint at or above MAX_LIMIT", () => {
+  expect(limitNote(10, 20, "--limit")).toBe("");
+  expect(limitNote(MAX_LIMIT, MAX_LIMIT, "--limit")).toBe("");
+  expect(limitNote(50, 20, "--limit")).toBe("[read the first 20 of 50 pages; --limit 50 for more]");
+  expect(limitNote(MAX_LIMIT + 50, MAX_LIMIT - 1, "--limit")).toBe(`[read the first ${MAX_LIMIT - 1} of ${MAX_LIMIT + 50} pages; --limit ${MAX_LIMIT} for more]`);
+  expect(limitNote(MAX_LIMIT + 50, MAX_LIMIT, "--limit")).toBe(`[read the first ${MAX_LIMIT} of ${MAX_LIMIT + 50} pages]`);
+  expect(limitNote(MAX_LIMIT + 50, MAX_LIMIT + 1, "--limit")).toBe(`[read the first ${MAX_LIMIT + 1} of ${MAX_LIMIT + 50} pages]`);
+});
+
+test("scrollSummary drops the --limit hint at or above SCROLL_ROWS_MAX", () => {
+  expect(scrollSummary(50, 50, null, "limit", 50, 1)).toBe("[50 rows; stopped at --limit 50; --limit <n> for more]");
+  expect(scrollSummary(SCROLL_ROWS_MAX - 1, SCROLL_ROWS_MAX - 1, null, "limit", SCROLL_ROWS_MAX - 1, 1)).toBe(`[${SCROLL_ROWS_MAX - 1} rows; stopped at --limit ${SCROLL_ROWS_MAX - 1}; --limit <n> for more]`);
+  expect(scrollSummary(SCROLL_ROWS_MAX, SCROLL_ROWS_MAX, null, "limit", SCROLL_ROWS_MAX, 1)).toBe(`[${SCROLL_ROWS_MAX} rows; stopped at --limit ${SCROLL_ROWS_MAX}]`);
+  expect(scrollSummary(SCROLL_ROWS_MAX + 1, SCROLL_ROWS_MAX + 1, null, "limit", SCROLL_ROWS_MAX + 1, 1)).toBe(`[${SCROLL_ROWS_MAX + 1} rows; stopped at --limit ${SCROLL_ROWS_MAX + 1}]`);
+  expect(scrollSummary(SCROLL_ROWS_MAX, 2, "staples", "limit", SCROLL_ROWS_MAX, 1)).toBe(`[2 of ${SCROLL_ROWS_MAX} rows match "staples"; stopped at --limit ${SCROLL_ROWS_MAX}]`);
 });
 
 test("form lines show role, label, state, validation and ref, and mask secrets", () => {

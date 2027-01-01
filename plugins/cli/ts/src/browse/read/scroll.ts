@@ -86,9 +86,10 @@ export function matching(rows: readonly Row[], match: string | null): Row[] {
 export function scrollSummary(total: number, shown: number, match: string | null, stopped: string, limit: number, seconds: number, hiddenTab: string | null = null): string {
   let counted = `${total} row${total !== 1 ? "s" : ""}`;
   if (match) counted = `${shown} of ${counted} match "${match}"`;
+  const limitHint = limit < SCROLL_ROWS_MAX ? "; --limit <n> for more" : "";
   const reasons: Record<string, string> = {
     end: "scrolled to the end of the list",
-    limit: `stopped at --limit ${limit}; --limit <n> for more`,
+    limit: `stopped at --limit ${limit}${limitHint}`,
     time: `stopped after ${formatG(seconds)} s before the end of the list; --timeout <ms> for longer`,
   };
   const hidden = hiddenTab && stopped === "end" ? `; the tab is hidden, so the page may not have drawn every row: ardia browse tab ${hiddenTab} --show, then read again` : "";

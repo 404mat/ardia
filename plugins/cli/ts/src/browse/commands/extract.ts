@@ -653,7 +653,9 @@ const ROWS_OF = `(selector, fields, limit, all, cap, columns) => {
 
 export function rowsText(selector: string, shown: number, more: boolean, rows: readonly unknown[]): string {
   if (shown === 0) return `No visible matches for ${selector}`;
-  const head = more ? `${shown} rows for ${selector}, and more match (--limit ${Math.min(shown * 2, QUERY_MAX)} for more):` : `${shown} row${shown === 1 ? "" : "s"} for ${selector}:`;
+  const next = Math.min(shown * 2, QUERY_MAX);
+  const hint = next > shown ? ` (--limit ${next} for more)` : "";
+  const head = more ? `${shown} rows for ${selector}, and more match${hint}:` : `${shown} row${shown === 1 ? "" : "s"} for ${selector}:`;
   return [head, ...rows.map((row) => dumps(pyValue(row), "spaced"))].join("\n");
 }
 

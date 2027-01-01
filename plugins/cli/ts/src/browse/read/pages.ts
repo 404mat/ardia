@@ -1219,7 +1219,9 @@ export function resultFor(records: PageRecord[], options: Options, globalOptions
 
 export function limitNote(found: number, limit: number, flagName: string): string {
   if (found <= limit) return "";
-  return `[read the first ${limit} of ${found} pages; ${flagName} ${Math.min(found, MAX_LIMIT)} for more]`;
+  const next = Math.min(found, MAX_LIMIT);
+  const hint = next > limit ? `; ${flagName} ${next} for more` : "";
+  return `[read the first ${limit} of ${found} pages${hint}]`;
 }
 
 function fetchedRecordOf(
