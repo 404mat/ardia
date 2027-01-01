@@ -29,15 +29,20 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
         val route = ExternalLinks.route(url, isMainFrame)
         if (isMainFrame && request.isRedirect && route != LinkRoute.Web) page.cancelLegacyRedirectCover(view)
         when (route) {
-            LinkRoute.Blocked -> return true
+            LinkRoute.Blocked -> {
+                if (isMainFrame) page.resetAppLinks()
+                return true
+            }
             is LinkRoute.External -> {
+                if (isMainFrame) page.resetAppLinks()
                 if (ExternalLinks.asksBeforeOpening(isMainFrame, request.hasGesture())) page.askToOpenExternal(url, route)
                 return true
             }
             LinkRoute.Web -> Unit
         }
         if (!isMainFrame) return false
-        if (request.hasGesture() && !request.isRedirect && page.opensInApp(url)) {
+        if (page.tryOpenInApp(url, request.isRedirect, request.hasGesture())) {
+            if (request.isRedirect) page.cancelLegacyRedirectCover(view)
             page.closeIfNeverShown(view)
             return true
         }
@@ -264,7 +269,7 @@ internal class WebViewPageChromeClient(private val page: WebViewPage) : WebChrom
                 LinkRoute.Web -> if (isUserGesture && page.newTabOpensInApp(url)) return false
             }
         }
-        page.emit(PageEvent.OpenWindow(PopupRequest(url, isUserGesture, page.isPrivate, page.id, resultMsg)))
+        page.emit(PageEvent.OpenWindow(PopupRequest(url, isUserGesture, page.isPrivate, page.id, resultMsg, page.state.value.host)))
         return true
     }
 

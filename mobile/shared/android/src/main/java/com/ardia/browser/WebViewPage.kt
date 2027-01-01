@@ -146,6 +146,10 @@ internal class WebViewPage(
     private var unvisited: Pair<String, VisitKind>? = savedBundle?.let(::readUnvisited)
     private val coverNavigation = PageCoverNavigation<Navigation, NavigationPage>(SystemClock::uptimeMillis)
     internal val coverNavigationAborted = coverNavigation.aborted
+    internal var appLinksClock: () -> Long = SystemClock::elapsedRealtime
+    private val appLinks = PageAppLinks({ appLinksClock() }).also {
+        if (popup?.isUserGesture == true) it.startedFromPopup(popup?.openerHost)
+    }
 
     internal fun hasPendingCoverNavigation(web: WebView): Boolean =
         web === webView && coverNavigation.isPending
@@ -177,6 +181,7 @@ internal class WebViewPage(
 
             override fun onNavigationCompleted(navigation: Navigation) {
                 if (web !== webView) return
+                if (!navigation.isSameDocument && !navigation.didCommit()) appLinks.reset()
                 coverNavigation.navigationCompleted(navigation, navigation.didCommit(), navigation.didCommitErrorPage(), navigation.page)
                 if (engine.supportsDocumentStartScripts) {
                     scriptlets.navigationCompleted(navigation, navigation.url, navigation.didCommit(), navigation.isSameDocument)
@@ -411,6 +416,7 @@ internal class WebViewPage(
     override fun stop() {
         launchGate.cancel()
         coverNavigation.stopped()
+        appLinks.reset()
         webView?.stopLoading()
         finishStoppedNavigation()
     }
@@ -980,6 +986,7 @@ internal class WebViewPage(
     private fun tearDown(web: WebView) {
         launchGate.cancel()
         coverNavigation.reset()
+        appLinks.reset()
         mediaDocument?.close()
         mediaDocument = null
         media.ended()
@@ -1027,6 +1034,7 @@ internal class WebViewPage(
         pageLoadStarted(url)
         update(PageState::nextNavigation)
         coverNavigation.prepareAppNavigation(web.url, url)
+        appLinks.reset()
         prepareNavigation(web, url)
     }
 
@@ -1224,6 +1232,7 @@ internal class WebViewPage(
     internal fun historyUpdated(web: WebView, url: String, isReload: Boolean) {
         if (web !== webView) return
         coverNavigation.legacyHistoryUpdated(url, isReload)
+        appLinks.committed(url, isReload)
         mediaDocument?.committed()
         processRecovery.pageCommitted(PageHost.key(url))
         viewMoved()
@@ -1325,6 +1334,7 @@ internal class WebViewPage(
     internal fun failed(web: WebView, url: String, reason: NetworkFailure, visitToken: String? = null) {
         if (web !== webView) return
         coverNavigation.legacyFailed(url)
+        appLinks.reset()
         logins.navigated()
         processRecovery.loadFailed()
         val token = visitToken ?: keptVisitToken(url, reason)
@@ -1447,7 +1457,22 @@ internal class WebViewPage(
         }
     }
 
+    internal fun resetAppLinks() = appLinks.reset()
+
     internal fun newTabOpensInApp(url: String): Boolean = !ExternalLinks.isSameSite(url, mutableState.value.host) && opensInApp(url)
+
+    internal fun tryOpenInApp(url: String, isRedirect: Boolean, hasGesture: Boolean): Boolean {
+        val currentHost = mutableState.value.host
+        val opened = appLinks.canTryApp(url, currentHost, isRedirect, hasGesture) &&
+            engine.sitePreferences.opensLinksInApps(BrowserUrl.host(url), isPrivate) &&
+            (ExternalLauncher.tappedLinkIntent(engine.appContext, url)?.let(::launch) ?: false)
+        if (opened) {
+            appLinks.opened()
+            return true
+        }
+        appLinks.navigationAllowed(currentHost, isRedirect, hasGesture)
+        return false
+    }
 
     internal fun opensInApp(url: String): Boolean {
         if (!ExternalLinks.triesAppFirst(url, mutableState.value.host) || !engine.sitePreferences.opensLinksInApps(BrowserUrl.host(url), isPrivate)) return false
@@ -1477,6 +1502,7 @@ internal class WebViewPage(
     }
 
     internal fun downloadStarted(web: WebView, url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long) {
+        appLinks.reset()
         emitDownload(url, userAgent, contentDisposition, mimeType, contentLength)
         if (BrowserUrl.isWeb(url)) closeIfNeverShown(web)
     }
