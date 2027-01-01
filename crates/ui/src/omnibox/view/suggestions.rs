@@ -3,7 +3,7 @@ use super::{
     suggestion_row,
 };
 use crate::chrome_slots::{self, SlotId};
-use crate::primitives::a11y::Role;
+use crate::primitives::a11y::{InSet, Role};
 use crate::primitives::suggestion::row_slot;
 use crate::scale::px;
 use gpui::{AnyElement, div, prelude::*};
@@ -43,6 +43,7 @@ pub(super) fn suggestion_list(
         .id("command-suggestions")
         .debug_selector(|| "command-suggestions-viewport".into())
         .role(Role::ListBox)
+        .a11y_set_size(shown)
         .flex()
         .flex_col()
         .flex_none()
@@ -60,7 +61,9 @@ pub(super) fn suggestion_list(
                 index == selected,
                 (index == 0).then(|| trailing.clone()).flatten(),
                 live,
-            );
+            )
+            .a11y_set_item(index)
+            .into_any_element();
             let row = if custom {
                 chrome_slots::compose(
                     SlotId::OmniboxResultRow,
@@ -78,8 +81,8 @@ pub(super) fn suggestion_list(
         }))
         .when_some(look.as_ref(), |this, look| {
             this.children(look.rows_out.iter().enumerate().map(|(at, s)| {
-                row_slot(suggestion_row(c, shown + at, s, false, None, false))
-                    .opacity(look.out_alpha)
+                let row = suggestion_row(c, shown + at, s, false, None, false);
+                row_slot(row.into_any_element()).opacity(look.out_alpha)
             }))
         });
     Some(list.into_any_element())

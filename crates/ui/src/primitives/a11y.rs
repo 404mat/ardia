@@ -7,6 +7,8 @@ pub use gpui::accesskit::{Role, Toggled};
 
 mod amount;
 pub use amount::{Scale, number_in};
+mod set;
+pub use set::InSet;
 
 pub trait Accessible: StatefulInteractiveElement {
     fn a11y(self, role: Role, label: impl Into<SharedString>) -> Self {

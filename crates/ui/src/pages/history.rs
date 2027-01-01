@@ -28,7 +28,7 @@ use crate::host::{ClearBrowsingData, Confirmation, NativeMenuItem, UiHost};
 use crate::keybindings::Dismiss;
 use crate::look::Palette;
 
-use crate::primitives::a11y::{Accessible, Role};
+use crate::primitives::a11y::{Accessible, InSet, Role};
 use crate::primitives::controls::{
     ButtonKind, Checkbox, IconButton, MenuRow, PUSH_HEIGHT, PopUp, PushButton, popover, separator,
 };
@@ -681,6 +681,7 @@ fn history_list(ctx: &Ctx, state: &HistoryUi, display: f32) -> AnyElement {
         .id("history-list")
         .debug_selector(|| "history-list".into())
         .a11y(Role::List, "History")
+        .a11y_set_size(sections.rows)
         .track_focus(&state.list_focus)
         .size_full()
         .overflow_y_scroll()
@@ -889,6 +890,7 @@ fn history_row(ctx: &Ctx, row: &HistoryRow, at: usize, view: &RowView) -> AnyEle
                                 SharedString::from(title.clone()),
                             )
                             .when(selecting, |link| link.a11y_toggled(selected))
+                            .a11y_set_item(at)
                             .when(highlighted, |link| link.aria_active_descendant())
                             .debug_selector(move || format!("history-link-{at}"))
                             .flex_1()

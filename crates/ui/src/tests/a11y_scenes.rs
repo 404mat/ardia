@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,8 +48,46 @@ pub fn assert_windows_offers_every_press(tree: &TreeUpdate) {
     );
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    label: String,
+    index: usize,
+    of: Option<usize>,
+}
+
+fn places(tree: &TreeUpdate) -> Vec<Place> {
+    let nodes: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let parents: HashMap<_, _> = tree
+        .nodes
+        .iter()
+        .flat_map(|(id, node)| node.children().iter().map(|child| (*child, *id)))
+        .collect();
+    tree.nodes
+        .iter()
+        .filter_map(|(id, node)| {
+            let index = node.position_in_set()?;
+            let of = std::iter::successors(parents.get(id), |id| parents.get(id))
+                .find_map(|id| nodes[id].size_of_set());
+            let label = node.label().unwrap_or_default().to_owned();
+            Some(Place { label, index, of })
+        })
+        .collect()
+}
+
+pub fn assert_items_fit_their_set(tree: &TreeUpdate) {
+    let lost: Vec<_> = places(tree)
+        .into_iter()
+        .filter(|place| place.of.is_none_or(|of| place.index >= of))
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "Windows and Linux read the size from the list around an item, and count items from 0: {lost:?}"
+    );
+}
+
 pub fn assert_disabled_controls_offer_nothing(tree: &TreeUpdate) {
     assert_windows_offers_every_press(tree);
+    assert_items_fit_their_set(tree);
     let offering: Vec<_> = tree
         .nodes
         .iter()
@@ -678,4 +717,194 @@ pub fn developer_bar(cx: &mut TestAppContext) -> Vec<Node> {
     );
     browser.redraw(cx);
     tree(cx, browser.handle.into())
+}
+
+fn drawn_places(browser: &Browser, cx: &mut TestAppContext) -> Vec<Place> {
+    browser.update(cx, |_, window, _| window.activate_a11y_for_tests());
+    browser.redraw(cx);
+    browser.update(cx, |_, window, _| {
+        let tree = window.a11y_tree_for_tests().expect("an accessibility tree");
+        assert_disabled_controls_offer_nothing(&tree);
+        places(&tree)
+    })
+}
+
+fn assert_places(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    shown: usize,
+    size: usize,
+    label: impl Fn(usize) -> String,
+) {
+    let places = drawn_places(browser, cx);
+    assert!(
+        places.iter().any(|place| place.index == shown),
+        "item {shown} of {size} is drawn: {places:?}"
+    );
+    assert!(places.len() < 100, "only the rows near the view are drawn");
+    for place in places {
+        let expected = Place {
+            label: label(place.index),
+            index: place.index,
+            of: Some(size),
+        };
+        assert_eq!(place, expected);
+    }
+}
+
+fn scroll_list(browser: &Browser, cx: &mut TestAppContext, list: &'static str, by: f32) {
+    let at = browser.drawn(cx, list).center();
+    super::motion_check::scroll_at(browser, cx, at, 1, 0., by);
+    cx.run_until_parked();
+    browser.redraw(cx);
+}
+
+fn search_page(browser: &Browser, cx: &mut TestAppContext, query: &str) {
+    browser.click(cx, "page-search");
+    browser.typed(cx, query);
+    browser.redraw(cx);
+}
+
+fn every_third(index: usize) -> &'static str {
+    if index.is_multiple_of(3) {
+        "Rust"
+    } else {
+        "Docs"
+    }
+}
+
+#[gpui::test]
+fn history_rows_say_their_place_among_every_row_and_skip_the_day_headers(cx: &mut TestAppContext) {
+    const ROWS: usize = 1000;
+    const APART_MS: i64 = 600_000;
+    let browser = Browser::open(cx);
+    let now = state::store::now_ms();
+    let entries: Vec<_> = (0..ROWS)
+        .map(|index| state::history::HistoryEntry {
+            url: format!("https://page{index}.example/"),
+            title: format!("{} {index}", every_third(index)),
+            favicon: None,
+            visits: 1,
+            last_visit: now - index as i64 * APART_MS,
+            visit_times: Vec::new(),
+            earlier_visit: None,
+        })
+        .collect();
+    let days: BTreeSet<_> = entries
+        .iter()
+        .map(|entry| crate::pages::history_model::day_start(entry.last_visit))
+        .collect();
+    assert!(days.len() > 5, "day headers stand between the rows");
+    let profile = super::support::active_profile(&browser);
+    browser.act(cx, Action::ReplaceHistory { profile, entries });
+    browser.new_tab(cx, "ardia://history");
+    browser.redraw(cx);
+
+    let title = |index: usize| format!("{} {index}", every_third(index));
+    assert_places(&browser, cx, 0, ROWS, title);
+    let height = crate::pages::history_model::ROW_HEIGHT;
+    scroll_list(&browser, cx, "history-list", -height * 500.);
+    assert_places(&browser, cx, 500, ROWS, title);
+    scroll_list(&browser, cx, "history-list", -height * 2000.);
+    assert_places(&browser, cx, ROWS - 1, ROWS, title);
+
+    search_page(&browser, cx, "rust");
+    let found = ROWS.div_ceil(3);
+    let title = |index: usize| format!("Rust {}", index * 3);
+    assert_places(&browser, cx, 0, found, title);
+    scroll_list(&browser, cx, "history-list", -height * 2000.);
+    assert_places(&browser, cx, found - 1, found, title);
+}
+
+#[gpui::test]
+fn bookmark_rows_say_their_place_in_the_folder_and_in_a_search(cx: &mut TestAppContext) {
+    const ROWS: usize = 200;
+    let browser = Browser::open(cx);
+    let profile = super::support::active_profile(&browser);
+    for index in 0..ROWS {
+        browser.host.dispatch(Action::AddBookmark {
+            profile: profile.clone(),
+            parent: None,
+            title: format!("{} {index}", every_third(index)),
+            url: format!("https://page{index}.example/"),
+        });
+    }
+    cx.run_until_parked();
+    browser.new_tab(cx, "ardia://bookmarks");
+    browser.redraw(cx);
+
+    let title = |index: usize| format!("{} {index}", every_third(index));
+    assert_places(&browser, cx, 0, ROWS, title);
+    scroll_list(&browser, cx, "bookmarks-list", -20_000.);
+    assert_places(&browser, cx, ROWS - 1, ROWS, title);
+    search_page(&browser, cx, "rust");
+    let found = ROWS.div_ceil(3);
+    let found_title = |index: usize| format!("Rust {}", index * 3);
+    assert_places(&browser, cx, found - 1, found, found_title);
+    scroll_list(&browser, cx, "bookmarks-list", 20_000.);
+    assert_places(&browser, cx, 0, found, found_title);
+}
+
+#[gpui::test]
+fn download_cards_say_their_place_in_the_list_and_in_a_search(cx: &mut TestAppContext) {
+    const CARDS: usize = 200;
+    let browser = Browser::open(cx);
+    for index in (0..CARDS).rev() {
+        let name = format!("{} {index}", every_third(index));
+        let download = serde_json::json!({
+            "id": format!("download-{index}"),
+            "url": format!("https://files.example/{index}"),
+            "filename": name,
+            "path": format!("/nowhere/{name}"),
+            "state": "finished",
+            "received": 10.0,
+            "total": 10.0,
+        });
+        browser.host.dispatch(Action::UpsertDownload {
+            download: Box::new(serde_json::from_value(download).expect("a download")),
+        });
+    }
+    cx.run_until_parked();
+    browser.new_tab(cx, "ardia://downloads");
+    browser.redraw(cx);
+
+    let name = |index: usize| format!("{} {index}", every_third(index));
+    assert_places(&browser, cx, 0, CARDS, name);
+    scroll_list(&browser, cx, "downloads-list", -50_000.);
+    assert_places(&browser, cx, CARDS - 1, CARDS, name);
+    search_page(&browser, cx, "rust");
+    let found = CARDS.div_ceil(3);
+    let found_title = |index: usize| format!("Rust {}", index * 3);
+    assert_places(&browser, cx, found - 1, found, found_title);
+    scroll_list(&browser, cx, "downloads-list", 50_000.);
+    assert_places(&browser, cx, 0, found, found_title);
+}
+
+#[gpui::test]
+fn suggestions_say_their_place_in_the_list(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    for index in 0..8 {
+        titled(
+            &browser,
+            cx,
+            &format!("https://site{index}.example/"),
+            &format!("Site {index}"),
+        );
+    }
+    browser.keys(cx, "cmd-l");
+    for query in ["site", " 3"] {
+        browser.typed(cx, query);
+        let count = browser.view(cx, |view| view.panel.result.items.len());
+        let indexes: Vec<_> = drawn_places(&browser, cx)
+            .into_iter()
+            .map(|place| (place.index, place.of))
+            .collect();
+        assert!(count > 0);
+        assert_eq!(
+            indexes,
+            (0..count)
+                .map(|index| (index, Some(count)))
+                .collect::<Vec<_>>()
+        );
+    }
 }
