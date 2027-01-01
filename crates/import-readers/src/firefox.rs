@@ -292,6 +292,7 @@ fn percent_decoded(text: &str) -> String {
             && i + 2 < bytes.len()
             && let Some(byte) = text
                 .get(i + 1..i + 3)
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
         {
             out.push(byte);
@@ -345,15 +346,14 @@ pub fn partition_site(key: &str) -> Option<String> {
         return None;
     }
     if fields.len() == 3 {
-        let port: u32 = fields[2].parse().ok()?;
-        if !(1..=65535).contains(&port) {
+        let port = fields[2];
+        if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
             return None;
         }
     }
     let host = fields[1].to_lowercase();
     let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-_".contains(c);
-    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || !host.chars().all(allowed)
-    {
+    if host.split('.').any(str::is_empty) || !host.chars().all(allowed) {
         return None;
     }
     Some(format!("{}://{host}", fields[0]))
@@ -694,6 +694,37 @@ mod tests {
             Some(&b"abcdabcdabcd!"[..])
         );
         assert!(lz4_block(&block, 14).is_none());
+    }
+
+    #[test]
+    fn percent_escapes_require_two_hex_digits() {
+        assert_eq!(percent_decoded("%+a%2c%2C%a%"), "%+a,,%a%");
+        assert_eq!(percent_decoded("%+a"), "%+a");
+        assert_eq!(percent_decoded("%FF"), "%FF");
+    }
+
+    #[test]
+    fn partition_ports_require_unsigned_decimal_digits() {
+        for port in ["+8080", "%2B8080", "-1", "0", "65536", ""] {
+            let suffix = format!("^partitionKey=(https,example.com,{port})");
+            assert_eq!(origin_attributes(&suffix), (true, None), "{suffix}");
+        }
+        for port in ["1", "8080", "65535"] {
+            let key = format!("(https,example.com,{port})");
+            assert_eq!(partition_site(&key).as_deref(), Some("https://example.com"));
+        }
+    }
+
+    #[test]
+    fn partition_hosts_require_nonempty_labels() {
+        for host in ["a..b.com", ".a.com", "a.com.", ""] {
+            let suffix = format!("^partitionKey=(http,{host})");
+            assert_eq!(origin_attributes(&suffix), (true, None), "{suffix}");
+        }
+        assert_eq!(
+            partition_site("(https,example.com)").as_deref(),
+            Some("https://example.com")
+        );
     }
 
     #[test]

@@ -1204,6 +1204,23 @@
       ]
     },
     {
+      "id": "import:firefox-cookie-partitions",
+      "source": "import",
+      "guard": "The Firefox cookie reader decodes only two-digit ASCII hex percent escapes and skips cookies with signed, out-of-range, or non-decimal partition ports or empty dot-separated partition host labels; the Zen sidebar reader likewise requires six ASCII hex digits for CSS gradient colors rather than accepting signed radix literals.",
+      "checks": [
+        "crates/import-readers/src/firefox.rs#fn percent_decoded(",
+        "crates/import-readers/src/firefox.rs#pub fn origin_attributes(",
+        "crates/import-readers/src/firefox.rs#pub fn partition_site(",
+        "crates/import-readers/src/firefox.rs#fn percent_escapes_require_two_hex_digits",
+        "crates/import-readers/src/firefox.rs#fn partition_ports_require_unsigned_decimal_digits",
+        "crates/import-readers/src/firefox.rs#fn partition_hosts_require_nonempty_labels",
+        "crates/import-readers/src/zen.rs#fn gradient(",
+        "crates/import-readers/src/zen.rs#fn gradient_hex_colors_require_six_hex_digits",
+        "tools/checks/invariants/import-readers-strict-hex-and-partition.mjs"
+      ],
+      "detected": false
+    },
+    {
       "id": "import:chromium-bookmarks-rust",
       "source": "import",
       "guard": "Rust Chromium bookmarks parser behind import-core and libardia_import: a Bookmarks file over 64 MiB is refused before it is read, RFC JSON only with at most 200 nested containers, 64 folder levels and 250,000 nodes; titles and URLs reach the tree verbatim and scheme policy stays with import:bookmarks; the shared hostile list runs through the Rust crate",

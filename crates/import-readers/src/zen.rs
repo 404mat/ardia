@@ -580,8 +580,10 @@ fn gradient(theme: Option<&Value>) -> Vec<String> {
                 return Some(hex(n(0), n(1), n(2)));
             }
             let css = c.as_str()?;
-            (css.starts_with('#') && css.len() == 7 && u32::from_str_radix(&css[1..], 16).is_ok())
-                .then(|| css.to_uppercase())
+            (css.starts_with('#')
+                && css.len() == 7
+                && css[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| css.to_uppercase())
         })
         .collect()
 }
@@ -788,5 +790,20 @@ mod tests {
             vec!["Home pin", "Reading[Read]"]
         );
         assert!(!sidebar.separate_essentials);
+    }
+
+    #[test]
+    fn gradient_hex_colors_require_six_hex_digits() {
+        let theme = serde_json::json!({
+            "gradientColors": [
+                { "c": "#+12345" },
+                { "c": "#-12345" },
+                { "c": "#12345g" },
+                { "c": "#12345" },
+                { "c": "#a1b2c3", "isPrimary": true },
+                { "c": "#FF00aa" }
+            ]
+        });
+        assert_eq!(gradient(Some(&theme)), vec!["#A1B2C3", "#FF00AA"]);
     }
 }
