@@ -36,7 +36,8 @@ const CRUX_TIMEOUT_MS = 10_000;
 
 type TraceEvent = { name?: string; cat?: string; ph?: string; ts?: number; dur?: number; pid?: number; tid?: number; args?: Record<string, unknown> };
 
-export type Metric = { name: string; value: number; unit: "ms" | ""; rating: "good" | "needs improvement" | "poor" };
+export type MetricName = "LCP" | "FCP" | "CLS" | "TBT" | "INP" | "TTFB";
+export type Metric = { name: MetricName; value: number; unit: "ms" | ""; rating: "good" | "needs improvement" | "poor" };
 export type Insights = {
   metrics: Metric[];
   longTasks: { count: number; longestMs: number; totalBlockingMs: number; top: { startMs: number; durationMs: number }[] };
@@ -45,20 +46,23 @@ export type Insights = {
   events: number;
 };
 
-const THRESHOLDS: Readonly<Record<string, [number, number]>> = {
+export const THRESHOLDS: Readonly<Record<MetricName, [number, number]>> = {
   LCP: [2500, 4000],
   FCP: [1800, 3000],
   CLS: [0.1, 0.25],
   TBT: [200, 600],
   INP: [200, 500],
+  TTFB: [800, 1800],
 };
 
 export function rate(name: string, value: number): Metric["rating"] {
-  const [good, poor] = THRESHOLDS[name] ?? [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+  const [good, poor] = Object.hasOwn(THRESHOLDS, name)
+    ? THRESHOLDS[name as MetricName]
+    : [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
   return value <= good ? "good" : value <= poor ? "needs improvement" : "poor";
 }
 
-function metric(name: string, value: number, unit: Metric["unit"]): Metric {
+function metric(name: MetricName, value: number, unit: Metric["unit"]): Metric {
   return { name, value: unit === "ms" ? Math.round(value) : Math.round(value * 1000) / 1000, unit, rating: rate(name, value) };
 }
 
@@ -316,7 +320,7 @@ export async function recordTrace(ctx: Ctx, page: Page, reload: boolean, seconds
   return events;
 }
 
-const FIELD_METRICS: [string, string, string][] = [
+export const FIELD_METRICS: readonly (readonly [string, MetricName, Metric["unit"]])[] = [
   ["largest_contentful_paint", "LCP", "ms"],
   ["interaction_to_next_paint", "INP", "ms"],
   ["cumulative_layout_shift", "CLS", ""],
@@ -344,7 +348,7 @@ export function ardiaFieldLines(field: Record<string, unknown>): string[] {
 
 export function cruxLines(answer: Record<string, unknown>): string[] {
   const metrics = record(record(answer["record"])["metrics"]);
-  const names: [string, string, string][] = [
+  const names: readonly (readonly [string, MetricName, Metric["unit"]])[] = [
     ["largest_contentful_paint", "LCP", "ms"],
     ["interaction_to_next_paint", "INP", "ms"],
     ["cumulative_layout_shift", "CLS", ""],
@@ -396,11 +400,20 @@ function metricValue(raw: unknown): { value: number; rating?: string } | null {
   return typeof item["rating"] === "string" ? { value, rating: item["rating"] } : { value };
 }
 
+export const PERF_METRICS: readonly (readonly [string, MetricName])[] = [
+  ["fcp", "FCP"],
+  ["lcp", "LCP"],
+  ["ttfb", "TTFB"],
+  ["tbt", "TBT"],
+  ["inp", "INP"],
+  ["cls", "CLS"],
+];
+
 export function ardiaPerfLines(answer: Record<string, unknown>): string[] {
   const lines: string[] = [];
   const metrics = record(answer["metrics"]);
   const parts: string[] = [];
-  for (const [key, label] of [["fcp", "FCP"], ["lcp", "LCP"], ["ttfb", "TTFB"], ["tbt", "TBT"], ["inp", "INP"], ["cls", "CLS"]] as const) {
+  for (const [key, label] of PERF_METRICS) {
     const found = metricValue(metrics[key]);
     if (found === null) continue;
     const shown = label === "CLS" ? String(Math.round(found.value * 1000) / 1000) : `${Math.round(found.value).toLocaleString("en-US")} ms`;

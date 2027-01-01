@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { cascade, describeIssue, issueKind, sanitizedIssue } from "../src/browse/capture/devtools.ts";
 import { logpointCondition, splitLocation } from "../src/browse/capture/logpoints.ts";
-import { analyze, cruxLines, insightLines, rate } from "../src/browse/capture/perf.ts";
+import { analyze, ardiaFieldLines, ardiaPerfLines, cruxLines, FIELD_METRICS, insightLines, PERF_METRICS, rate, THRESHOLDS } from "../src/browse/capture/perf.ts";
 import { generatedPosition, mappingUrlOf, originalPosition, parseMap, sourceMatches } from "../src/browse/capture/sourcemaps.ts";
 
 function rule(selector: string, origin: string, properties: Record<string, unknown>[], line = 0) {
@@ -122,6 +122,29 @@ test("field data reads the 75th percentiles", () => {
   });
   expect(lines).toEqual(["field data (28 days, real users): LCP p75 3,200 ms (needs improvement)  INP p75 90 ms (good)  CLS p75 0.05 (good)"]);
   expect(cruxLines({})).toEqual(["field data: none for this origin"]);
+});
+
+test("TTFB thresholds match desktop limits and every rated metric has finite thresholds", () => {
+  expect(rate("TTFB", 800)).toBe("good");
+  expect(rate("TTFB", 801)).toBe("needs improvement");
+  expect(rate("TTFB", 1800)).toBe("needs improvement");
+  expect(rate("TTFB", 1801)).toBe("poor");
+  expect(rate("TTFB", 60000)).toBe("poor");
+  expect(
+    ardiaFieldLines({
+      origin: "https://site",
+      metrics: { experimental_time_to_first_byte: { p75: 2500, good: 0.2, poor: 0.65 } },
+    }),
+  ).toEqual(["field data (28 days, real users): TTFB p75 2,500 ms (poor; 20% good, 65% poor)"]);
+  expect(ardiaPerfLines({ metrics: { ttfb: 2500 } })).toEqual(["TTFB 2,500 ms (poor)"]);
+  for (const label of [...FIELD_METRICS.map(([, name]) => name), ...PERF_METRICS.map(([, name]) => name)]) {
+    expect(Object.hasOwn(THRESHOLDS, label)).toBe(true);
+    const [good, poor] = THRESHOLDS[label];
+    expect(Number.isFinite(good) && Number.isFinite(poor) && good > 0 && good < poor).toBe(true);
+  }
+  for (const key of ["toString", "constructor", "__proto__", "valueOf"]) {
+    expect(rate(key, 100)).toBe("good");
+  }
 });
 
 test("installed skills are stamped and their state is told apart", async () => {
