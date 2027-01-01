@@ -30,6 +30,16 @@ MOBILE_ROOT_CRATES = (
     "crypto",
 )
 
+ANDROID_CORE_FILES = (
+    "rust-toolchain.toml",
+    "scripts/mobile/build-android-core.sh",
+    "scripts/lib/cargo-path.sh",
+    "mobile/core/android/uniffi.toml",
+    "mobile/core/android/core.properties",
+    "spec/data/tlds.ts",
+    "spec/data/bangList.json",
+)
+
 MOBILE_PROFILES = ("mobile", "mobile-ci", "release", "dev", "test")
 
 
@@ -391,6 +401,40 @@ def compute_mobile_lock_hash(lock_text, manifest_text=None, toolchain_text=None,
     return hashlib.sha256(encoded).hexdigest()
 
 
+def closure_crate_dirs(root, roots=MOBILE_ROOT_CRATES, use_fallback=False):
+    root = Path(root)
+    lock = parse_toml((root / "Cargo.lock").read_text(encoding="utf-8"), use_fallback=use_fallback)
+    manifest = parse_toml((root / "Cargo.toml").read_text(encoding="utf-8"), use_fallback=use_fallback)
+    packages, _ = closure_packages(lock, roots=roots)
+    local = {pkg["name"] for pkg in packages if not pkg["source"]}
+    dirs = {}
+    for pattern in manifest.get("workspace", {}).get("members", ()):
+        for member in sorted(root.glob(pattern)):
+            crate_manifest = member / "Cargo.toml"
+            if crate_manifest.is_file():
+                crate = parse_toml(crate_manifest.read_text(encoding="utf-8"), use_fallback=use_fallback)
+                dirs[crate["package"]["name"]] = member
+    missing = sorted(local - dirs.keys())
+    if missing:
+        raise ValueError(f"mobile crates outside the workspace members: {', '.join(missing)}")
+    return [dirs[name] for name in sorted(local)]
+
+
+def compute_android_sources_hash(root, roots=MOBILE_ROOT_CRATES, use_fallback=False):
+    root = Path(root)
+    files = {name: root / name for name in ANDROID_CORE_FILES}
+    for crate in closure_crate_dirs(root, roots=roots, use_fallback=use_fallback):
+        for path in crate.rglob("*"):
+            if path.is_file() and path.name != ".DS_Store" and "target" not in path.relative_to(crate).parts[:-1]:
+                files[path.relative_to(root).as_posix()] = path
+    digests = {
+        name: hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+        for name, path in files.items()
+    }
+    encoded = json.dumps(digests, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def read_text_source(path_str, rev):
     if not path_str:
         return None
@@ -406,8 +450,14 @@ def main(argv=None):
     parser.add_argument("--toolchain", default="rust-toolchain.toml")
     parser.add_argument("--rev", default="")
     parser.add_argument("--roots", default="")
+    parser.add_argument("--android-sources", action="store_true")
     args = parser.parse_args(argv)
     roots = tuple(name.strip() for name in args.roots.split(",") if name.strip()) if args.roots else MOBILE_ROOT_CRATES
+    if args.android_sources:
+        if args.rev:
+            parser.error("--android-sources hashes the working tree, so it can't take --rev")
+        print(compute_android_sources_hash(Path.cwd(), roots=roots))
+        return 0
     lock_text = read_text_source(args.lock, args.rev)
     manifest_text = read_text_source(args.manifest, args.rev) if args.manifest else None
     toolchain_text = read_text_source(args.toolchain, args.rev) if args.toolchain else None

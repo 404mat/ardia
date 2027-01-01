@@ -272,13 +272,94 @@ console.log(JSON.stringify(dirs.filter(dir => plan(['crates/' + dir + '/src/lib.
         self.assertIn("lock_hash: ${{ steps.mobile-lock.outputs.hash }}", mobile_core)
         android_core = (REPO / ".github/actions/android-core/action.yml").read_text(encoding="utf-8")
         build_core = (REPO / "scripts/mobile/build-core.sh").read_text(encoding="utf-8")
-        for prefix, source in (("xcframework-ios", release), ("android-prebuilt", release), ("android-prebuilt", android_core)):
+        self.assertIn("scripts/ci/mobile-lock-hash.py\" --android-sources", android_core)
+        self.assertIn("mobile-ci-v2-${{ inputs.lock_hash }}-${{ steps.sources.outputs.hash }}\n", android_core)
+        self.assertNotIn("hashFiles", android_core)
+        for prefix, source in (("xcframework-ios", release), ("android-prebuilt", release)):
             key = next(line for line in source.splitlines() if f"key: mobile-core-{prefix}" in line)
             self.assertIn("'crates/**'", key)
         for crate_name in local_crates:
             self.assertIn(crate_name, MODULE.MOBILE_ROOT_CRATES)
             self.assertTrue((REPO / "crates" / crate_name / "Cargo.toml").is_file(), crate_name)
             self.assertIn(f"crates/{crate_name}", build_core)
+
+    def android_repo(self, tmp):
+        root = Path(tmp)
+        for name in MODULE.ANDROID_CORE_FILES:
+            self.write(root, name, name)
+        self.write(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*", "vendor/shared"]\n')
+        self.write_lock(root, '"shared-dep"')
+        for folder, name in (("crates/mobile", "mobile"), ("vendor/shared", "shared-dep"), ("crates/app", "app"), ("crates/test-features", "test-features")):
+            self.write(root, f"{folder}/Cargo.toml", f'[package]\nname = "{name}"\n')
+            self.write(root, f"{folder}/src/lib.rs", "")
+        return root
+
+    def write(self, root, name, text):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def write_lock(self, root, mobile_deps):
+        packages = "".join(
+            f'\n[[package]]\nname = "{name}"\nversion = "0.3.0"\ndependencies = [{deps}]\n'
+            for name, deps in (("mobile", mobile_deps), ("shared-dep", ""), ("app", '"mobile", "test-features"'), ("test-features", ""))
+        )
+        self.write(root, "Cargo.lock", f"version = 4\n{packages}")
+
+    def sources_hash(self, root):
+        result = MODULE.compute_android_sources_hash(root, roots=("mobile",))
+        self.assertEqual(result, MODULE.compute_android_sources_hash(root, roots=("mobile",), use_fallback=True))
+        return result
+
+    def test_android_sources_ignore_desktop_crates_and_build_leftovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.android_repo(tmp)
+            base = self.sources_hash(root)
+            for name in ("crates/app/src/lib.rs", "crates/test-features/Cargo.toml", "crates/app/new.rs", "crates/mobile/target/debug/out.rs", "crates/mobile/src/.DS_Store", "README.md"):
+                text = '[package]\nname = "test-features"\nversion = "2"\n' if name.endswith(".toml") else "changed"
+                self.write(root, name, text)
+                self.assertEqual(self.sources_hash(root), base, name)
+
+    def test_android_sources_change_with_every_mobile_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.android_repo(tmp)
+            seen = {self.sources_hash(root)}
+            edits = (*MODULE.ANDROID_CORE_FILES, "crates/mobile/src/lib.rs", "vendor/shared/src/lib.rs", "vendor/shared/data.json", "crates/mobile/src/target.rs")
+            for count, name in enumerate(edits, 2):
+                self.write(root, name, f"changed {name}")
+                seen.add(self.sources_hash(root))
+                self.assertEqual(len(seen), count, name)
+            (root / "vendor/shared/data.json").rename(root / "vendor/shared/moved.json")
+            self.assertNotIn(self.sources_hash(root), seen)
+
+    def test_android_sources_follow_a_new_workspace_dependency_of_mobile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.android_repo(tmp)
+            self.write_lock(root, '"shared-dep", "test-features"')
+            added = self.sources_hash(root)
+            self.write(root, "crates/test-features/src/lib.rs", "changed")
+            self.assertNotEqual(self.sources_hash(root), added)
+            self.write(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
+            with self.assertRaisesRegex(ValueError, "outside the workspace members: shared-dep"):
+                self.sources_hash(root)
+
+    def test_android_sources_cover_every_file_mobile_crates_include(self):
+        crates = [crate.resolve() for crate in MODULE.closure_crate_dirs(REPO)]
+        self.assertEqual({crate.name for crate in crates}, set(MODULE.MOBILE_ROOT_CRATES))
+        outside = set()
+        for crate in crates:
+            for source in crate.rglob("*.rs"):
+                for target in re.findall(r'\binclude(?:_str|_bytes)?!\s*\(\s*"([^"]+)"', source.read_text(encoding="utf-8")):
+                    path = (source.parent / target).resolve()
+                    if not any(path.is_relative_to(other) for other in crates):
+                        outside.add(path.relative_to(REPO).as_posix())
+        self.assertEqual(outside, {"spec/data/tlds.ts", "spec/data/bangList.json"})
+        self.assertLessEqual(outside, set(MODULE.ANDROID_CORE_FILES))
+
+    def test_android_sources_cli(self):
+        run = lambda *args: subprocess.run([sys.executable, "-IB", str(SCRIPT), "--android-sources", *args], cwd=REPO, text=True, capture_output=True)
+        self.assertEqual(run().stdout.strip(), MODULE.compute_android_sources_hash(REPO))
+        self.assertNotEqual(run("--rev", "HEAD").returncode, 0)
 
     def test_profile_package_wildcard_override_changes_hash(self):
         base = MODULE.compute_mobile_lock_hash(

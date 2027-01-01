@@ -114,7 +114,7 @@ jobs:
           cd apps/android
           ./gradlew -Pardia.core.abis=arm64-v8a -Pardia.core.prebuilt=true --no-daemon --parallel --build-cache :app:assembleDebug :app:testDebugUnitTest :ardia-mobile:testDebugUnitTest :design:testDebugUnitTest :engine:testDebugUnitTest
       - uses: ./.github/actions/rust-cache-save
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.prebuilt.outputs.cache-hit != 'true'
         with:
           key_prefix: ${{ steps.rust.outputs.key_prefix }}
           lock: ${{ steps.rust.outputs.lock }}

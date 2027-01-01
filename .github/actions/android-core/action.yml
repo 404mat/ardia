@@ -16,11 +16,17 @@ outputs:
 runs:
   using: composite
   steps:
+    - id: sources
+      shell: bash
+      run: |
+        set -euo pipefail
+        hash=$(python3 -I "$GITHUB_ACTION_PATH/../../../scripts/ci/mobile-lock-hash.py" --android-sources)
+        echo "hash=$hash" >> "$GITHUB_OUTPUT"
     - id: cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: mobile/core/android/core
-        key: mobile-core-android-prebuilt-arm64-x86_64-mobile-ci-v1-${{ inputs.lock_hash }}-${{ hashFiles('rust-toolchain.toml', 'scripts/mobile/build-android-core.sh', 'scripts/lib/cargo-path.sh', 'mobile/core/android/uniffi.toml', 'mobile/core/android/core.properties', 'Cargo.toml', 'crates/**', 'spec/data/tlds.ts', 'spec/data/bangList.json') }}
+        key: mobile-core-android-prebuilt-arm64-x86_64-mobile-ci-v2-${{ inputs.lock_hash }}-${{ steps.sources.outputs.hash }}
     - id: copy
       name: Fetch main's copy of a core the cache lost
       if: inputs.fallback_artifact == 'true' && steps.cache.outputs.cache-hit != 'true'

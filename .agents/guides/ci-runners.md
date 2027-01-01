@@ -360,7 +360,8 @@ execution environment.
   would match. The Ubuntu one links with lld where the GPUI job uses mold, so it still rebuilds. `macos-26` and
   `macos-15` runs build from scratch. Windows runs skip Cargo cache restore because `gpui-windows-v5` lives on Blacksmith in `-tar-v1` / `-tar-zstd-v2` format.
 - An x64 Linux agent run whose command, or a script it names, reaches the Android build gets the finished Rust core (Arm64, x86_64 and the JVM tests' library) that
-  `mobile-core.yml` built on `main` from the same sources (`.github/actions/android-core` has its key; `android-release.yml` repeats the list, and a test keeps both equal). The
+  `mobile-core.yml` built on `main` from the same sources (`.github/actions/android-core` has its key: `scripts/ci/mobile-lock-hash.py --android-sources` hashes only the crates
+  `mobile` reaches in `Cargo.lock`, so a desktop-only edit keeps it; `release-mobile.yml` hashes all of `crates/`, and a test keeps its list covering the same files). The
   cache can lose it within half an hour, so `main` also uploads a copy for 14 days. Before the command starts,
   `build-android-core.sh --check` compares it with the sources and a core that doesn't match is removed. That check is stricter than the key on purpose:
   any change to the root `Cargo.toml` or `Cargo.lock` builds the core again. Such a run sets `ARDIA_MOBILE_PROFILE=mobile-ci`,

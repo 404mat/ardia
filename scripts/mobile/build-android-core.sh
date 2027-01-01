@@ -125,7 +125,21 @@ case "$(uname -s)" in
   Darwin) host_lib=libardia_mobile.dylib ;;
   *) host_lib=libardia_mobile.so ;;
 esac
+side_pids=()
+stop_tree() {
+  local child
+  kill -STOP "$1" 2>/dev/null || return 0
+  for child in $(pgrep -P "$1" || true); do
+    stop_tree "$child"
+  done
+  kill -KILL "$1" 2>/dev/null || true
+}
 cleanup() {
+  local pid
+  for pid in ${side_pids[@]+"${side_pids[@]}"}; do
+    stop_tree "$pid"
+    wait "$pid" 2>/dev/null || true
+  done
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -197,14 +211,19 @@ source_hash() {
     printf '%s\n' "$rustc_version" "$crates"
     shasum -a 256 Cargo.toml Cargo.lock rust-toolchain.toml scripts/mobile/build-android-core.sh scripts/lib/cargo-path.sh \
       mobile/core/android/uniffi.toml mobile/core/android/core.properties
-    printf '%s\n' "$crates" | while read -r crate; do
-      find "$crate" -type f -not -path '*/target/*' -not -name '.DS_Store'
-    done | LC_ALL=C sort | while read -r file; do
-      shasum -a 256 "$file"
-    done
+    {
+      printf '%s\n' "$crates" | while read -r crate; do
+        find "$crate" -type f -not -path '*/target/*' -not -name '.DS_Store'
+      done
+      if [[ -f "$out/stamps/inputs" ]]; then
+        while read -r file; do
+          [[ ! -f "$file" ]] || printf '%s\n' "$file"
+        done < "$out/stamps/inputs"
+      fi
+    } | LC_ALL=C sort -u | tr '\n' '\0' | xargs -0 shasum -a 256
     if [[ -f "$out/stamps/inputs" ]]; then
       while read -r file; do
-        if [[ -f "$file" ]]; then shasum -a 256 "$file"; else echo "missing $file"; fi
+        [[ -f "$file" ]] || echo "missing $file"
       done < "$out/stamps/inputs"
     fi
   } | shasum -a 256 | cut -d' ' -f1
@@ -297,11 +316,32 @@ fi
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 export SOURCE_DATE_EPOCH=0
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
-export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$root=/ardia --remap-path-prefix=$cargo_home=/cargo"
+shipped_rustflags="${RUSTFLAGS:-} --remap-path-prefix=$root=/ardia --remap-path-prefix=$cargo_home=/cargo"
 mkdir -p "$work" "$out/stamps"
 cd "$root"
 depfiles=()
 stamped=()
+
+bindgen=(--locked -p uniffi-bindgen --bin uniffi-bindgen --target-dir "$target_dir/uniffi-bindgen" --config 'profile.dev.package."*".opt-level=0')
+
+build_host_library() {
+  exec 9<&-
+  cargo rustc --locked -p mobile --lib --crate-type cdylib --message-format=json-render-diagnostics > "$work/host.json"
+}
+
+build_bindgen() {
+  exec 9<&-
+  cargo build "${bindgen[@]}"
+}
+
+if [[ $build_host -eq 1 ]]; then
+  build_host_library &
+  side_pids+=("$!")
+fi
+if [[ $build_kotlin -eq 1 ]]; then
+  build_bindgen &
+  side_pids+=("$!")
+fi
 
 for abi in ${todo[@]+"${todo[@]}"}; do
   triple="$(triple_for "$abi")"
@@ -312,6 +352,7 @@ for abi in ${todo[@]+"${todo[@]}"}; do
   upper="$(tr 'a-z-' 'A-Z_' <<<"$triple")"
   lower="${triple//-/_}"
   env \
+    "RUSTFLAGS=$shipped_rustflags" \
     "CARGO_TARGET_${upper}_LINKER=$cc" \
     "CC_${lower}=$cc" \
     "CXX_${lower}=$cc++" \
@@ -329,9 +370,13 @@ for abi in ${todo[@]+"${todo[@]}"}; do
   echo "$abi libardia_mobile.so $(($(wc -c < "$built") / 1048576)) MiB"
 done
 
+for pid in ${side_pids[@]+"${side_pids[@]}"}; do
+  wait "$pid" || { echo "error: the host library or uniffi-bindgen didn't build" >&2; exit 1; }
+done
+side_pids=()
+
 if [[ $build_host -eq 1 ]]; then
-  host_artifact="$(exec 9<&-; cargo rustc --locked -p mobile --lib --crate-type cdylib --message-format=json-render-diagnostics |
-    python3 -I -c '
+  host_artifact="$(python3 -I -c '
 import json, os, sys
 paths = [path for event in map(json.loads, sys.stdin)
          if event["reason"] == "compiler-artifact" and event["target"]["name"] == "ardia_mobile"
@@ -339,7 +384,7 @@ paths = [path for event in map(json.loads, sys.stdin)
 if len(paths) != 1:
     sys.exit(f"error: expected one host {sys.argv[1]} from Cargo, got {paths}")
 print(paths[0])
-' "$host_lib")"
+' "$host_lib" < "$work/host.json")"
   mkdir -p "$out/host"
   cp "$host_artifact" "$out/host/$host_lib.tmp"
   mv "$out/host/$host_lib.tmp" "$out/host/$host_lib"
@@ -360,7 +405,7 @@ if [[ $build_kotlin -eq 1 ]]; then
     echo "error: the Kotlin bindings need a built library; pass --abi or --host" >&2
     exit 1
   fi
-  cargo run --locked -p uniffi-bindgen --bin uniffi-bindgen -- generate --language kotlin --no-format \
+  cargo run "${bindgen[@]}" -- generate --language kotlin --no-format \
     --config "$module/uniffi.toml" --out-dir "$work/kotlin" "$source_lib" 9<&-
   [[ -f "$work/kotlin/com/ardia/mobile/ardia_mobile.kt" ]] || { echo "error: uniffi-bindgen wrote no Kotlin" >&2; exit 1; }
   rm -rf "$out/kotlin"
