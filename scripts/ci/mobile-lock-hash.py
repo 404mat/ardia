@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -36,6 +37,14 @@ ANDROID_CORE_FILES = (
     "scripts/lib/cargo-path.sh",
     "mobile/core/android/uniffi.toml",
     "mobile/core/android/core.properties",
+    "spec/data/tlds.ts",
+    "spec/data/bangList.json",
+)
+
+IOS_CORE_FILES = (
+    "rust-toolchain.toml",
+    "scripts/mobile/build-core.sh",
+    "scripts/lib/cargo-path.sh",
     "spec/data/tlds.ts",
     "spec/data/bangList.json",
 )
@@ -332,7 +341,37 @@ def dep_entry_matches(dep_key, spec, closure_names):
     return isinstance(spec, dict) and spec.get("package") in closure_names
 
 
-def mobile_manifest_section(manifest_data, closure_names):
+def package_selector_matches(selector, packages):
+    if selector == "*":
+        return True
+    url, _, fragment = selector.partition("#")
+    if "://" in url:
+        folder = url.partition("?")[0].rstrip("/").rpartition("/")[2]
+        folder = folder[:-4] if folder.endswith(".git") else folder
+        selector = f"{folder}@{fragment}" if fragment[:1].isdigit() else fragment or folder
+    name, _, version = selector.replace(":", "@").partition("@")
+    return any(
+        pkg["name"] == name and (not version or re.match(re.escape(version) + r"(?![^.+-])", pkg["version"]))
+        for pkg in packages
+    )
+
+
+def inherited_profiles(profile):
+    names = []
+    pending = list(MOBILE_PROFILES)
+    while pending:
+        name = pending.pop()
+        section = profile.get(name)
+        if name in names or not isinstance(section, dict):
+            continue
+        names.append(name)
+        if "inherits" in section:
+            pending.append(section["inherits"])
+    return names
+
+
+def mobile_manifest_section(manifest_data, packages):
+    closure_names = {pkg["name"] for pkg in packages}
     out = {}
     workspace = manifest_data.get("workspace")
     if isinstance(workspace, dict):
@@ -369,17 +408,15 @@ def mobile_manifest_section(manifest_data, closure_names):
     profile = manifest_data.get("profile")
     if isinstance(profile, dict):
         profile_out = {}
-        for name in MOBILE_PROFILES:
-            section = profile.get(name)
-            if not isinstance(section, dict):
-                continue
+        for name in inherited_profiles(profile):
+            section = profile[name]
             cleaned = {key: value for key, value in section.items() if key != "package"}
             pkg_overrides = section.get("package")
             if isinstance(pkg_overrides, dict):
                 kept = {
                     pkg_name: cfg
                     for pkg_name, cfg in pkg_overrides.items()
-                    if pkg_name == "*" or pkg_name in closure_names
+                    if package_selector_matches(pkg_name, packages)
                 }
                 if kept:
                     cleaned["package"] = kept
@@ -391,10 +428,10 @@ def mobile_manifest_section(manifest_data, closure_names):
 
 
 def compute_mobile_lock_hash(lock_text, manifest_text=None, toolchain_text=None, roots=MOBILE_ROOT_CRATES, use_fallback=False):
-    packages, closure_names = closure_packages(parse_toml(lock_text, use_fallback=use_fallback), roots=roots)
+    packages, _ = closure_packages(parse_toml(lock_text, use_fallback=use_fallback), roots=roots)
     payload = {"packages": packages}
     if manifest_text is not None:
-        payload["manifest"] = mobile_manifest_section(parse_toml(manifest_text, use_fallback=use_fallback), closure_names)
+        payload["manifest"] = mobile_manifest_section(parse_toml(manifest_text, use_fallback=use_fallback), packages)
     if toolchain_text is not None:
         payload["toolchain"] = parse_toml(toolchain_text, use_fallback=use_fallback)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -420,12 +457,12 @@ def closure_crate_dirs(root, roots=MOBILE_ROOT_CRATES, use_fallback=False):
     return [dirs[name] for name in sorted(local)]
 
 
-def compute_android_sources_hash(root, roots=MOBILE_ROOT_CRATES, use_fallback=False):
+def compute_sources_hash(root, core_files, roots=MOBILE_ROOT_CRATES, use_fallback=False):
     root = Path(root)
-    files = {name: root / name for name in ANDROID_CORE_FILES}
+    files = {name: root / name for name in core_files}
     for crate in closure_crate_dirs(root, roots=roots, use_fallback=use_fallback):
         for path in crate.rglob("*"):
-            if path.is_file() and path.name != ".DS_Store" and "target" not in path.relative_to(crate).parts[:-1]:
+            if path.is_file() and path.name != ".DS_Store" and path.relative_to(crate).parts[0] != "target":
                 files[path.relative_to(root).as_posix()] = path
     digests = {
         name: hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
@@ -450,13 +487,15 @@ def main(argv=None):
     parser.add_argument("--toolchain", default="rust-toolchain.toml")
     parser.add_argument("--rev", default="")
     parser.add_argument("--roots", default="")
-    parser.add_argument("--android-sources", action="store_true")
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--android-sources", action="store_const", dest="core_files", const=ANDROID_CORE_FILES)
+    sources.add_argument("--ios-sources", action="store_const", dest="core_files", const=IOS_CORE_FILES)
     args = parser.parse_args(argv)
     roots = tuple(name.strip() for name in args.roots.split(",") if name.strip()) if args.roots else MOBILE_ROOT_CRATES
-    if args.android_sources:
+    if args.core_files:
         if args.rev:
-            parser.error("--android-sources hashes the working tree, so it can't take --rev")
-        print(compute_android_sources_hash(Path.cwd(), roots=roots))
+            parser.error("--android-sources and --ios-sources hash the working tree, so they can't take --rev")
+        print(compute_sources_hash(Path.cwd(), args.core_files, roots=roots))
         return 0
     lock_text = read_text_source(args.lock, args.rev)
     manifest_text = read_text_source(args.manifest, args.rev) if args.manifest else None

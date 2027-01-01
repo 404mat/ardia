@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
@@ -95,10 +96,10 @@ test("main's copy comes only from a push run of ci.yml", bash, (t) => {
 });
 
 test("the release's key covers every file the shared one hashes, and agent runs restore the core but never save it", () => {
-  const listed = (text) => [...text.match(/mobile-core-android-prebuilt-arm64-[^\n]*-\$\{\{ hashFiles\(([^)]*)\) \}\}/)[1].matchAll(/'([^']+)'/g)].map(([, file]) => file).sort();
+  const listed = (job) => /git ls-tree HEAD -- (.*) \| git hash-object --stdin/.exec(steps("release-mobile.yml", job).find(({ id }) => id === "core-sources").run)[1].split(" ").sort();
   const shared = [.../ANDROID_CORE_FILES = \(([\s\S]*?)\n\)/.exec(read("scripts/ci/mobile-lock-hash.py"))[1].matchAll(/"([^"]+)"/g)].map(([, file]) => file);
   assert.ok(shared.includes("scripts/mobile/build-android-core.sh"));
-  assert.deepEqual(listed(read(".github/workflows/release-mobile.yml")), [...shared, "Cargo.toml", "crates/**"].sort(), "the release spells the key out because it can build a commit from before the shared action");
+  assert.deepEqual(listed("android"), [...shared, "Cargo.toml", "crates"].sort(), "a commit from before --android-sources hashes the same files and all of crates/");
   const spelled = readdirSync(join(REPO, ".github/workflows")).filter((file) => read(`.github/workflows/${file}`).includes("mobile-core-android-prebuilt-arm64-"));
   assert.deepEqual(spelled, ["release-mobile.yml"], "the others take it from .github/actions/android-core");
   const main = steps("_mobile.yml", "android").find(({ id }) => id === "prebuilt");

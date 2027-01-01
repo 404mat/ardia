@@ -55,7 +55,8 @@ test("only a missing prebuilt core sets up Rust and builds it", () => {
   assert.equal(ios.steps.find(({ id }) => id === "rust").if, missed);
   const { key, "restore-keys": near } = ios.steps.find(({ id }) => id === "prebuilt").with;
   assert.equal(near, undefined, "an older core is never used");
-  for (const input of ["steps.xcode.outputs.build", "steps.mobile-lock.outputs.hash", "'rust-toolchain.toml'", "'scripts/lib/cargo-path.sh'", "'scripts/mobile/build-core.sh'", "'Cargo.toml'", "'crates/**'", "'spec/data/tlds.ts'", "'spec/data/bangList.json'"]) assert.ok(key.includes(input), input);
+  for (const input of ["steps.xcode.outputs.build", "steps.mobile-lock.outputs.hash", "steps.core-sources.outputs.hash"]) assert.ok(key.includes(input), input);
+  assert.match(ios.steps.find(({ id }) => id === "core-sources").run, /mobile-lock-hash\.py --ios-sources\)/);
   const { env } = stepWith(ios, SIMULATOR[0]);
   assert.equal(env.ARDIA_MOBILE_PREBUILT, "${{ steps.prebuilt.outputs.cache-hit == 'true' && '1' || '0' }}");
   assert.equal(env.SPM_CACHE_HIT, "${{ steps.spm.outputs.cache-hit == 'true' && '1' || '0' }}");
