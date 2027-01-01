@@ -131,6 +131,7 @@ pub fn picked_index(id: &str, ids: &[String]) -> Option<usize> {
     ids.iter().position(|known| known == id)
 }
 
+#[must_use]
 pub fn show_native(
     bounds: Option<gpui::Bounds<gpui::Pixels>>,
     host: &Arc<dyn UiHost>,
@@ -163,6 +164,7 @@ pub fn show_native(
     true
 }
 
+#[must_use]
 pub fn show_choices(
     host: &Arc<dyn UiHost>,
     emit: &Emit,
@@ -173,6 +175,7 @@ pub fn show_choices(
     show_choices_at(None, host, emit, choices, window, cx)
 }
 
+#[must_use]
 pub(crate) fn show_choices_at(
     bounds: Option<gpui::Bounds<gpui::Pixels>>,
     host: &Arc<dyn UiHost>,

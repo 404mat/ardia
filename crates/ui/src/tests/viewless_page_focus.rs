@@ -1,6 +1,7 @@
 use gpui::{TestAppContext, point, px};
 use state::TabId;
 
+use super::command_menus::pick_command;
 use super::support::{
     Browser, activate, advance_frames as frames, row_selector, send_and_park as send,
 };
@@ -50,6 +51,22 @@ fn every_switch_between_viewless_pages_hands_the_new_page_the_keyboard(cx: &mut 
         let asks = asks_after(&browser, cx, |browser, cx| browser.activate_tab(cx, tab));
         assert_eq!(asks, vec![tab.clone()], "switching to {tab}");
     }
+}
+
+#[gpui::test]
+fn a_bar_commands_menu_hands_the_viewless_page_the_keyboard_when_it_closes(
+    cx: &mut TestAppContext,
+) {
+    let (browser, _, second) = two_viewless_pages(cx);
+    pick_command(&browser, cx, "Split View with Tab…");
+    frames(&browser, cx, 4);
+    assert!(browser.view(cx, |view| view.ui().menu.is_some()));
+    let asks = asks_after(&browser, cx, |browser, cx| browser.keys(cx, "escape"));
+    assert!(browser.view(cx, |view| view.ui().menu.is_none()));
+    assert!(
+        !asks.is_empty() && asks.iter().all(|asked| *asked == second),
+        "closing the menu asks for the shown page's focus: {asks:?}"
+    );
 }
 
 #[gpui::test]

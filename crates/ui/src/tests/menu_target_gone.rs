@@ -2,7 +2,8 @@ use gpui::{TestAppContext, point, px};
 use state::{Action, GroupId, TabId};
 
 use super::support::Browser;
-use crate::msg::{MenuTarget, Msg};
+use crate::msg::{MenuChoices, MenuTarget, Msg};
+use crate::popovers::context_menu::MenuItem;
 
 fn open_menu(browser: &Browser, cx: &mut TestAppContext, target: MenuTarget) {
     browser.update(cx, |view, window, cx| {
@@ -53,6 +54,17 @@ fn a_tab_menu_closes_when_its_tab_closes(cx: &mut TestAppContext) {
     open_menu(&browser, cx, MenuTarget::Tab(second.clone()));
     close_tab(&browser, cx, second);
     assert_menu_closed(&browser, cx, "tab", "tab");
+}
+
+#[gpui::test]
+fn a_command_menu_closes_when_its_tab_closes(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let second = browser.new_tab(cx, "https://second.example/");
+    let rows = vec![MenuItem::new("row", "Row").msg(Msg::Menu(None)).entry()];
+    let choices = MenuChoices(std::sync::Arc::new(rows));
+    open_menu(&browser, cx, MenuTarget::Choices(second.clone(), choices));
+    close_tab(&browser, cx, second);
+    assert_menu_closed(&browser, cx, "command", "tab");
 }
 
 #[gpui::test]

@@ -38,6 +38,7 @@ fn subject(target: &MenuTarget) -> Subject<'_> {
         | MenuTarget::ToolbarExtensions(tab, _)
         | MenuTarget::SplitPane(tab)
         | MenuTarget::CastSource(tab)
+        | MenuTarget::Choices(tab, _)
         | MenuTarget::Site(
             SiteMenu::Permission { tab, .. }
             | SiteMenu::Translate(tab)

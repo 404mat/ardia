@@ -5652,7 +5652,7 @@ impl BrowserWindowView {
         let host = Arc::clone(&self.host);
         let native_menu = if self.host.native_menus()
             && !self.ui.menu.as_ref().is_some_and(|(target, _)| {
-                crate::popovers::context_menu::customized(self.window_id.as_str(), target)
+                crate::popovers::context_menu::requires_window_menu(self.window_id.as_str(), target)
             }) {
             self.ui.menu.take()
         } else {
@@ -5819,7 +5819,7 @@ impl BrowserWindowView {
             now,
         );
         if let Some((target, _)) = native_menu {
-            crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
+            let _ = crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
         }
         self.menu_overlay_active = self.ui.menu.is_some();
         self.settle_owed_page_focus(window, cx);

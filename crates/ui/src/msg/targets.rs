@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 use gpui::{Pixels, Point};
 use state::{GroupId, ProfileId, TabId};
+
+use crate::popovers::context_menu::MenuEntry;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuTarget {
@@ -34,6 +38,16 @@ pub enum MenuTarget {
     LittleProfile,
     TileFolder(String),
     TileFolderActions(String),
+    Choices(TabId, MenuChoices),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct MenuChoices(pub Arc<Vec<MenuEntry>>);
+
+impl std::fmt::Debug for MenuChoices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "MenuChoices({})", self.0.len())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

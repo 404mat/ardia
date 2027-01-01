@@ -11,7 +11,7 @@ use crate::window::layout::Rect;
 
 mod targets;
 
-pub use targets::{MenuTarget, RenameTarget};
+pub use targets::{MenuChoices, MenuTarget, RenameTarget};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {

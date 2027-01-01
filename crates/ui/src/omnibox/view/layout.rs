@@ -22,6 +22,12 @@ pub(super) fn panel_inset(c: &Chrome, hero: bool) -> f32 {
     }
 }
 
+pub const FIELD_ANCHOR: &str = "command-field-row";
+
+pub(super) fn field_mark(c: &Chrome) -> AnyElement {
+    crate::popovers::drawn_anchor::probe(&c.window.id, FIELD_ANCHOR, false)
+}
+
 pub(super) fn fitted_field_row(c: &Chrome, variant: Variant) -> f32 {
     let field = field_row_height(variant, c.state.settings.compact_toolbar);
     if !variant.hero() {

@@ -502,6 +502,7 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
             .map(|d| crate::popovers::downloads::download_menu(d, c.host.opens_when_done(id)))
             .unwrap_or_default(),
         MenuTarget::Site(menu) => crate::site::menus::site_menu(c, menu)?,
+        MenuTarget::Choices(_, choices) => choices.0.to_vec(),
         _ => return None,
     })
 }
@@ -683,6 +684,7 @@ pub fn native_menu(entries: &[MenuEntry]) -> NativeMenu {
     }
 }
 
+#[must_use]
 pub fn show_native(
     host: &Arc<dyn UiHost>,
     emit: &Emit,
@@ -745,6 +747,7 @@ pub fn target_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>>
     })
 }
 
+#[must_use]
 pub fn present_native(c: &Chrome, target: &MenuTarget, window: &mut Window, cx: &mut App) -> bool {
     match target_entries(c, target) {
         Some(entries) => show_native(c.host, c.emit, Some(target), &entries, window, cx),
@@ -773,13 +776,9 @@ pub fn entries_menu_with(
 
 mod slots;
 mod width;
-pub(crate) use slots::customized;
-use slots::placed_menu;
+pub(crate) use slots::requires_window_menu;
+use slots::{placed_menu, takes_keyboard_focus};
 use width::{level_width, stacked_levels, submenu_lefts};
-
-pub fn takes_keyboard_focus(target: &MenuTarget) -> bool {
-    matches!(target, MenuTarget::App | MenuTarget::PaneToolbar(_))
-}
 
 struct CachedMenu {
     window: state::WindowId,

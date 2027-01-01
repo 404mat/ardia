@@ -628,6 +628,7 @@ pub fn restore_arc(
     groups::restore_arc_folders(host, holder, Some(window), profile);
 }
 
+#[must_use]
 pub fn show_native(
     host: &Arc<dyn UiHost>,
     items: Vec<NativeMenuItem>,

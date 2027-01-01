@@ -5,6 +5,7 @@ mod suggestions;
 use crate::chrome_slots;
 use suggestions::suggestion_list;
 
+pub use layout::FIELD_ANCHOR;
 use layout::{Footer, fit_toolbar, snap};
 pub use layout::{field_height, list_room};
 use std::time::Duration;
@@ -643,6 +644,7 @@ fn body(
         _ => (LIST_X, FIELD_RIGHT),
     };
     let field_row = div()
+        .relative()
         .flex_none()
         .flex()
         .items_center()
@@ -651,6 +653,7 @@ fn body(
         .pl(px(ROW_PAD_X))
         .pr(px(right))
         .gap(px(ROW_GAP))
+        .children(panel.map(|_| layout::field_mark(c)))
         .child(leading_icon(c, variant, panel))
         .when_some(scope, |this, scope| this.child(scope_chip(c, scope, hero)))
         .child(field)
