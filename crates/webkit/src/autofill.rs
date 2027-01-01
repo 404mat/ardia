@@ -101,12 +101,14 @@ pub fn compact_phone(phone: &str) -> String {
     }
 }
 
-pub fn display_phone(phone: &str) -> String {
-    let mut digits: String = phone.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() == 11 && digits.starts_with('1') {
-        digits.remove(0);
-    }
-    if digits.len() != 10 {
+fn display_phone(phone: &str, from: Option<&str>) -> String {
+    const NANP: &str = "AG AI AS BB BM BS CA DM DO GD GU JM KN KY LC MP MS PR SX TC TT US VC VG VI";
+    let all: String = phone.chars().filter(char::is_ascii_digit).collect();
+    let rest = all.strip_prefix('1').filter(|rest| rest.len() == 10);
+    let digits = rest.unwrap_or(&all);
+    let plus = phone.trim_start().starts_with('+');
+    let american = (plus && rest.is_some()) || (!plus && from.is_none_or(|c| NANP.contains(c)));
+    if digits.len() != 10 || !american || digits.starts_with(['0', '1']) {
         return phone.to_owned();
     }
     format!("+1 {}-{}-{}", &digits[..3], &digits[3..6], &digits[6..])
@@ -462,13 +464,10 @@ pub fn summary(address: &Map<String, Value>, country: &dyn Fn(&str) -> String) -
     if !place.is_empty() {
         lines.push(place);
     }
-    if let Some(code) = get("country") {
-        lines.push(country(&code));
-    }
+    let from = get("country");
+    lines.extend(from.as_deref().map(country));
     lines.extend(get("email"));
-    if let Some(phone) = get("phone") {
-        lines.push(display_phone(&phone));
-    }
+    lines.extend(get("phone").map(|p| display_phone(&p, from.as_deref())));
     lines
 }
 
@@ -608,7 +607,7 @@ pub fn address_offer(
         match field {
             "address" => address_block(fields, &country),
             "phone" => get(fields, "phone")
-                .map(|p| display_phone(&p))
+                .map(|p| display_phone(&p, get(fields, "country").as_deref()))
                 .unwrap_or_default(),
             _ => get(fields, keys[0]).unwrap_or_default(),
         }
@@ -697,6 +696,27 @@ mod tests {
     }
 
     #[test]
+    fn only_american_phone_numbers_get_the_american_format() {
+        for (country, phone, shown) in [
+            ("DK", "+45 12 34 56 78", "+45 12 34 56 78"),
+            ("US", "+65 6123 4567", "+65 6123 4567"),
+            ("FR", "06 12 34 56 78", "06 12 34 56 78"),
+            ("MX", "55 2345 6789", "55 2345 6789"),
+            ("CN", "138 1234 5678", "138 1234 5678"),
+            ("MX", "+1 (555) 123-4567", "+1 555-123-4567"),
+            ("US", "1-555-123-4567", "+1 555-123-4567"),
+            ("CA", "555 123 4567", "+1 555-123-4567"),
+        ] {
+            let address = json!({ "country": country, "phone": phone });
+            let lines = summary(address.as_object().unwrap(), &str::to_owned);
+            assert_eq!(lines, [country, shown]);
+        }
+        let address = json!({ "phone": "5551234567" });
+        let lines = summary(address.as_object().unwrap(), &str::to_owned);
+        assert_eq!(lines, ["+1 555-123-4567"]);
+    }
+
+    #[test]
     fn addresses_validate_and_merge_like_the_old_app() {
         let region =
             |v: &str, _: &str| -> Option<String> { (v.len() == 2).then(|| v.to_uppercase()) };
@@ -717,7 +737,7 @@ mod tests {
         assert_eq!(fields["id"], "s1");
         assert!(same_state("NY", "New York"));
         assert!(same_value("phone", "+1 555 123 4567", "5551234567"));
-        assert_eq!(display_phone("5551234567"), "+1 555-123-4567");
+        assert_eq!(display_phone("5551234567", None), "+1 555-123-4567");
     }
 
     #[test]
